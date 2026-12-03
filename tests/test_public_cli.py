@@ -85,7 +85,7 @@ def test_options_and_card_match_each_registered_method_constructor(capsys):
     from nwqlib import methods
     from nwqlib.algorithms.registry import AlgorithmRegistry
     from nwqlib.cli import main
-    from nwqlib.operators import ingest_pauli
+    from nwqlib.operators import ingest_fermion, ingest_pauli
     from nwqlib.problems import ingest_product
 
     registrations = methods()
@@ -108,6 +108,9 @@ def test_options_and_card_match_each_registered_method_constructor(capsys):
         (p.Expectation(state=[1, 0], observable=[[1, 0], [0, -1]]), {"finite_pauli_expectation"}),
         (p.Optimization(**box), {"qhd"}),
         (p.ConstrainedOptimization(**box, equalities=(x,)), set()),
+        (p.ActiveSpaceProblem(H=ingest_fermion([(1.0, ((0, 1), (0, 0)))], num_modes=2), alpha_modes=(0,),
+                              beta_modes=(1,), n_alpha=1, n_beta=1, spin_orbitals="restricted",
+                              orbital_basis="one site"), {"qsci"}),
     )
     for problem, names in declared:
         assert {row.source.name for row in methods(problem)} == names, type(problem).__name__
@@ -117,8 +120,9 @@ def test_options_and_card_match_each_registered_method_constructor(capsys):
     assert {(card["source"]["name"], card["source"]["version"]) for card in cards} == {
         (row.source.name, row.source.version) for row in registrations
     }
-    # The required inputs of the documented examples of the four Methods that have any.
+    # The required inputs of the documented examples of the five Methods that have any.
     supplied = {
+        "qsci": dict(reference=(0, 2)),
         "adapt_gcim": dict(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),)),
         "fixed_gcim": dict(basis=([1, 1], [1, 1j])),
         "qfd": dict(initial_state=ingest_product([[2**-0.5, 2**-0.5]]), time_step=0.5, powers=(0, 1)),

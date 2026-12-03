@@ -275,6 +275,34 @@ def test_rwpe_completed_pending_resume_has_same_trajectory(tmp_path, monkeypatch
     ]
 
 
+def test_qpe_keeps_local_unknown_and_reused_fixed_streams_out_of_the_likelihood(monkeypatch):
+    from dataclasses import replace
+    from nwqlib.backends.connection import AerBackend
+    from nwqlib.execution import CountsSampling
+    from nwqlib.core.planning import RuntimeOptions
+    from nwqlib._prepared_execution import Run, prepare_experiment, submit_experiment
+
+    choice = make_plan(estimator="qcels", execution="quantum", shots=4, num_times=2)
+    with Run(choice) as run:
+        point = choice.resolve(choice.experiments[0].name)
+        fixed = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=7))
+        run.collect(submit_experiment(fixed, run=run))
+        second = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=7))
+        with pytest.raises(ValueError, match="fixed sampling stream"):
+            submit_experiment(second, run=run)
+        assert run.trace.jobs == 1
+
+    native_prepare = AerBackend.prepare
+    def unknown(self, *args, **kwargs):
+        return replace(native_prepare(self, *args, **kwargs), counts_sampling=CountsSampling(kind="unknown"))
+    monkeypatch.setattr(AerBackend, "prepare", unknown)
+    with Run(choice) as run:
+        handle = prepare_experiment(point, run=run)
+        with pytest.raises(ValueError, match="known sampling"):
+            submit_experiment(handle, run=run)
+        assert run.trace.jobs == 0
+
+
 def test_native_random_pauli_quadratures_share_each_power():
     from nwqlib.operators import ingest_pauli
 

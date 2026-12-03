@@ -8,23 +8,29 @@ from nwqlib._validation import integer
 class ResourceLimitError(ValueError):
     """A step needs more memory or work than a limit allows, whether a default limit or one you set.
 
-    The check raises it before the step allocates or computes. A phase synthesis
-    that doubles its FFT length raises it before an attempt that does not fit. It
-    is a `ValueError`, so a direct caller sees the same refusal. A Method raises it
-    from `plan` for its own limits, as `ApplicabilityError` is raised for a false
-    premise. A refusal shows that planning stopped at this limit. It shows neither
-    that more capacity will succeed nor that every remaining premise of the Method
-    holds for this input.
+    The check raises it before the step allocates or computes. For example, a
+    phase synthesis that doubles its FFT length raises it before an attempt that
+    does not fit. It is a `ValueError`, so a direct caller sees the same
+    rejection.
 
-    A Method's selection among routes or grids lets it propagate instead of
-    recording a refused alternative, so capacity decides whether a Plan exists and
-    never the Method's mathematical domain or which scientific choice it makes.
-    [`compare`][nwqlib.scientist.compare] records it on that Method's row
-    (`ComparisonRow.resource_limited`), with no Plan, and the other rows keep their
-    positions and child seeds. Running such a row raises this error. A numerical or
-    accuracy failure, for example a phase synthesis that fails its residual test at
-    a length its own rule calls sufficient, is not a limit and still raises from
-    `compare`.
+    A Method raises it from `plan` for its own limits, as it raises
+    `ApplicabilityError` for an assumption that does not hold. The error shows
+    that planning stopped at this limit. It does not show that more capacity
+    will succeed. It also does not show that every remaining assumption of the
+    Method holds for this input.
+
+    When a Method chooses among constructions or grids, it lets this error
+    propagate instead of recording the rejected alternative. The limits then
+    decide whether a Plan exists. They never decide the Method's mathematical
+    domain or which scientific choice it makes.
+
+    [`compare`][nwqlib.scientist.compare] records the error on that Method's row
+    (`ComparisonRow.resource_limited`), with no Plan. The other rows keep their
+    positions and child seeds. Running such a row raises this error.
+
+    A numerical or accuracy failure is not a limit, and it still raises from
+    `compare`. An example is a phase synthesis that fails its residual test at a
+    length that its own rule calls sufficient.
     """
 
 

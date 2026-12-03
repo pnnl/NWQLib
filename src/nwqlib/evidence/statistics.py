@@ -133,24 +133,36 @@ def linear_variance(*, joint_id: str, frame: ErrorFrame,
                     independence: IndependenceLaw | None = None) -> VarianceAssessment:
     """Compute `Var(sum_i a_i X_i)` exactly from supplied variances and covariances.
 
-    `Var(sum a_i X_i) = sum a_i^2 Var(X_i) + 2 sum_{i<j} a_i a_j Cov(X_i, X_j)`,
+    The variance is
+
+        Var(sum a_i X_i) = sum a_i^2 Var(X_i) + 2 sum_{i<j} a_i a_j Cov(X_i, X_j),
+
     after terms with one `data_id` are merged into one variable by adding
     their coefficients. The merge accounts for the correlation between two
     estimators that share calibration data, whose derivatives with respect
     to the shared data add before squaring. So `Var(2X) = 4 Var(X)`, and
-    `X - X = 0` needs no variance at all. Every pair of variables with
-    nonzero merged coefficients needs a supplied covariance or a declared
-    [`IndependenceLaw`][nwqlib.evidence.statistics.IndependenceLaw], and a
-    missing one leaves the result unknown. Independence is never assumed. A
-    supplied covariance c must satisfy the Cauchy-Schwarz inequality
-    `c**2 <= Var(X) Var(Y)`. That pairwise test does not show that the whole
-    covariance matrix is positive semidefinite, and no impossible value is
-    repaired. The space used is O(number of terms + supplied pairs), and
-    no dense matrix is formed.
+    `X - X = 0` needs no variance at all.
+
+    The inputs must meet these requirements:
+
+    - Every pair of variables with nonzero merged coefficients needs a
+      supplied covariance or a declared
+      [`IndependenceLaw`][nwqlib.evidence.statistics.IndependenceLaw]. A
+      missing one leaves the result unknown. Independence is never assumed.
+    - A supplied covariance c must satisfy the Cauchy-Schwarz inequality
+      `c**2 <= Var(X) Var(Y)`. That pairwise test does not show that the
+      whole covariance matrix is positive semidefinite, and no impossible
+      value is repaired.
+
+    The space used is O(number of terms + supplied pairs), and no dense
+    matrix is formed.
 
     The evidence of the result is `proved_relation` only when every input
-    used is witnessed proof. An asserted or externally specified input makes
-    it `user_assertion`, and any other mix `numerical_estimate`.
+    used is witnessed proof. Evidence is witnessed when it names the record
+    of the computation that produced the value (see
+    [`Evidence`][nwqlib.evidence.Evidence]). An asserted or externally
+    specified input makes the evidence `user_assertion`, and any other mix
+    `numerical_estimate`.
 
     Args:
         joint_id (str): Content hash of the joint data the variables belong
@@ -170,13 +182,17 @@ def linear_variance(*, joint_id: str, frame: ErrorFrame,
             is missing.
 
     Raises:
-        ValueError: If the frame's metric is not `"variance"`, both
-            covariances and an `IndependenceLaw` are given, a variance is
-            negative, a covariance pair repeats or names an unknown
-            variable, a covariance violates Cauchy-Schwarz, the complete sum
-            is negative, two contributions give one `data_id` different
-            variance facts, or the `IndependenceLaw` has another `joint_id`
-            or an incompatible frame.
+        ValueError: If one of these holds:
+
+            - the frame's metric is not `"variance"`
+            - both covariances and an `IndependenceLaw` are given
+            - a variance is negative
+            - a covariance pair repeats or names an unknown variable
+            - a covariance violates Cauchy-Schwarz
+            - the complete sum is negative
+            - two contributions give one `data_id` different variance facts
+            - the `IndependenceLaw` has another `joint_id` or an
+              incompatible frame
         TypeError: If `independence` is not an `IndependenceLaw`.
     """
     if frame.metric != "variance":

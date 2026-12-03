@@ -86,38 +86,47 @@ def validate_amplitude_masses(declaration, values):
 
 
 class AmplitudeReadout(Record):
-    """An amplitude readout: which qubits of a circuit's state form the output vector, and how it is scaled to physical units.
+    """Which qubits of a circuit's state form an output vector of amplitudes, and how that vector is scaled to physical units.
 
     An `ObservationSpec` of kind `"amplitudes"` and an amplitude point of a
     trajectory carry it as `amplitudes`. The returned amplitudes are complex
     and keep their phase.
 
-    `coordinates` are least significant first. `success` is the algorithm's success event.
-    The `conditions` and the original output length select the physical coordinates.
-    No execution limit enters this scientific selection. `recovery` is a positive
-    method scale, not an observed norm or a promise about approximation error.
-    A physical-frame output requires that `recovery`.
+    `coordinates` are listed least significant first. `success` is the
+    algorithm's success event. The `conditions` and the original output
+    length select the physical coordinates. No execution limit affects this
+    scientific selection.
+
+    `recovery` is the positive [recovery scale](../glossary.md#recovery-scale)
+    that the Method supplies. It is neither an observed norm nor a guarantee
+    about approximation error. An output whose `frame` is `"physical"`
+    requires `recovery`.
 
     Attributes:
         construction_id: Content hash of the `SelectedConstruction` whose
             circuit state is read.
-        source: `Source` of the Method that declares the readout.
+        source: `Source` of the Method that declares this record.
         width: Width of the circuit in qubits.
         coordinates: Circuit qubits that form the output coordinate index,
             least significant first.
-        success: Fixed ``(qubit, bit)`` pairs of the algorithm's success event, such as ancillas at zero.
-        conditions: Further fixed ``(qubit, bit)`` pairs that select the physical coordinates.
-        output: Requested vector output, its frame and its original dimension.
-        recovery: Positive composed scale that maps the selected encoded amplitudes to physical units. None is allowed only for a unit-frame output.
-        keep_masses: Default `False`. Whether the readout also returns the
-            algorithm-success and physical-slice masses.
+        success: Fixed ``(qubit, bit)`` pairs of the algorithm's success
+            event, such as ancillas at zero.
+        conditions: Further fixed ``(qubit, bit)`` pairs that select the
+            physical coordinates.
+        output: Requested vector output, its frame and its original
+            dimension.
+        recovery: Positive composed scale that maps the selected encoded
+            amplitudes to physical units. It may be None only for an output
+            whose `frame` is `"unit"`.
+        keep_masses: Default `False`. Whether the algorithm-success and
+            physical-slice masses are also returned.
 
     Raises:
         ValueError: If the coordinates and the fixed qubits do not list every
             circuit qubit exactly once, a fixed bit is not 0 or 1, the output
             is not a complex128 vector whose original dimension fits the
-            coordinates, a physical-frame output has no recovery, or a
-            recovery is zero or its `evidence` is not
+            coordinates, an output whose `frame` is `"physical"` has no
+            recovery, or a recovery is zero or its `evidence` is not
             `"composed_floating_point_recovery"`.
     """
 

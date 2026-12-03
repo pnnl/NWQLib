@@ -12,7 +12,8 @@ from nwqlib.evidence.error_model import ErrorModel, ErrorTerm, FramedFact
 from nwqlib.evidence.records import Fact
 
 
-def host_construction(source, inputs, labels, *, work, description, frames=None):
+def host_construction(source, inputs, labels, *, work, description, frames=None, resource_laws=(), workspace=(),
+                      dependencies=("numpy",)):
     """Declare one classical routine and the one Experiment that runs it.
 
     Classical execution of Lanczos, FixedGCIM and Expectation has no quantum
@@ -27,6 +28,10 @@ def host_construction(source, inputs, labels, *, work, description, frames=None)
         work: Declared work of one call, stored as the routine's invocation_work.
         description: Short statement of what the routine computes, stored in the observation's ``padding`` field.
         frames: Scalar frame per label, ``unit`` for every label when None.
+        resource_laws: The routine's ``classical_work`` laws (`ResourceLaw`),
+            which name the work that ``work`` counts. Default none.
+        workspace: The routine's memory declarations (`Workspace`). Default none.
+        dependencies: Packages whose versions each preparation records.
 
     Returns:
         (construction, experiments): the SelectedConstruction and a
@@ -39,11 +44,11 @@ def host_construction(source, inputs, labels, *, work, description, frames=None)
         inputs=tuple(dict((item.identity, item) for item in inputs).values()),
         scalars=labels,
         scalar_frames=("unit",) * len(labels) if frames is None else frames,
-        resource_laws=(),
-        workspace=(),
+        resource_laws=resource_laws,
+        workspace=workspace,
         construction_work=0,
         invocation_work=work,
-        dependencies=("numpy",),
+        dependencies=dependencies,
     )
     fields = dict(
         root="acquisition",

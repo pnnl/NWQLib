@@ -8,7 +8,9 @@ Nothing here forms a vector or matrix of the system dimension, runs an
 eigensolver or simulates a circuit. The work and storage grow with the
 number of Pauli terms or bands. A lower bound of L that the caller declares
 to `ingest_cartesian` replaces the structural one when it is larger, and the
-facts then name it as an assertion (`_with_declared_lower`).
+facts then name it as an assertion (`_with_declared_lower`). A lower bound
+that NWQLib computed from the stored coefficients when it built the input
+replaces it in the same way and stays a certified bound.
 """
 
 from dataclasses import dataclass, replace
@@ -66,8 +68,10 @@ class PartFacts:
         upper: Upper bound on the largest eigenvalue of X, or `None`.
         norm: Upper bound on the spectral norm of X, or `None`.
         evidence: `"certified_bound"` (exact rational arithmetic on the
-            stored binary64 values, rounded outward; the bounds of a zero
-            part are exact) or `"user_assertion"` (from the asserted
+            stored binary64 values, rounded outward, including a lower bound
+            of L that NWQLib computed when it built the input,
+            `CartesianParts.computed_lower_bound`; the bounds of a zero part
+            are exact) or `"user_assertion"` (from the asserted
             `alpha`, error bound and lower bound of a supplied encoding, or
             from a `dissipative_lower_bound` given to `ingest_cartesian` that
             improves on the structural lower bound; `upper`, `norm` and
@@ -279,7 +283,10 @@ def cartesian_access(operator, *, max_bytes=None) -> CartesianAccess:
     separate parts (`single_a`), and then
     `||L||, ||H|| <= ||A|| <= alpha + delta` bound both parts, because
     `(A ± A†)/2` has norm at most `||A||`. No dense matrix is formed. A
-    declared lower bound of a Cartesian input enters the facts of L through
+    lower bound that NWQLib computed when it built a Cartesian input
+    (`CartesianParts.computed_lower_bound`) replaces the structural lower
+    bound of L when it is larger and keeps the evidence `"certified_bound"`.
+    A declared lower bound then enters the facts of L through
     `_with_declared_lower`.
 
     Args:
@@ -298,7 +305,7 @@ def cartesian_access(operator, *, max_bytes=None) -> CartesianAccess:
             exceeds the mean eigenvalue of L or equals it for a non-scalar L.
     """
     representation = operator.manifest.reference.representation
-    direct = declared = None
+    direct = declared = computed = None
     if representation == "pauli":
         parts = _pauli_cartesian_parts(operator, max_bytes=max_bytes)
         # ||A|| <= sum_P |c_P| for unitary Pauli words, which is never larger
@@ -311,6 +318,7 @@ def cartesian_access(operator, *, max_bytes=None) -> CartesianAccess:
     elif representation == "cartesian":
         given = operator.cartesian_parts()
         parts, declared = (given.dissipative, given.hamiltonian), given.dissipative_lower_bound
+        computed = given.computed_lower_bound
     elif representation == "band":
         if operator.structure != "hermitian":
             raise ValueError("a non-Hermitian band generator needs its Hermitian parts through ingest_cartesian")
@@ -331,6 +339,9 @@ def cartesian_access(operator, *, max_bytes=None) -> CartesianAccess:
         raise ValueError(f"a {representation} generator has no compact Cartesian access; "
                          "give a Pauli sum, a Hermitian band, ingest_cartesian parts or a supplied block encoding")
     facts = tuple(ZERO_PART if part is None else _part_facts(part, max_bytes=max_bytes) for part in parts)
+    if computed is not None and computed > facts[0].lower:
+        # An exact bound of the stored coefficients, like the structural one, so the evidence stays certified.
+        facts = (replace(facts[0], lower=computed), facts[1])
     if declared is not None:
         facts = (_with_declared_lower(facts[0], declared), facts[1])
     parts = tuple(None if part is None or fact.access == "zero" else part for part, fact in zip(parts, facts))

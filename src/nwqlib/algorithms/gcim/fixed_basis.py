@@ -11,6 +11,33 @@ their Pauli-sum form Eqs. (33)-(34) (numbering of arXiv:2212.09205v1). The
 generating functions are caller-supplied normalized states rather than the
 paper's states ``exp(Gamma(Z_p))|Phi>`` at discretized generator coordinates
 ``Z_p`` (Eq. (10), discretized in Eq. (17)).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Epperly, E. N., Lin, L., & Nakatsukasa, Y. (2022). A theory of quantum subspace
+    diagonalization. SIAM Journal on Matrix Analysis and Applications, 43(3), 1263–1290.
+    arXiv:2110.07492v2
+
+    Huggins, W. J., Lee, J., Baek, U., O'Gorman, B., & Whaley, K. B. (2020). A
+    Non-Orthogonal Variational Quantum Eigensolver. New Journal of Physics, 22(7),
+    073009. arXiv:1909.09114v2 doi:10.1088/1367-2630/ab867b
+
+    Yoshioka, N., Amico, M., Kirby, W., Jurcevic, P., Dutt, A., Fuller, B., Garion, S.,
+    Haas, H., Hamamura, I., Ivrii, A., Majumdar, R., Minev, Z., Motta, M., Pokharel, B.,
+    Rivero, P., Sharma, K., Wood, C. J., Javadi-Abhari, A., & Mezzacapo, A. (2025).
+    Diagonalization of large many-body Hamiltonians on a quantum processor. Nature
+    Communications, 16(1), 5014. arXiv:2407.14431v3 doi:10.1038/s41467-025-59716-z
+
+    Zheng, M., Peng, B., Li, A., Yang, X., & Kowalski, K. (2024). Unleashed from
+    constrained optimization: quantum computing for quantum chemistry employing
+    generator coordinate inspired method. npj Quantum Information, 10, 127.
+    arXiv:2312.07691v3 doi:10.1038/s41534-024-00916-8
+
+    Zheng, M., Peng, B., Wiebe, N., Li, A., Yang, X., & Kowalski, K. (2023). Quantum
+    algorithms for generator coordinate methods. Physical Review Research, 5(2), 023200.
+    arXiv:2212.09205v1 doi:10.1103/PhysRevResearch.5.023200
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
@@ -122,13 +149,14 @@ class FixedGCIMBasis(Record):
     """Record that names a `FixedGCIM` trial basis as an `Eigenproblem` subspace.
 
     Build it with keyword arguments from the preparation records of the
-    trial states, for example
-    `FixedGCIMBasis(preparations=tuple(state_input(v).preparation for v in basis))`
-    with `state_input` from `nwqlib.problems`. `preparations` is the only
-    required argument. It holds the ordered content hashes and physical
-    scales of the states, not their data. Pass its `reference` as
-    `Eigenproblem(subspace=...)` to request exactly this trial basis.
-    `FixedGCIM` then rejects a basis that differs from it.
+    trial states, with `state_input` from `nwqlib.problems`, for example
+    `FixedGCIMBasis(preparations=tuple(state_input(v).preparation for v in basis))`.
+    `preparations` is the only required argument. The record holds the
+    ordered content hashes and physical scales of the states, not their
+    data.
+
+    Pass its `reference` as `Eigenproblem(subspace=...)` to request exactly
+    this trial basis. `FixedGCIM` then rejects a basis that differs from it.
 
     Attributes:
         preparations: Required, nonempty. One preparation record per trial
@@ -165,30 +193,142 @@ class FixedGCIMBasis(Record):
 class PencilAcquisition(_ConstructorDisplay, Record):
     """How `FixedGCIM`, `ADAPT` and `QFD` measure the projected matrices H and S of their trial states.
 
-    Build it with keyword arguments and pass it as `FixedGCIM(acquisition=...)`,
-    `ADAPT(acquisition=...)` or `QFD(acquisition=...)`. Every field has a
-    default. The choices change how `H_ij = <phi_i|A|phi_j>` and
-    `S_ij = <phi_i|phi_j>` are measured, not their ideal values: one basis
+    The choices of this record change how `H_ij = <phi_i|A|phi_j>` and
+    `S_ij = <phi_i|phi_j>` are measured, not their ideal values. One basis
     has the same ideal H and S under every supported combination, while the
     circuits, the number of measurement settings and the finite-shot
     covariance differ.
 
-    Write `A = c I + sum_k c_k P_k` with real `c_k` and partition the L
-    nonidentity Pauli words into G qubit-wise commuting groups. For a pair
-    `i < j` the grouped measurement prepares the joint state
-    `chi_ij = (|0>|phi_i> + |1>|phi_j>)/sqrt(2)` of one ancilla and the
-    system. With `z = <phi_i|P|phi_j>`, the ancilla Pauli operators give
+    Build it with keyword arguments and pass it as `FixedGCIM(acquisition=...)`,
+    `ADAPT(acquisition=...)` or `QFD(acquisition=...)`. Every field has a
+    default.
+
+    **Grouped measurement.** Write `A = c I + sum_k c_k P_k` with real `c_k`
+    and partition the L nonidentity Pauli words into G qubit-wise commuting
+    groups. For a pair `i < j` the grouped measurement prepares the joint
+    state `chi_ij = (|0>|phi_i> + |1>|phi_j>)/sqrt(2)` of one ancilla and
+    the system.
+
+    With `z = <phi_i|P|phi_j>`, the ancilla Pauli operators give
     `<X_a P> = Re z` and `<Y_a P> = Im z`, with a positive imaginary sign
-    (Huggins et al., arXiv:1909.09114v2, Sec. II.A, Eqs. (4)-(10)). One
-    setting measures the ancilla in the X basis (H, then a computational
-    measurement) or in the Y basis (S^dagger, then H) together with one
-    group's system basis (H for X, S^dagger then H for Y, nothing for Z). The
-    ancilla sign times each system parity estimates one term, and the first
-    group's ancilla sign alone estimates the overlap. A diagonal pair
-    prepares `phi_i` alone, because `S_ii = 1` and `H_ii` is real. For b trial
-    states the complete pencil has `b**2 G` settings with both parts and
-    `b(b+1)G/2` with real parts only. Reversing a pair conjugates its
-    entries.
+    (Huggins et al. (2020), Sec. II.A, Eqs. (4)-(10)).
+
+    One [setting](../../glossary.md#setting) measures together:
+
+    - the ancilla in the X basis (H, then a computational measurement) or
+      in the Y basis (S^dagger, then H)
+    - one group's system basis (H for X, S^dagger then H for Y, nothing
+      for Z)
+
+    The ancilla sign times each system parity estimates one term, and the
+    first group's ancilla sign alone estimates the overlap. A diagonal pair
+    prepares `phi_i` alone, because `S_ii = 1` and `H_ii` is real.
+
+    For b trial states the complete pencil has `b**2 G` settings with both
+    parts and `b(b+1)G/2` with real parts only. Reversing a pair conjugates
+    its entries.
+
+    `pair_preparation`. Quantum execution, with or without shots, uses this
+    field, and the construction of every pair whose entries come from a
+    joint state is recorded. Termwise measurement with shots prepares no
+    joint state, so it records none.
+
+    `FixedGCIM` treats each supplied state as one block, so only two
+    identical preparations share a prefix. `QFD` uses the powers of its one
+    step V instead. A pair runs the reference and `V**b` once without
+    control, for the power b of smaller absolute value (of the smaller index
+    on a tie), and controls `V**(q - b)` for the other power q. Because
+    powers of V commute, this prepares the same joint state as controlling
+    both preparations.
+
+    `"vacuum_reference"` and `"vacuum_restore"` are for `ADAPT`, whose
+    states are `phi_i = Q_i B|vac>` for the reference preparation B and a
+    generator chain `Q_i` that maps the all-zero state `|vac>` to
+    `exp(i gamma_i)|vac>` with a known vacuum phase `gamma_i`
+    (Yoshioka et al. (2025), Fig. 1b and pp. 2-3). In the pairs they
+    construct, both control B instead of the generators and run every chain
+    completely, without a shared prefix.
+
+    For the pair of the reference and `phi_j`, `"vacuum_reference"` applies:
+
+    1. the Hadamard gate to the ancilla
+    2. B controlled on ancilla value 1
+    3. `Q_j` without control
+    4. B controlled on ancilla value 0
+    5. the phase gate `diag(1, exp(i gamma_j))` on the ancilla
+
+    Every other pair uses the `"prefix"` construction.
+
+    `"vacuum_restore"` orders the two chains of each pair lexicographically
+    by their `(pool index, angle)` items, as Python compares tuples, `Q_L`
+    first and `Q_R` second, which can reverse their basis order. It applies
+    these gates, all without control except B:
+
+    1. the Hadamard gate
+    2. B controlled on 1
+    3. `Q_R`
+    4. the adjoint of `Q_L`
+    5. B controlled on 0
+    6. `Q_L`
+    7. `diag(1, exp(i(gamma_R - gamma_L)))`
+
+    It therefore runs `m_R + 2 m_L` generator exponentials for chains of
+    `m_L` and `m_R` generators.
+
+    The zero branch stays at the vacuum, with the phase
+    `exp(i(gamma_R - gamma_L))`, until B prepares the reference on it and
+    `Q_L` makes it `phi_L`. The other branch holds the adjoint of `Q_L`
+    applied to `phi_R` until the final `Q_L` restores `phi_R`. This adjoint
+    reverses the circuit already built for `Q_L` and inverts each of its
+    gates. When the tuple order reverses the basis order, the pair's entries
+    of H and S are conjugated back to basis order.
+
+    `"vacuum_reference"` and `"vacuum_restore"` both give the same joint
+    state as `"controlled"`, with the phase correction in the circuit for
+    real-only and complex quadratures alike, so H and S, the settings and
+    the count reduction are unchanged.
+
+    `ADAPT` planning accepts them when the Pauli terms of every pool
+    generator show that its exponential maps `|vac>` to itself up to a
+    phase (`ADAPT`'s `acquisition`), and raises `ApplicabilityError`
+    otherwise. `FixedGCIM` and `QFD` raise `ApplicabilityError` for both
+    values in quantum execution, with exact readout (without shot sampling,
+    subject to numerical rounding) or with shots, unless the
+    [Plan](../../glossary.md#plan) measures nothing, because a `FixedGCIM`
+    state is one supplied preparation and the step V of `QFD` has no known
+    vacuum phase.
+
+    `quadratures`. `"real"` requires a proof that A and every state the
+    [Method](../../glossary.md#method) can prepare are real in the
+    computational basis, so that `H` and `S` are real. The proof reads the
+    stored inputs and needs these conditions:
+
+    - every nonzero Pauli coefficient of A is real, with an even number of
+      Y letters in its word
+    - every trial state is an occupation state, a product state whose
+      stored amplitudes are all real or a vector whose stored amplitudes
+      are all real
+
+    `ADAPT` needs its reference to meet the condition on trial states and
+    every generator of its pool to have purely imaginary Pauli coefficients
+    on words with an odd number of Y letters, so that each real-angle
+    exponential is a real matrix. A supplied circuit never meets the
+    condition. For `ADAPT`, A is the Hamiltonian after its `pauli_cutoff`,
+    so the proof says nothing about the imaginary parts of matrix elements
+    of the operator before that cutoff.
+
+    No proof covers the time-evolved states of `QFD`, which are complex in
+    general even for a real A, so `QFD` rejects `"real"`.
+
+    Only measurement with shots uses `quadratures`. Exact readout and classical
+    execution, and a Plan that measures nothing, leave the requested value
+    without effect, so H and S keep both parts. `FixedGCIM`, `QFD` and the
+    default growth of `ADAPT` measure nothing when A is a multiple of the
+    identity, while `ADAPT` with bounded Ritz growth still measures overlaps
+    for such an A whenever its basis can hold more than the reference.
+
+    Real-only measurement does not show that an unmeasured imaginary part
+    is zero on a noisy device.
 
     Attributes:
         matrix_measurement: Default `"grouped"`, the joint-state measurement
@@ -204,86 +344,15 @@ class PencilAcquisition(_ConstructorDisplay, Record):
             those blocks run once without control and only the remaining
             blocks are controlled on the ancilla, which gives the same joint
             state. Otherwise, or with `"controlled"`, both complete
-            preparations are controlled. `FixedGCIM` treats each supplied
-            state as one block, so only two identical preparations share a
-            prefix. `QFD` uses the powers of its one step V instead: a pair
-            runs the reference and `V**b` once without control, for the
-            power b of smaller absolute value (of the smaller index on a
-            tie), and controls `V**(q - b)` for the other power q. Because
-            powers of V commute, this prepares the same joint state as
-            controlling both preparations.
-            `"vacuum_reference"` and `"vacuum_restore"` are for `ADAPT`,
-            whose states are `phi_i = Q_i B|vac>` for the reference
-            preparation B and a generator chain `Q_i` that maps the
-            all-zero state `|vac>` to `exp(i gamma_i)|vac>` with a known
-            vacuum phase `gamma_i` (Yoshioka et al., arXiv:2407.14431v3,
-            Fig. 1b and pp. 2-3). In the pairs they construct, both
-            control B instead of the generators and run every chain
-            completely, without a shared prefix. For the pair of the
-            reference and `phi_j`, `"vacuum_reference"` applies the
-            Hadamard gate to the ancilla, B controlled on ancilla value 1,
-            `Q_j` without control, B controlled on ancilla value 0 and the
-            phase gate `diag(1, exp(i gamma_j))` on the ancilla. Every
-            other pair uses the `"prefix"` construction. `"vacuum_restore"`
-            orders the two chains of each pair lexicographically by their
-            `(pool index, angle)` items, as Python compares tuples, `Q_L`
-            first and `Q_R` second, which can reverse their basis order. It
-            applies the Hadamard gate, B controlled on 1, `Q_R`,
-            the adjoint of `Q_L`, B controlled on 0, `Q_L` and
-            `diag(1, exp(i(gamma_R - gamma_L)))`, all without control except
-            B, so it runs `m_R + 2 m_L` generator exponentials for chains of
-            `m_L` and `m_R` generators. The zero branch stays at the vacuum,
-            with the phase `exp(i(gamma_R - gamma_L))`, until B prepares the
-            reference on it and `Q_L` makes it `phi_L`, while the other
-            branch holds the adjoint of `Q_L` applied to `phi_R` until the
-            final `Q_L` restores `phi_R`. This adjoint reverses the circuit
-            already built for `Q_L` and inverts each of its gates. When the
-            tuple order reverses the basis order, the pair's entries of H
-            and S are conjugated back to basis order. Both give the same
-            joint state as `"controlled"`, with the phase correction in the
-            circuit for real-only and complex quadratures alike, so H and S, the
-            settings and the count reduction are unchanged. `ADAPT` planning
-            accepts them when the Pauli terms of every pool generator show
-            that its exponential maps `|vac>` to itself up to a phase
-            (`ADAPT`'s `acquisition`), and raises `ApplicabilityError`
-            otherwise. `FixedGCIM` and `QFD` raise `ApplicabilityError` for
-            both values in quantum execution, exact or with shots, unless
-            the Plan measures nothing, because a `FixedGCIM` state is one
-            supplied preparation and the step V of `QFD` has no known
-            vacuum phase. Quantum execution, with or without shots, uses
-            this field, and the construction of every pair whose entries
-            come from a joint state is recorded. Termwise measurement with
-            shots prepares no joint state, so it records none.
+            preparations are controlled. `"vacuum_reference"` and
+            `"vacuum_restore"` are for `ADAPT`. See `pair_preparation` above.
         quadratures: Default `"auto"`. `"complex"` measures the real and
             imaginary part of every off-diagonal pair. `"real"` measures real
-            parts only and records the imaginary parts as exact zeros, which
-            requires a proof that A and every state the Method can prepare are
-            real in the computational basis, so that `H` and `S` are real.
-            The proof reads the stored inputs and needs every nonzero Pauli
-            coefficient of A to be real with an even number of Y letters in
-            its word, and every trial state to be an occupation state, a
-            product state whose stored amplitudes are all real or a vector
-            whose stored amplitudes are all real. `ADAPT` needs its reference
-            to qualify and every generator of its pool to have purely
-            imaginary Pauli coefficients on words with an odd number of Y
-            letters, so that each real-angle exponential is a real matrix. A
-            supplied circuit never qualifies. For `ADAPT`, A is the
-            Hamiltonian after its `pauli_cutoff`, so the proof
-            says nothing about the imaginary parts of matrix elements of the
-            operator before that cutoff. No proof covers the time-evolved
-            states of `QFD`, which are complex in general even for a real A,
-            so `QFD` rejects `"real"`. `"auto"` chooses `"real"` exactly
-            when the proof holds and `"complex"` otherwise. Planning decides
-            once, and resuming or reanalyzing a run keeps that choice. Only
-            measurement with shots uses this field. Exact and classical
-            execution, and a Plan that measures nothing, leave the requested
-            value without effect, so H and S keep both parts. `FixedGCIM`,
-            `QFD` and the default growth of `ADAPT` measure nothing when A is
-            a multiple of the identity, while `ADAPT` with bounded Ritz
-            growth still measures overlaps for such an A whenever its basis
-            can hold more than the reference.
-            Real-only measurement does not show that an unmeasured imaginary
-            part is zero on a noisy device.
+            parts only and records the imaginary parts as exact zeros.
+            `"auto"` chooses `"real"` exactly when the proof described
+            above holds and `"complex"` otherwise. Planning decides once, and
+            resuming or reanalyzing a run keeps that choice. See `quadratures`
+            above.
 
     Raises:
         ValueError: If `matrix_measurement="termwise"` is combined with any
@@ -310,79 +379,116 @@ class PencilSampling(_ConstructorDisplay, Record):
     `PencilSampling(total_shots=12000, pilot_fraction=0.2)`, and pass it as
     `FixedGCIM(sampling=...)`, `QFD(sampling=...)` or `ADAPT(sampling=...)`.
     Both arguments are required, and every method needs quantum execution
-    for it. For `FixedGCIM` and `QFD` it replaces `shots=`, which must then
-    be omitted. The basis, the grouped settings, their circuits and the
-    projected pencil stay those of `shots=`. Only the shots of each setting
-    change. [`ADAPT`][nwqlib.algorithms.gcim.adapt.ADAPT] keeps a positive
-    `shots=` for the queries that grow its basis and measures the final
-    basis again in the two stages with this separate budget. A quantum
-    ADAPT Plan that measures nothing also accepts `shots=None` or termwise
-    measurement and runs no stage.
+    for it.
 
-    For a complete pencil with m > 0 settings and B = `total_shots`, the
-    pilot stage takes `B_p = min(B - 2m, max(2m, floor(f B)))` shots, with
-    the exact rational value of the binary64 number f = `pilot_fraction`, and
-    the main stage the other `B - B_p`, so each stage can give every setting
-    at least two shots. The pilot gives every setting `floor(B_p/m)` shots
-    and the first `B_p mod m` settings one more. Its pencil is solved at
-    `overlap_cutoff`, and one decision then fixes the main-stage shots N_s of
-    each setting s from v_s, the pilot estimate of the per-shot variance of
-    the first-order change that one shot of s makes in the lowest Ritz
-    value. Over real-valued N_s of at least 2 that sum to `B - B_p`, the
+    For `FixedGCIM` and `QFD`, it replaces `shots=`, which must then be
+    omitted. The basis, the grouped [settings](../../glossary.md#setting),
+    their circuits and the projected pencil stay those of `shots=`. Only
+    the shots of each setting change.
+
+    [`ADAPT`][nwqlib.algorithms.gcim.adapt.ADAPT] keeps a positive `shots=`
+    for the queries that grow its basis and measures the final basis again
+    in the two stages with this separate budget. A quantum ADAPT
+    [Plan](../../glossary.md#plan) that measures nothing also accepts
+    `shots=None` or termwise measurement and runs no stage.
+
+    **Stage budgets.** For a complete pencil with m > 0 settings and
+    B = `total_shots`, the pilot stage takes
+
+        B_p = min(B - 2m, max(2m, floor(f B)))
+
+    shots, with the exact rational value of the binary64 number
+    f = `pilot_fraction`, and the main stage the other `B - B_p`, so each
+    stage can give every setting at least two shots. The pilot gives every
+    setting `floor(B_p/m)` shots and the first `B_p mod m` settings one
+    more.
+
+    **Main-stage shots.** The pilot pencil is solved at `overlap_cutoff`,
+    and one decision then fixes the main-stage shots N_s of each setting s
+    from v_s, the pilot estimate of the per-shot variance of the
+    first-order change that one shot of s makes in the lowest Ritz value.
+
+    Over real-valued N_s of at least 2 that sum to `B - B_p`, the
     proportional rule with that floor, `N_s = max(2, sqrt(v_s/lambda))` with
-    lambda > 0 set by the sum, minimizes the local variance
-    `sum_s v_s/N_s` that a linear model at the pilot solution predicts. The
-    integer N_s round it deterministically. Settings at the floor get 2,
-    the others their real-valued N_s rounded down, and the remaining shots
-    go one each to the settings above the floor where one more shot lowers
-    the local variance the most, ties in setting order. They are at least
-    2, spend `B - B_p` exactly and need not be the integer minimum of the
-    local variance. The local variance is no confidence bound. It
-    leaves out the noise of the pilot estimates, a change of kept rank at
-    the cutoff, near-degenerate Ritz values and device bias. It can also
-    understate the error when the kept rank does not change, because a
-    setting with few shots can form an entry of S and the lowest Ritz value
-    depends nonlinearly on S. At the same total shots the allocation can
-    lower the median error and raise the large errors, as the
-    [GCiM guide](../../algorithms/gcim.md#pilot-and-main-shot-allocation)
+    lambda > 0 set by the sum, minimizes the local variance `sum_s v_s/N_s`
+    that a linear model at the pilot solution predicts.
+
+    The integer N_s round the real-valued N_s deterministically:
+
+    - Settings at the floor get 2.
+    - The others get their real-valued N_s rounded down.
+    - The remaining shots go one each to the settings above the floor where
+      one more shot lowers the local variance the most, with ties broken in
+      setting order.
+
+    The integer N_s are at least 2, spend `B - B_p` exactly and need not be
+    the integer minimum of the local variance.
+
+    **Limits of the local variance.** The local variance is no confidence
+    bound. It leaves out:
+
+    - the noise of the pilot estimates
+    - a change of kept rank at the cutoff
+    - near-degenerate Ritz values
+    - device bias
+
+    It can also understate the error when the kept rank does not change,
+    because a setting with few shots can form an entry of S and the lowest
+    Ritz value depends nonlinearly on S. At the same total shots the
+    allocation can lower the median error and raise the large errors, as
+    the [GCiM guide](../../algorithms/gcim.md#pilot-and-main-shot-allocation)
     measures.
-    When the pilot solve fails, a pilot Ritz value or coefficient is not
-    finite, the two lowest offset-free Ritz values of the pilot solve
-    (`ProjectedPencil.offset_free_eigenvalues`) are equal, a v_s is unusable
-    or every v_s is zero, every setting gets the uniform split of `B - B_p`
-    instead. The allocation counts every shot at the same cost, whatever its
-    circuit. The main stage measures every setting afresh, and only its
-    measurements form the final H and S. The pilot measurements stay in the
-    Run, and their shots count toward its totals like the main ones. The
-    result's `shot_allocation`
+
+    **Fallback to the uniform split.** Every setting gets the uniform split
+    of `B - B_p` instead in these cases:
+
+    - the pilot solve fails
+    - a pilot Ritz value or coefficient is not finite
+    - the two lowest offset-free Ritz values of the pilot solve
+      (`ProjectedPencil.offset_free_eigenvalues`) are equal
+    - a v_s is unusable
+    - every v_s is zero
+
+    **Cost and saved data.** The allocation counts every shot at the same
+    cost, whatever its circuit. The main stage measures every setting
+    afresh, and only its measurements form the final H and S. The pilot
+    measurements stay in the [Run](../../glossary.md#run), and their shots
+    count toward its totals like the main ones. The result's
+    `shot_allocation`
     ([`ShotAllocation`][nwqlib.algorithms.gcim.fixed_basis.ShotAllocation])
     records the decision, and the
     [GCiM guide](../../algorithms/gcim.md#pilot-and-main-shot-allocation)
     describes the two stages.
 
-    For `FixedGCIM` and `QFD`, planning refuses a budget below four shots
-    per setting and gives m in its message. It also checks the grouped
-    analysis of one stage against `max_analysis_work` and `max_bytes`
-    before any shot, using the larger stage budget `max(B_p, B - B_p)` for
-    either stage because the main shots are not known at planning, so it
-    can refuse a budget whose actual allocation would fit. A refusal names
-    the limit to raise or the parameters to reduce. `ADAPT` knows its final
-    basis only after its growth. Its planning requires `total_shots` of at
-    least 4m* for the m* grouped settings of the largest basis the Plan can
-    reach, because the budget cannot change once growth has paid for its
-    shots. The grouped analysis of one stage is checked against `max_bytes`
-    and `max_products` on the basis that growth ends with, before the first
-    pilot shot. The split and the allocation of an ADAPT run use the m
-    settings of that basis, and m <= m*.
+    **Planning checks.** For `FixedGCIM` and `QFD`, planning rejects a
+    budget below four shots per setting and gives m in its message.
+
+    For `FixedGCIM` and `QFD`, planning also checks the grouped analysis of
+    one stage against `max_analysis_work` and `max_bytes` before any shot.
+    This check uses the larger stage budget `max(B_p, B - B_p)` for either
+    stage because the main shots are not known at planning, so it can
+    reject a budget whose actual allocation would fit. A rejection names the
+    limit to increase or the parameters to reduce.
+
+    `ADAPT` knows its final basis only after its growth. Its planning
+    requires `total_shots` of at least `4m*` for the `m*` grouped settings
+    of the largest basis the Plan can reach, because the budget cannot
+    change once growth has spent its shots.
+
+    For `ADAPT`, the grouped analysis of one stage is checked against
+    `max_bytes` and `max_products` on the basis that growth ends with,
+    before the first pilot shot. The split and the allocation of an ADAPT
+    run use the m settings of that basis, and `m <= m*`.
+
     For `FixedGCIM` and `QFD`, because the main stage chooses its shots from
     the pilot, `prepare(plan, settings="all")` is rejected, and
     `prepare(plan)` prepares the next setting.
 
     Attributes:
         total_shots: Required. Positive integer number of shots of both
-            stages and all settings, at least 4m for m settings. `ADAPT`
-            requires at least 4m* for the m* settings of the largest basis
-            its Plan can reach.
+            stages and all settings, at least 4m for m settings. The `ADAPT`
+            method requires at least `4m*` for the `m*` settings of the
+            largest basis its Plan can reach.
         pilot_fraction: Required, a finite number strictly between 0 and 1.
             Requested share of `total_shots` for the pilot stage, adjusted so
             that each stage keeps at least two shots per setting.
@@ -395,40 +501,46 @@ class PencilSampling(_ConstructorDisplay, Record):
 class PairPreparation(Record):
     """The selected construction of the joint state of one off-diagonal pair.
 
-    Every route prepares `(|0>|phi_i> + |1>|phi_j>)/sqrt(2)` with the phases
-    of the two preparations kept, for `ADAPT` possibly with `phi_i` and
-    `phi_j` exchanged (`pair`). `ResolvedAcquisition.pairs` of a
-    `FixedGCIM` or `QFD` Plan holds one per off-diagonal pair, selected at
-    planning, and `ADAPTResult.pair_preparations` holds one per off-diagonal
+    Every construction (`route`) prepares
+    `(|0>|phi_i> + |1>|phi_j>)/sqrt(2)` with the phases of the two
+    preparations kept, for `ADAPT` possibly with `phi_i` and `phi_j`
+    exchanged (`pair`).
+
+    `ResolvedAcquisition.pairs` of a `FixedGCIM` or `QFD`
+    [Plan](../../glossary.md#plan) holds one per off-diagonal pair, selected
+    at planning. `ADAPTResult.pair_preparations` holds one per off-diagonal
     pair of the value basis when its pencil entries come from joint states.
     A record describes the construction and does not show that
     observations of the pair were obtained.
 
+    `route`. `"vacuum_reference"` is the construction for the pair of the
+    reference and one other state, which runs the reference preparation B
+    twice under control and that state's generator chain once without
+    control. `"vacuum_restore"` runs B twice under control and, without
+    control, the chain that comes second in the tuple order that `pair`
+    describes, the adjoint of the first chain and the first chain, so the
+    first chain runs twice, once as its adjoint.
+
     Attributes:
         pair: `(i, j)` with `i < j`, positions in the basis of the pencil.
-            `ADAPT` orders the two chains of the pair lexicographically by
-            their `(pool index, angle)` items, as Python compares tuples,
-            which can reverse these positions, and then conjugates the
-            pair's entries of H and S back to basis order.
+            The `ADAPT` method orders the two chains of the pair
+            lexicographically by their `(pool index, angle)` items, as Python
+            compares tuples, which can reverse these positions, and then
+            conjugates the pair's entries of H and S back to basis order.
         route: `"prefix"` when the first `shared_blocks` preparation blocks
             of both states run once without control, `"controlled"` when
             both complete preparations are controlled on the ancilla.
-            The two `ADAPT` routes control only the reference preparation B
-            ([`PencilAcquisition`][nwqlib.algorithms.gcim.fixed_basis.PencilAcquisition]).
-            `"vacuum_reference"` is the construction for the pair of the
-            reference and one other state, which runs B twice under control
-            and that state's generator chain once without control.
-            `"vacuum_restore"` runs B twice under control and, without
-            control, the chain that comes second in the tuple order that
-            `pair` describes, the adjoint of the first chain and the first
-            chain, so the first chain runs twice, once as its adjoint. Both
-            apply the known vacuum phase on the ancilla.
+            The two `ADAPT` constructions, `"vacuum_reference"` and
+            `"vacuum_restore"`, control only the reference preparation B
+            ([`PencilAcquisition`][nwqlib.algorithms.gcim.fixed_basis.PencilAcquisition])
+            and apply the known vacuum phase on the ancilla. See `route`
+            above.
         shared_blocks: Number of leading blocks that run once without
             control: 1 for two identical `FixedGCIM` preparations, the
             reference plus the common leading generators for `ADAPT`, and
             the reference plus the `abs(b)` uses of V or its adjoint for the
-            shared power b of `QFD`. Zero exactly for every route other
-            than `"prefix"`.
+            shared power b of `QFD`. It is zero exactly for every
+            construction other than `"prefix"`.
     """
 
     pair: tuple[Count, Count]
@@ -447,17 +559,25 @@ class ResolvedAcquisition(Record):
 
     `FixedGCIMReconstruction.acquisition` and `AdaptReconstruction.acquisition`
     hold it, and for `QFD` the `FixedGCIMReconstruction` in
-    `QFDReconstruction.pencil`. Running, resuming and reanalyzing the Plan
-    read these values and never decide them again. A choice that the Plan's
-    execution does not use is None: classical execution and a Plan that
-    measures nothing use none, exact readout only `pair_preparation`, and
-    measurement with shots all three. A requested `"real"` that the
-    execution does not use has no effect, and H and S keep both parts. A
-    requested `"vacuum_reference"` or `"vacuum_restore"` that the execution
-    does not use is kept in `requested` with `pair_preparation` None. When
-    the execution uses it, only an `ADAPT` Plan resolves it, and only when
-    every pool generator passes the vacuum rule of `ADAPT`'s `acquisition`,
-    a check of the generators' Pauli terms.
+    `QFDReconstruction.pencil`. Running, resuming and reanalyzing the
+    [Plan](../../glossary.md#plan) read these values and never decide them
+    again.
+
+    A choice that the Plan's execution does not use is None. The choices
+    used depend on the execution:
+
+    - Classical execution and a Plan that measures nothing use none.
+    - Exact readout, that is, without shot sampling, subject to numerical
+      rounding, uses only `pair_preparation`.
+    - Measurement with shots uses all three.
+
+    A requested `"real"` that the execution does not use has no effect, and
+    H and S keep both parts. A requested `"vacuum_reference"` or
+    `"vacuum_restore"` that the execution does not use is kept in
+    `requested` with `pair_preparation` None. When the execution uses it,
+    only an `ADAPT` Plan resolves it, and only when every pool generator
+    passes the vacuum rule of `ADAPT`'s `acquisition`, a check of the
+    generators' Pauli terms.
 
     Attributes:
         requested: The Method's `PencilAcquisition`.
@@ -482,8 +602,8 @@ class ResolvedAcquisition(Record):
             observation exists, so a record does not show that observations
             of its pair were obtained. Empty for classical execution, for a
             Plan that measures nothing and for `ADAPT`, whose pairs arise
-            during the run and whose joint-state constructions
-            `ADAPTResult.pair_preparations` reports.
+            during the run. For `ADAPT`, `ADAPTResult.pair_preparations`
+            reports the joint-state constructions.
     """
 
     requested: PencilAcquisition
@@ -866,19 +986,23 @@ class ScalarEstimate(Record):
     """Pooled mean of one weighted group of Pauli terms in a sampled `FixedGCIM` or `QFD` run.
 
     `FixedGCIMResult.estimates` and `QFDResult.estimates` hold one per group
-    setting. Each count measurement of the setting measures
-    `Y = sum_k c_k Z_k` from shared shots. `value` is the shot-weighted mean
-    of the measurements' means and need not lie in [-1, 1].
+    [setting](../../glossary.md#setting). The fields below are read-only.
+
+    Each count measurement of the setting measures `Y = sum_k c_k Z_k` from
+    shared shots. `value` is the shot-weighted mean of the measurements'
+    means and need not lie in [-1, 1].
+
     `chunk_mean_variances` contains the sample-mean variance `V_Y` of each
     measurement (`GroupMoment.mean_variance`) for N > 1 shots and None for
     N = 1. The group moments in `FixedGCIMResult.group_moments` and
     `QFDResult.group_moments` keep the raw moments of each measurement with
-    these variances. Independent measurements pool
-    their variances with squared shot weights. The overlap and physical-H
-    covariance are recorded in the group and pair statistics. These are
-    sample-mean variance estimates, not a joint bound on the pencil or a
-    confidence interval for the projected eigenvalue. The fields below are
-    read-only.
+    these variances. Independent measurements pool their variances with
+    squared shot weights. The overlap and physical-H covariance are
+    recorded in the group and pair statistics.
+
+    These variances and covariances are sample-mean variance estimates, not
+    a joint bound on the pencil or a confidence interval for the projected
+    eigenvalue.
 
     Attributes:
         experiment: Name of the group setting.
@@ -905,26 +1029,30 @@ class GroupMoment(Record):
     Y is the coefficient-weighted group parity, including the ancilla sign
     on an off-diagonal pair. The optional X is that ancilla sign and is
     recorded only by group zero. Variances and covariance concern sample
-    means. A one-shot measurement has unavailable variances and covariance
-    (None). label_means preserves each term's first moment from the same
-    histogram.
+    means. A one-shot measurement has unavailable variances and covariance,
+    recorded as None. `label_means` preserves each term's first moment from
+    the same histogram.
 
     With N returned shots of one fixed setting, the sample-mean variances
     and covariance are the unbiased sample covariance divided again by N,
     for N > 1. With ``w_a = n_a/N`` the weight of the ``n_a`` shots in
     stored bin a and the residuals ``dY_a = Y_a - mean(Y)`` and
     ``dX_a = X_a - mean(X)``, they are evaluated as
-    ``V_Y = sum_a (w_a dY_a) dY_a/(N - 1)``,
-    ``V_X = sum_a (w_a dX_a) dX_a/(N - 1)`` and
-    ``C_XY = sum_a (w_a dY_a) dX_a/(N - 1)``. In exact arithmetic these
-    equal ``(mean(Y**2) - mean(Y)**2)/(N - 1)``,
-    ``(1 - mean(X)**2)/(N - 1)`` and
+
+        V_Y = sum_a (w_a dY_a) dY_a/(N - 1)
+        V_X = sum_a (w_a dX_a) dX_a/(N - 1)
+        C_XY = sum_a (w_a dY_a) dX_a/(N - 1)
+
+    In exact arithmetic ``V_Y`` equals ``(mean(Y**2) - mean(Y)**2)/(N - 1)``,
+    ``V_X`` equals ``(1 - mean(X)**2)/(N - 1)`` and ``C_XY`` equals
     ``(mean(XY) - mean(X) mean(Y))/(N - 1)``. In binary64 every term of
     ``V_Y`` and ``V_X`` is a product of two numbers of the same sign, so
     neither variance is negative, while ``C_XY`` keeps its sign. The
     rounding of the mean can still give a constant outcome a tiny positive
-    variance. Every numeric field must be finite, so a reduction whose
-    moments overflow raises an error instead of reporting them unavailable.
+    variance.
+
+    Every numeric field must be finite, so a reduction whose moments
+    overflow raises an error instead of reporting them unavailable.
 
     `ADAPT` measures each pair of generator chains once in a fixed chain
     order and reuses the counts in later bases. When a basis lists the two
@@ -935,23 +1063,26 @@ class GroupMoment(Record):
 
     Attributes:
         experiment: The setting's experiment name. For `ADAPT` it is `pair`
-            for an off-diagonal setting or `diagonal`.
+            for an off-diagonal setting and `diagonal` for a diagonal one.
         contribution_id: Content hash of the count data these moments come from.
         pair: ``(i, j)`` with ``i <= j``, positions in the basis of the pencil.
-        quadrature: ``real`` (ancilla X) or ``imag`` (ancilla Y).
+        quadrature: `"real"` (ancilla X) or `"imag"` (ancilla Y).
         group: Index of the qubit-wise commuting group of nonidentity terms,
             into ``FixedGCIMReconstruction.groups`` or
             ``AdaptReconstruction.energy_groups``.
-        shots: Returned shots N of that count data.
+        shots: Returned shots N of the count data these moments come from.
         label_means: The mean of each member's ``Z_k`` in group order.
         mean: ``mean(Y)``.
         second: ``mean(Y**2)``.
         mean_variance: ``V_Y``, or None for N = 1.
         overlap_mean: ``mean(X)`` for the overlap-supplying group of an
             off-diagonal pair, otherwise None.
-        overlap_cross: ``mean(XY)`` of that group, otherwise None.
-        overlap_variance: ``V_X`` of that group, otherwise None.
-        mean_covariance: ``C_XY`` of that group, otherwise None.
+        overlap_cross: ``mean(XY)`` of the overlap-supplying group of an
+            off-diagonal pair, otherwise None.
+        overlap_variance: ``V_X`` of the overlap-supplying group of an
+            off-diagonal pair, otherwise None.
+        mean_covariance: ``C_XY`` of the overlap-supplying group of an
+            off-diagonal pair, otherwise None.
     """
 
     experiment: Text
@@ -971,23 +1102,30 @@ class GroupMoment(Record):
 
 
 class SampledPairVariance(Record):
-    """Independent real/imaginary sample-mean variances, including shared-shot covariance.
+    """Sample-mean variances of the pencil entries of one pair, for independent real and imaginary parts, including shared-shot covariance.
 
-    Entries are (real, imaginary). A diagonal overlap is algebraic one,
-    with zero variance. None means a required measurement has one shot.
-    Negative estimates stay raw and set variance_negative. These estimates
-    are not simultaneous confidence bounds or a Ritz-value certificate.
+    Each variance and covariance field holds its entries as
+    (real, imaginary). A diagonal overlap is algebraic one, with zero
+    variance. None in an entry means that a required measurement has one
+    shot. Negative estimates stay raw and set `variance_negative`. These
+    estimates are not simultaneous confidence bounds or a Ritz-value
+    certificate.
 
     Under independent measurements of different settings, each quadrature
-    has ``V_H0 = sum_g V_(Y_g)`` and
-    ``V_H = sum_g V_(Y_g) + c_I**2 V_X + 2 c_I C_(X,Y_0)``. The diagonal
-    uses ``V_S = 0`` and covariance zero because its solved overlap is
-    algebraic. When ``c_I = 0``, an unavailable overlap variance does not make
-    the physical-H variance unavailable. Independent real and imaginary
-    settings give ``E|error|**2 = V_real + V_imag``. When the Plan measures
-    real parts only (``ResolvedAcquisition.quadratures == "real"``), the
-    imaginary H0 and S entries of an off-diagonal pair are exact zeros of a
-    real pencil, not measurements, and their entries here are zero.
+    has
+
+        V_H0 = sum_g V_(Y_g)
+        V_H = sum_g V_(Y_g) + c_I**2 V_X + 2 c_I C_(X,Y_0)
+
+    The diagonal uses ``V_S = 0`` and covariance zero because its solved
+    overlap is algebraic. When ``c_I = 0``, an unavailable overlap variance
+    does not make the physical-H variance unavailable. Independent real and
+    imaginary settings give ``E|error|**2 = V_real + V_imag``.
+
+    When the [Plan](../../glossary.md#plan) measures real parts only
+    (``ResolvedAcquisition.quadratures == "real"``), the imaginary H0 and S
+    entries of an off-diagonal pair are exact zeros of a real pencil, not
+    measurements, and their entries here are zero.
 
     Attributes:
         pair: ``(i, j)`` with ``i <= j``.
@@ -995,7 +1133,7 @@ class SampledPairVariance(Record):
         overlap: Variance of the overlap entry per quadrature.
         covariance: Overlap–H0 sample-mean covariance per quadrature.
         physical_h: Variance of ``H0 + c_I S`` per quadrature.
-        variance_negative: Whether any h0, overlap or physical_h entry is negative.
+        variance_negative: Whether any `h0`, `overlap` or `physical_h` entry is negative.
     """
 
     pair: tuple[Count, Count]
@@ -1011,65 +1149,81 @@ class OverlapNoiseEstimate(Record):
 
     `FixedGCIMResult.overlap_noise`, `QFDResult.overlap_noise` and
     `ADAPTResult.overlap_noise` compute it from the saved `group_moments` and
-    `sampled_pair_variances`, with no new measurement, and `overlap_cutoff`
-    changes neither it nor anything it reads. Compare it with
-    `ProjectedPencil.overlap_eigenvalues`: an overlap direction whose eigenvalue
-    lies below it may be dominated by noise. The default cutoff does not use it,
-    and it changes no energy, kept rank, stopping decision or assessment. Cutting
-    at this value is a tradeoff and not a repair, because discarding a real
-    direction adds bias.
+    `sampled_pair_variances`, with no new measurement. `overlap_cutoff`
+    changes neither it nor anything it reads. The fields below are
+    read-only.
 
     `frobenius_rms` is ``sqrt(2 sum_(i<j) sum_q V_S(i,j,q))`` over the measured
     quadratures q of each off-diagonal entry. For N shots of one setting with
     ancilla mean m, ``V = (1 - m**2)/(N - 1)`` is the unbiased estimate of the
     variance of that sample mean, and independent repeats of a setting pool as
     ``sum_a w_a**2 V_a`` with ``w_a = N_a/sum_b N_b``
-    (`SampledPairVariance.overlap`). The diagonal of S is algebraic one, and
-    each entry above it also fills its conjugate entry below, which gives the
-    factor 2 in ``E||S_est - S||_F**2 = 2 sum_(i<j) (Var Re S_ij + Var Im S_ij)
-    + ||Bias||_F**2``. That identity has no cross terms between entries, so it
-    needs no independence between pairs. The square root of an estimated variance
-    is not an unbiased RMS. The value is also not a bound on the perturbation of
-    this realization, a confidence interval for the energy or an accuracy
-    statement.
+    (`SampledPairVariance.overlap`).
 
-    The fields below are read-only.
+    The diagonal of S is algebraic one, and each entry above it also fills
+    its conjugate entry below, which gives the factor 2 in
+
+        E||S_est - S||_F**2 = 2 sum_(i<j) (Var Re S_ij + Var Im S_ij) + ||Bias||_F**2
+
+    That identity has no cross terms between entries, so it needs no
+    independence between pairs.
+
+    Compare the value with `ProjectedPencil.overlap_eigenvalues`. An overlap
+    direction whose eigenvalue lies below the value may be dominated by
+    noise.
+
+    The square root of an estimated variance is not an unbiased RMS. The
+    value is also not a bound on the perturbation of this realization, a
+    confidence interval for the energy or an accuracy statement. The default
+    cutoff does not use it, and it changes no energy, kept rank, stopping
+    decision or assessment. Cutting at this value is a tradeoff and not a
+    repair, because discarding a real direction adds bias.
+
+    `status`. A missing value is never replaced by 0. The variances that
+    exist stay in the [Result](../../glossary.md#result):
+
+    - the variance of each measurement in `group_moments[*].overlap_variance`
+    - once every planned setting has data, the pooled variances in
+      `sampled_pair_variances`
+
+    A measurement's variance is not a pooled entry, and repeats of a setting
+    pool with the weights w_a rather than by a plain sum.
+
+    `population`. The values are:
+
+    - `"fixed_design"`: measurements of a basis fixed in advance, where the
+      variance estimate is unbiased for independent shots.
+    - `"main_after_pilot"`: main-stage measurements of `PencilSampling`,
+      without the pilot, and for `ADAPT` conditional on the basis that other
+      measurements selected.
+    - `"adaptive_reuse"`: `ADAPT` measurements that also selected the basis
+      or stopped its growth, so selection bias is possible and the
+      fixed-basis reading does not apply.
 
     Attributes:
         status: `"available"` when `frobenius_rms` is computed. `"algebraic"` for a
             one-dimensional pencil, whose overlap has no measured entry, with value
             0. `"unavailable"` when a measured entry has no variance estimate or
-            the data are incomplete, with `reason`. A missing value is never
-            replaced by 0. The variances that exist stay in the Result: each
-            measurement's in `group_moments[*].overlap_variance`, and, once
-            every planned setting has data, the pooled ones in
-            `sampled_pair_variances`. A measurement's variance is not a pooled
-            entry, and repeats of a setting pool with the weights above rather
-            than by a plain sum. `"not_applicable"` when no overlap was sampled,
-            as for exact readout or classical execution.
-        frobenius_rms: The value above in the overlap's dimensionless units, 0 for
-            `"algebraic"`, otherwise None unless `"available"`.
+            the data are incomplete, with `reason`. `"not_applicable"` when no
+            overlap was sampled, as for exact readout or classical execution.
+            See `status` above.
+        frobenius_rms: The value above in the overlap's dimensionless units when
+            the status is `"available"`, 0 for `"algebraic"` and None otherwise.
         reason: Why the value is unavailable or not applicable, otherwise None.
         population: Which measurements the variances describe, or None without
-            sampled data. `"fixed_design"`: measurements of a basis fixed in
-            advance, where the variance estimate is unbiased for independent shots.
-            `"main_after_pilot"`: main-stage measurements of `PencilSampling`,
-            without the pilot, and for `ADAPT` conditional on the basis that other
-            measurements selected. `"adaptive_reuse"`: `ADAPT` measurements that
-            also selected the basis or stopped its growth, so selection bias is
-            possible and the fixed-basis reading does not apply.
+            sampled data. See `population` above.
         measured_quadratures: Off-diagonal quadratures that were measured, decided
             by the settings rather than by the mean, so a measured mean of exactly
             0 counts.
         structural_zero_quadratures: Imaginary quadratures of measured pairs that a
             real-only Plan does not measure and that contribute nothing. It is 0
-            on a Plan that measures both parts, where an imaginary setting with
-            no data yet is pending rather than structural.
+            on a [Plan](../../glossary.md#plan) that measures both parts, where an
+            imaginary setting with no data yet is pending rather than structural.
         observed_zero_quadratures: Measured quadratures whose estimated variance is
             0, for example every shot giving m = +1 or -1, also before the pencil
             is complete. A quadrature with no variance estimate does not count.
-            This does not show that the true variance is 0, so a small value at
-            few shots can understate the noise.
+            An estimated variance of 0 does not show that the true variance is 0,
+            so a small value at few shots can understate the noise.
         minimum_shots: Fewest pooled shots of a measured quadrature, or None.
         maximum_shots: Most pooled shots of a measured quadrature, or None.
     """
@@ -1111,17 +1265,34 @@ _NOISE_POPULATION_TEXT = {
 
 
 class PairEstimate(Record):
-    """The reported ``H0_ij`` and ``S_ij`` of one exact pair and the reductions they were pooled from.
+    """The reported ``H0_ij`` and ``S_ij`` of one pair under exact readout and the reductions they were pooled from.
 
-    Each contribution is one exact reduction (``block_matrix_elements``) of
-    the pair's phase-faithful joint state (or of its diagonal system state)
-    to two raw complex scalars, the offset-free Hamiltonian entry and the
-    overlap entry in the requested ``(left, right)`` orientation, and counts
-    once in the pooling. A diagonal pair's overlap is its raw squared norm,
-    kept as evidence while assembly uses unit diagonal overlap. The
-    individual Pauli-term transitions are not recorded and cannot be
-    recovered from the weighted sum, so a different Hamiltonian truncation
-    needs new measurements.
+    Exact readout means without shot sampling, subject to numerical
+    rounding. Each contribution is one exact reduction
+    (``block_matrix_elements``) of the pair's joint state, which keeps the
+    phases of both preparations, or of its diagonal system state. The
+    reduction gives two raw complex scalars, the offset-free Hamiltonian
+    entry and the overlap entry in the requested ``(left, right)``
+    orientation. Each contribution counts once in the pooling.
+
+    A diagonal pair's overlap is its raw squared norm, kept as evidence
+    while assembly uses unit diagonal overlap.
+
+    The individual Pauli-term transitions are not recorded and cannot be
+    recovered from the weighted sum. Changing the Hamiltonian truncation
+    requires a new pair evaluation, with fresh observations when the
+    matrix elements are sampled.
+
+    `hamiltonian_bound`. The allowance combines the state-error model of the
+    preparation records with bounds for applying H0 to the right state,
+    taking its complex inner product with the left state, and forming the
+    weighted average of repeated computations of the same pair.
+
+    `hamiltonian_bound` and `overlap_bound`. When a supplied matrix is
+    synthesized under control, each allowance also assumes the
+    exact-to-rounding convention of
+    [exact dense synthesis](../../development/dense_synthesis.md) and does
+    not add an independently certified synthesis residual.
 
     Attributes:
         experiment: The pair's experiment name.
@@ -1133,22 +1304,15 @@ class PairEstimate(Record):
             `overlap`.
         hamiltonian_bound: Outward error allowance for the reported offset-free
             Hamiltonian entry ``H0_ij`` under the state-error model of the
-            preparation records. It combines that model with bounds for applying
-            H0 to the right state, taking its complex inner product with the left
-            state, and forming the weighted average of repeated computations of
-            the same pair. None when a preparation record has an unresolved
-            exclusion or no applicable state budget.
-            When a supplied matrix is synthesized under control, this
-            allowance also assumes the exact-to-rounding convention of
-            [exact dense synthesis](../../development/dense_synthesis.md).
-            It does not add an independently certified synthesis residual.
-        overlap_bound: The corresponding allowance for the reported overlap,
-            with state, contraction and pooling terms. The solved diagonal
-            is algebraic one and contributes zero to the Gram allowance.
-            When a supplied matrix is synthesized under control, this
-            allowance also assumes the exact-to-rounding convention of
-            [exact dense synthesis](../../development/dense_synthesis.md).
-            It does not add an independently certified synthesis residual.
+            preparation records. None when a
+            [preparation record](../../glossary.md#preparation-record) has an
+            unresolved [roundoff exclusion](../../glossary.md#roundoff-exclusion)
+            or no applicable [state budget](../../glossary.md#state-budget).
+            See `hamiltonian_bound` above.
+        overlap_bound: The corresponding outward error allowance for the
+            reported overlap, with state, contraction and pooling terms. The
+            solved diagonal is algebraic one and contributes zero to the Gram
+            allowance. See `overlap_bound` above.
     """
 
     experiment: Text
@@ -1164,18 +1328,34 @@ class PairEstimate(Record):
 class ProjectedPencil(Record):
     """Projected matrices H and S of one trial basis and the diagnostics of their solve.
 
-    `FixedGCIMResult.pencil` and `ADAPTResult.pencil` hold it. The matrices
-    hold the obtained upper-triangle entries, completed by complex
-    conjugation, except that quantum execution sets every diagonal overlap
-    entry to one under the normalized-basis convention. Classical FixedGCIM
-    computes both triangles and averages them before recording the upper
-    triangle. No diagonal jitter or positive-semidefinite repair is applied.
-    The solve
-    keeps the overlap eigenvectors whose eigenvalues exceed `overlap_cutoff`
-    and diagonalizes H in that subspace (canonical orthogonalization,
-    Epperly, Lin and Nakatsukasa, arXiv:2110.07492v2, Algorithm 1.1, and
-    Zheng et al., arXiv:2312.07691v3, Appendix F, Eqs. (F1)-(F3)). No
-    full-space state residual is computed. The fields below are read-only.
+    `FixedGCIMResult.pencil` and `ADAPTResult.pencil` hold it. The fields
+    below are read-only.
+
+    The matrices hold the obtained upper-triangle entries, completed by
+    complex conjugation, except that quantum execution sets every diagonal
+    overlap entry to one under the normalized-basis convention. Classical
+    FixedGCIM computes both triangles and averages them before recording
+    the upper triangle. No diagonal jitter or positive-semidefinite repair
+    is applied.
+
+    The solve keeps the overlap eigenvectors whose eigenvalues exceed
+    `overlap_cutoff` and diagonalizes H in that subspace (canonical
+    orthogonalization, Epperly et al. (2022), Algorithm 1.1, and
+    Zheng et al. (2024), Appendix F, Eqs. (F1)-(F3)). No full-space state
+    residual is computed.
+
+    `offset_free_eigenvalues`. The first one or two `eigenvalues` are these
+    values plus ``c_I``, rounded once each. They are therefore equal for
+    ``c_I = 0``, and two Ritz values that round to the same physical value
+    stay distinct in `offset_free_eigenvalues`. The pilot allocation of
+    `PencilSampling` uses these energies for its per-setting variance
+    estimates v_s (`ShotAllocation.variances`) and its exact-tie test.
+    `ShotAllocation.gap` is their rounded difference `e1 - e0`.
+
+    `projected_backward_error`. Rescaling the energy unit leaves the value
+    unchanged, but adding an identity term to the operator changes
+    `normF(H)` and `abs(E)` and therefore the value. Lanczos states its
+    value on the normalized pencil instead.
 
     Attributes:
         hamiltonian: Projected Hamiltonian ``H = H0 + c_I S`` of shape (m, m)
@@ -1189,14 +1369,8 @@ class ProjectedPencil(Record):
         offset_free_eigenvalues: The lowest one or two Ritz values that the
             solve computed from ``(H0, S)``, before ``c_I`` is added, in
             ascending order, one at `kept_rank` 1 and two at a larger rank.
-            The first one or two `eigenvalues` are these values plus
-            ``c_I``, rounded once each. They are therefore equal for
-            ``c_I = 0``, and two Ritz values that round to the same physical
-            value stay distinct here. Empty when the solve failed. These are
-            the energies that the pilot allocation of `PencilSampling` uses
-            for its per-setting variance estimates v_s
-            (`ShotAllocation.variances`) and its exact-tie test, and
-            `ShotAllocation.gap` is their rounded difference `e1 - e0`.
+            Empty when the solve failed. See `offset_free_eigenvalues`
+            above.
         coordinate_vectors: Rows index the m basis states and columns the Ritz
             pairs. Each column is an S-normalized coefficient vector.
         kept_rank: Number of overlap directions above ``overlap_cutoff``.
@@ -1209,21 +1383,21 @@ class ProjectedPencil(Record):
         projected_backward_error: Dimensionless residual scaled by
             `(normF(H) + abs(E) normF(S)) norm2(c)`, on the physical pencil
             (H, S) in the Problem's energy unit, with `H = H0 + c_I S` when
-            the solve removed an identity coefficient c_I. Rescaling the
-            energy unit leaves it unchanged, but adding an identity term to
-            the operator changes `normF(H)` and `abs(E)` and therefore the
-            value. Lanczos states its value on the normalized pencil instead.
+            the solve removed an identity coefficient c_I. See
+            `projected_backward_error` above.
         overlap_normalization_error: `abs(c^dagger S c - 1)` for the lowest Ritz pair.
         failure_reason: Code of the solver's rejection, or None when the solve completed.
         sampled_enclosure: For sampled quantum data, the outward-rounded
             interval `[c - sum_k |c_k|, c + sum_k |c_k|]` that contains the
             spectrum of the processed operator `c I + sum_k c_k P_k`, or None.
-        sampled_enclosure_violation: Distance of the lowest Ritz value outside that
-            enclosure, zero inside it, or None when unavailable.
+        sampled_enclosure_violation: Distance of the lowest Ritz value outside the
+            interval `sampled_enclosure`, zero inside it, or None when
+            unavailable.
         sampled_enclosure_passed: Whether the violation lies within
             `sampled_enclosure_rtol` times the largest enclosure endpoint
             magnitude.
-        sampled_enclosure_rtol: Relative window used by that comparison.
+        sampled_enclosure_rtol: Relative window used by the comparison that
+            `sampled_enclosure_passed` reports.
         sampled_failure: Solver rejection code or `"ritz_outside_operator_enclosure"`.
         processing: Fixed description of the processing applied to the raw pencil.
     """
@@ -1308,17 +1482,39 @@ class ShotAllocation(Record):
     `FixedGCIMResult.shot_allocation`, `QFDResult.shot_allocation` and
     `ADAPTResult.shot_allocation` hold it. It is decided once, after the
     last pilot measurement and before the first main-stage measurement, and
-    saved with the Run. Resuming, loading and `result.analyze(...)` then
-    read it as decided and never solve the pilot again or choose other
-    shots, so a new `overlap_cutoff` changes the main pencil only. An
-    allocation interrupted before its decision was saved is repeated from
-    the pilot measurements after `run.resume(reanalyze=True)`, without
-    measuring again. `pilot_counts`, `main_counts` and `variances` are in
-    the setting order of the pencil. For `FixedGCIM` and `QFD` it is the
-    order of the Plan's experiments. For `ADAPT` it is the order of the
-    grouped settings of the final basis, by pair, quadrature and group, in
-    which `ADAPTResult.group_moments` lists the records of an analyzed main
-    stage. The fields below are read-only.
+    saved with the [Run](../../glossary.md#run).
+
+    Resuming, loading and `result.analyze(...)` then read it as decided and
+    never solve the pilot again or choose other shots, so a new
+    `overlap_cutoff` changes the main pencil only. An allocation interrupted
+    before its decision was saved is repeated from the pilot measurements
+    after `run.resume(reanalyze=True)`, without measuring again.
+
+    `pilot_counts`, `main_counts` and `variances` are in the
+    [setting](../../glossary.md#setting) order of the pencil:
+
+    - For `FixedGCIM` and `QFD`, it is the order of the experiments of the
+      [Plan](../../glossary.md#plan).
+    - For `ADAPT`, it is the order of the grouped settings of the final
+      basis, by pair, quadrature and group, in which
+      `ADAPTResult.group_moments` lists the records of an analyzed main
+      stage.
+
+    The fields below are read-only.
+
+    `effective_fraction`. For `FixedGCIM` and `QFD`, the value is
+    `"not_applicable"` when the operator is a multiple of the identity. For
+    `ADAPT` it depends on the final basis rather than on the operator,
+    because bounded growth on a multiple of the identity measures overlaps
+    once its basis has two or more states. The shots that the ADAPT growth
+    already spent stay counted when both stages have zero shots.
+
+    `variances`. A negative v_s from rounding is kept as computed and makes
+    the main stage uniform.
+
+    `local_variance`. The local variance leaves out the noise of the pilot
+    estimates, a change of kept rank at the cutoff, near-degenerate Ritz
+    values and device bias.
 
     Attributes:
         sampling: The requested `PencilSampling`.
@@ -1330,12 +1526,7 @@ class ShotAllocation(Record):
             terms (a `Rational` record), or `"not_applicable"` when the
             pencil has no setting to measure, so that both stages have zero
             shots and `pilot_counts`, `main_counts` and `variances` are
-            empty. For `FixedGCIM` and `QFD` this happens when the operator
-            is a multiple of the identity. For `ADAPT` it depends on the
-            final basis rather than on the operator, because bounded growth
-            on a multiple of the identity measures overlaps once its basis
-            has two or more states. The shots that the ADAPT growth already
-            spent stay counted when both stages have zero shots.
+            empty. See `effective_fraction` above.
         pilot_counts: Shots of each setting in the pilot stage.
         main_counts: Shots of each setting in the main stage, each at least
             2, summing to `main_shots`.
@@ -1343,23 +1534,25 @@ class ShotAllocation(Record):
             variance of the first-order change that one shot of the setting
             makes in the lowest Ritz value, in squared energy units, or None
             where the pilot moments give no estimate: a setting with one
-            pilot shot, a negative variance estimate or an overflow. A
-            negative v_s from rounding is kept as computed and makes the
-            main stage uniform.
-            Empty when the pilot solve failed or no setting is measured.
+            pilot shot, a negative variance estimate or an overflow. Empty
+            when the pilot solve failed or no setting is measured. See
+            `variances` above.
         fallback_reason: Why the main stage takes the uniform split, or None
-            when its shots follow `variances`: `"pilot_solve_failed"` (the
-            pilot pencil's `failure_reason` gives the solver's code),
-            `"pilot_solution_nonfinite"`, `"pilot_lowest_ritz_degenerate"`
-            (the two lowest offset-free Ritz values are equal),
-            `"pilot_variance_unusable"` or `"pilot_variances_all_zero"`. An
-            all-zero estimate does not mean zero uncertainty.
+            when its shots follow `variances`. The codes are:
+
+            - `"pilot_solve_failed"`, with the solver's code in the
+              `failure_reason` of the pilot pencil
+            - `"pilot_solution_nonfinite"`
+            - `"pilot_lowest_ritz_degenerate"`, when the two lowest
+              offset-free Ritz values are equal
+            - `"pilot_variance_unusable"`
+            - `"pilot_variances_all_zero"`. An all-zero estimate does not
+              mean zero uncertainty.
         local_variance: `sum_s v_s/N_s` over the main-stage shots N_s, the
             variance of the lowest Ritz value that a linear model at the
             pilot solution predicts for the main stage, or None when a v_s
-            is missing or unusable. It is not a confidence bound. It leaves
-            out the noise of the pilot estimates, a change of kept rank at
-            the cutoff, near-degenerate Ritz values and device bias.
+            is missing or unusable. It is not a confidence bound. See
+            `local_variance` above.
         gap: The rounded difference `e1 - e0` of the two lowest offset-free
             Ritz values of the pilot solve
             (`ProjectedPencil.offset_free_eigenvalues`), or None at kept rank
@@ -1369,10 +1562,10 @@ class ShotAllocation(Record):
         gap_frame: Fixed statement that `gap` belongs to the offset-free
             values, not to the physical `eigenvalues`.
         pilot: The pilot [`ProjectedPencil`][nwqlib.algorithms.gcim.fixed_basis.ProjectedPencil],
-            solved at the Method's `overlap_cutoff`, whose offset-free
-            values, coefficients and kept rank the decision used, with the
-            physical Ritz values and enclosure diagnostic of its own solve.
-            None when no setting is measured.
+            solved at the Method's `overlap_cutoff`, with the physical Ritz
+            values and enclosure diagnostic of its own solve. The decision
+            used its offset-free values, coefficients and kept rank. None
+            when no setting is measured.
     """
 
     sampling: PencilSampling
@@ -2597,19 +2790,24 @@ class FixedGCIMResult(Result):
     """Smallest projected eigenvalue from a `FixedGCIM` run, with its projected matrices.
 
     [`solve`][nwqlib.scientist.solve] returns it for a `FixedGCIM` method,
-    and `load_result` reopens a saved one. The answer is `eigenvalue`, the
-    lowest kept Ritz value of the projected pencil, in the unit of the
-    `Eigenproblem`. It is None when data are missing or the solver
-    rejected the pencil. It is a projected estimate, not a certified full-space ground
-    energy. `pencil` holds the projected matrices H and S and the solve
+    and `load_result` reopens a saved one. The fields of
+    [`Result`][nwqlib.core.analysis.Result] are present too. The fields
+    below are read-only.
+
+    The answer is `eigenvalue`, the lowest kept Ritz value of the projected
+    pencil, in the unit of the `Eigenproblem`. It is None when data are
+    missing or the solver rejected the pencil. It is a projected estimate,
+    not a certified full-space ground energy.
+
+    `pencil` holds the projected matrices H and S and the solve
     diagnostics. `print(result)` shows the value and its scope, and
     `result.analyze(overlap_cutoff=...)` solves the same matrix elements at
-    another cutoff without new measurement. Whenever a Result is attached to
-    its Plan and data, as after loading or reanalysis, NWQLib rejects a value
-    that differs from its own pencil, a pencil built under another
-    measurement policy, and any estimate formed from incomplete data. The
-    fields below are read-only. The fields of
-    [`Result`][nwqlib.core.analysis.Result] are present too.
+    another cutoff without new measurement.
+
+    Whenever a Result is attached to its [Plan](../../glossary.md#plan) and
+    data, as after loading or reanalysis, NWQLib rejects a value that
+    differs from its own pencil, a pencil built under another measurement
+    policy, and any estimate formed from incomplete data.
 
     Attributes:
         eigenvalue: Lowest kept Ritz value in the problem's energy unit, or
@@ -2617,9 +2815,9 @@ class FixedGCIMResult(Result):
             certified full-space ground energy.
         missing: Names of planned measurements with no returned data. A
             nonempty tuple means no pencil was solved.
-        pairs: Exact pair measurements: pooled `H0_ij` and `S_ij` with their
-            reductions and entry error bounds. Empty for sampled and
-            classical Plans.
+        pairs: Pair entries from exact readout, the pooled `H0_ij` and
+            `S_ij` with their reductions and entry error bounds. Empty for
+            sampled and classical Plans.
         estimates: For a sampled Plan, the pooled weighted group means
             ([`ScalarEstimate`][nwqlib.algorithms.gcim.fixed_basis.ScalarEstimate])
             with their contributing count data, weights and the estimated
@@ -2628,22 +2826,24 @@ class FixedGCIMResult(Result):
             measurement, in measurement order.
         sampled_pair_variances: For a complete sampled pencil, the pooled
             sample-mean variances and overlap–H0 covariance of each pair.
-            `overlap_noise` summarizes the overlap part as an
+            The `overlap_noise` property summarizes the overlap part as an
             [`OverlapNoiseEstimate`][nwqlib.algorithms.gcim.fixed_basis.OverlapNoiseEstimate].
         pencil: The [`ProjectedPencil`][nwqlib.algorithms.gcim.fixed_basis.ProjectedPencil]
             with the projected matrices and solve diagnostics, or None for
-            partial data or a scalar identity target. Under `PencilSampling`
-            it is formed from the main-stage measurements only.
+            partial data or for a target operator that is a multiple of the
+            identity. Under `PencilSampling` it is formed from the main-stage
+            measurements only.
         analysis_cutoff: Overlap-eigenvalue cutoff used by this analysis.
         target_identification: Fixed statement of what the value does not establish.
         shot_allocation: Under `PencilSampling`, the pilot decision
             ([`ShotAllocation`][nwqlib.algorithms.gcim.fixed_basis.ShotAllocation])
-            as it was decided, or None before it. Then `estimates`,
+            as it was decided, or None before it. None without
+            `PencilSampling`. Under `PencilSampling`, `estimates`,
             `group_moments`, `sampled_pair_variances`, `pencil`, `missing` and
             `contribution_ids` concern the main stage only, and a Result from
             before the decision lists every setting in `missing`. The pilot
-            measurements stay in the Run's observations. None without
-            `PencilSampling`.
+            measurements stay in the observations of the
+            [Run](../../glossary.md#run).
     """
 
     eigenvalue: Real | None
@@ -2791,11 +2991,12 @@ class FixedGCIMResult(Result):
         `result.verify(checks=ProjectedVerificationOptions(...))` uses it.
 
         Returns:
-            diagnostics (ProjectedDiagnostics): Its `overlap`, `spectrum`,
-                `normalization` and `backward_error` are the pencil's
-                `overlap`, `overlap_eigenvalues`, `overlap_normalization_error`
-                and `projected_backward_error`, the last on the physical
-                pencil (H, S). All four are None when there is no pencil.
+            diagnostics (ProjectedDiagnostics): Its `overlap` is the pencil's
+                `overlap`, its `spectrum` the pencil's `overlap_eigenvalues`,
+                its `normalization` the pencil's `overlap_normalization_error`
+                and its `backward_error` the pencil's
+                `projected_backward_error`, the last on the physical pencil
+                (H, S). All four are None when there is no pencil.
         """
         from nwqlib.evidence.verification import ProjectedDiagnostics
 
@@ -3019,50 +3220,119 @@ def exact_pair_pencil(method, plan, data, rec, cutoff, label="GCIM"):
 class FixedGCIM(Method):
     """Generator-coordinate (GCiM) method for the smallest eigenvalue in a fixed trial basis.
 
+    The result is a
+    [`FixedGCIMResult`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIMResult].
+    Its `eigenvalue` is the lowest Ritz value of the projected problem
+    `H f = E S f`, with `H_ij = <phi_i|A|phi_j>` and `S_ij = <phi_i|phi_j>`
+    for the normalized trial states phi_i.
+
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=matrix), method=FixedGCIM(basis=(phi_1, phi_2)))`.
-    `basis` is the only required argument. The result is a
-    [`FixedGCIMResult`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIMResult]
-    whose `eigenvalue` is the lowest Ritz value of the projected problem
-    `H f = E S f`, with `H_ij = <phi_i|A|phi_j>` and `S_ij = <phi_i|phi_j>`
-    for the normalized trial states phi_i. This is the discretized
-    Hill-Wheeler problem of Zheng et al., Phys. Rev. Research 5, 023200
-    (2023), arXiv:2212.09205v1, Eq. (13), with matrix elements
-    Eqs. (14)-(15). The trial states are the supplied states, normalized,
-    instead of the paper's states `exp(Gamma(Z_p))|Phi>` at discretized
-    generator coordinates `Z_p` (Eq. (10), discretized in Eq. (17)). A
-    projected Ritz value does not certify the full-space ground energy.
+    `basis` is the only required argument.
 
     The call chooses how H and S are obtained, for M basis pairs of which D
     are diagonal:
 
-    - Default, exact quantum: one phase-faithful joint state per
-      off-diagonal pair and one system state per diagonal pair, each reduced
-      to the offset-free `H0_ij` and `S_ij` as soon as it is prepared, so
-      `(M - D) + D` measurements.
+    - Default, quantum execution with `shots=None`: one joint state per
+      off-diagonal pair, which keeps the phases of both preparations, and
+      one system state per diagonal pair. Each is reduced to the
+      offset-free `H0_ij` and `S_ij` as soon as it is prepared, by exact
+      readout, that is, without shot sampling, subject to numerical
+      rounding. This gives `(M - D) + D` reductions.
     - `shots=n`: the same joint state per off-diagonal pair, with its
       ancilla measured in X and Y together with each qubit-wise commuting
-      group of system terms, and each diagonal pair's system state per group,
-      so `Q(M - D) max(1, G) + DG` settings for G groups, n shots each. Q is
-      2, or 1 when `acquisition` resolves real-only quadratures, which the
-      default `"auto"` does exactly when A and every basis state are proved
-      real. Each count table supplies its group's weighted Hamiltonian mean
-      and, for the first group, the overlap and its covariance with that
-      mean.
-    - `sampling=PencilSampling(...)` instead of `shots=`: the same settings,
-      measured in a uniform pilot stage and again in a main stage whose
-      shots per setting the pilot pencil decides, with only the main-stage
-      measurements in H and S.
+      group of system terms, and each diagonal pair's system state per
+      group. This gives `Q(M - D) max(1, G) + DG`
+      [settings](../../glossary.md#setting) for G groups, n shots each.
+
+        - Q is 2, or 1 when `acquisition` resolves real-only quadratures,
+          which the default `"auto"` does exactly when A and every basis
+          state are proved real.
+        - Each count table supplies its group's weighted Hamiltonian mean
+          and, for the first group, the overlap and its covariance with
+          that mean.
+
+    - `sampling=PencilSampling(...)` instead of `shots=`: the same
+      settings, measured in a uniform pilot stage and again in a main
+      stage. The pilot pencil decides the shots per setting of the main
+      stage, and only the main-stage measurements form H and S.
     - `execution="classical"`: `V^dagger (A - cI) V` and `V^dagger V`
       computed directly, with `c = trace(A)/d`.
 
-    Every path solves without the identity term and adds c to the Ritz
-    values afterwards. Sampled Ritz values are raw estimates, and the
+    In every case, the solve leaves out the identity term and adds c to the
+    Ritz values afterwards. Sampled Ritz values are raw estimates, and the
     enclosure diagnostic in `result.pencil` does not certify their physical
-    accuracy. `overlap_cutoff` can be changed after the run with
+    accuracy. A projected Ritz value does not certify the full-space ground
+    energy.
+
+    `overlap_cutoff` can be changed after the run with
     `result.analyze(overlap_cutoff=...)`, which reuses the same matrix
     elements. The [GCiM guide](../../algorithms/gcim.md) describes the matrix
     elements, their error bounds and the solve.
+
+    The projected problem is the discretized Hill-Wheeler problem of
+    Zheng et al. (2023), Eq. (13), with matrix elements Eqs. (14)-(15). The
+    trial states are the supplied states, normalized, instead of the
+    paper's states `exp(Gamma(Z_p))|Phi>` at discretized generator
+    coordinates `Z_p` (Eq. (10), discretized in Eq. (17)).
+
+    `acquisition`. Each basis state is one supplied preparation, with no
+    generator chain whose action on the all-zero state is known, so quantum
+    planning raises `ApplicabilityError` for
+    `pair_preparation="vacuum_reference"` and `"vacuum_restore"`. Classical
+    execution and a scalar operator, which prepare no joint state, keep the
+    request without effect.
+
+    `max_2q_depth`. The depth is that of the circuit the backend prepared
+    for execution, with the basis-state preparations, their controlled
+    forms, the measurement basis changes and the backend's qubit routing,
+    computed once when the circuit is prepared
+    ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
+    No value suits every device, so choose the limit D for the device and
+    the circuits, for example from the depth recorded for a setting prepared
+    by `nwqlib.prepare` (`prepared.run.prepared_artifacts`).
+
+    Each circuit is checked just before its submission. One whose depth
+    exceeds D or is unavailable is not submitted, and the run raises
+    `nwqlib.backends.inspection.NativeDepthCapRefusal`, which names the
+    setting, the limit and the depth or why it is unavailable.
+
+    Of the current backends only IBM Runtime computes this depth, for its
+    compiled circuits, and only when its options keep the provider's
+    dynamical decoupling and twirling off
+    (`nwqlib.backends.IBMRuntimeBackend`). Otherwise the depth is
+    unavailable, and with an integer limit the run raises
+    `NativeDepthCapRefusal` at the first circuit, as it does on every other
+    backend, Aer included.
+
+    With an integer limit, the run also raises `NativeDepthCapRefusal` for a
+    circuit whose preparation recorded a version of nwqlib, Qiskit or
+    qiskit-ibm-runtime other than the installed one, as in a
+    [Run](../../glossary.md#run) reopened in another environment. The
+    exception then has its `provenance` set.
+
+    Such a Run stays resumable. When it is resumed where the recorded
+    versions are installed, it checks the same circuit's depth against D
+    again and submits the circuit when the depth meets the limit. In the
+    installed environment, a new Run prepares its circuits again, and their
+    preparation records then decide the limit. Execution without the limit
+    is another option.
+
+    Settings submitted earlier keep their counts and shots in the Run.
+    `plan.method.analyze(plan, run.data, settings={})` returns a
+    [Result](../../glossary.md#result) that lists the settings without data
+    in `missing` and has no pencil. The limit changes no circuit, setting or
+    Hamiltonian term. Under `sampling` the limit applies to every pilot and
+    main circuit in the same way, and the settings without main-stage data
+    are the `missing` ones.
+
+    `sampling`. When it is set, `nwqlib.estimate(plan)` reports the totals
+    of the whole [Plan](../../glossary.md#plan), such as its settings and
+    shots, as unavailable, because each setting is measured in a pilot stage
+    and again in a main stage, and the pilot decides the shots of the main
+    stage. One prepared setting, whose stage and shots are fixed, is
+    estimated normally from its
+    [preparation record](../../glossary.md#preparation-record).
 
     Attributes:
         basis: Required. Trial states phi_i, a nonempty tuple of states in a
@@ -3095,67 +3365,23 @@ class FixedGCIM(Method):
             measures H and S
             ([`PencilAcquisition`][nwqlib.algorithms.gcim.fixed_basis.PencilAcquisition]).
             FixedGCIM measures grouped joint states only, so
-            `matrix_measurement="termwise"` is rejected. Each basis state is
-            one supplied preparation, with no generator chain whose action
-            on the all-zero state is known, so quantum planning raises
-            `ApplicabilityError` for `pair_preparation="vacuum_reference"`
-            and `"vacuum_restore"`. Classical execution and a scalar
-            operator, which prepare no joint state, keep the request
-            without effect. The Plan records the resolved choices in
-            `plan.reconstruction.acquisition`.
+            `matrix_measurement="termwise"` raises `ValueError`. The Plan
+            records the resolved choices in `plan.reconstruction.acquisition`.
+            See `acquisition` above.
         max_2q_depth: Default `None`, which requests no depth
             limit. `None` is neither a depth of 0 nor evidence that the
             circuits suit a device. A nonnegative integer D requires each
             submitted quantum circuit, every grouped count setting and every
             exact pair reduction, to have a native two-qubit depth of at most
-            D, with D itself allowed. This depth is that of the circuit the
-            backend prepared for execution, with the basis-state
-            preparations, their controlled forms, the measurement basis
-            changes and the backend's qubit routing, computed once when the
-            circuit is prepared
-            ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
-            Each circuit is checked just before its submission, and one whose
-            depth exceeds D or is unavailable is not submitted: the run raises
-            `nwqlib.backends.inspection.NativeDepthCapRefusal`, which names
-            the setting, the limit and the depth or why it is unavailable.
-            Of the current backends only IBM Runtime computes this depth, for
-            its compiled circuits, and only when its options keep the
-            provider's dynamical decoupling and twirling off
-            (`nwqlib.backends.IBMRuntimeBackend`). Otherwise the depth is
-            unavailable and an integer limit refuses the first circuit, as it
-            does on every other backend, Aer included. The limit also refuses
-            a circuit whose preparation recorded a version of nwqlib, Qiskit
-            or qiskit-ibm-runtime other than the installed one, as in a Run
-            reopened in another environment, and then the refusal has its
-            `provenance` set. Such a Run stays resumable. Resumed where the
-            recorded versions are installed, it checks the same circuit's
-            depth against D again and submits it when the depth meets the
-            limit. In the installed environment, a new Run prepares its
-            circuits again, and their preparation records then decide the
-            limit. Execution without the limit is another option. Settings
-            submitted earlier keep their counts and shots in the Run, and
-            `plan.method.analyze(plan, run.data, settings={})` returns a
-            Result that lists the settings without data in `missing` and has
-            no pencil. The limit changes no circuit, setting or Hamiltonian
-            term. No value suits every device, so choose D for the device and
-            the circuits, for example from the depth recorded for a setting
-            prepared by `nwqlib.prepare` (`prepared.run.prepared_artifacts`).
-            Under `sampling` the limit applies to every pilot and main
-            circuit in the same way, and the settings without main-stage
-            data are the `missing` ones.
+            D, with D itself allowed. See `max_2q_depth` above.
         sampling: Default `None`, which measures every setting with the
             `shots=` of the call. A
             [`PencilSampling`][nwqlib.algorithms.gcim.fixed_basis.PencilSampling]
-            replaces `shots=` with a pilot stage and a main stage whose
-            shots per setting the pilot decides, and needs quantum
-            execution. The Result's `shot_allocation` records that decision.
-            `nwqlib.estimate(plan)` then reports the totals of the whole
-            Plan, such as its settings and shots, as unavailable, because
-            each setting is measured in a pilot stage and again in a main
-            stage whose shots the pilot decides. One prepared setting, whose
-            stage and shots are fixed, is estimated normally from its
-            preparation record. The shot budget of a Run is
-            `PencilSampling.total_shots`.
+            replaces `shots=` with a pilot stage that decides the shots per
+            setting of a main stage, and needs quantum execution. The
+            `shot_allocation` of the Result records that decision. The shot
+            budget of a Run is `PencilSampling.total_shots`. See `sampling`
+            above.
 
     Raises:
         ValueError: If `acquisition` requests termwise measurement.

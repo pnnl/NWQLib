@@ -2,82 +2,122 @@
 
 Every pool member is an anti-Hermitian generator ``A`` stored as its Pauli
 sum and, for the fermionic families, also as normal-ordered fermionic
-terms. ADAPT-GCiM prepares ``exp(theta A)`` from it.
+terms. ADAPT-GCiM (generator coordinate inspired method) prepares
+``exp(theta A)`` from it.
 
-Conventions. Spin orbital ``(g, up)`` is mode ``2*g`` and ``(g, down)`` is
-mode ``2*g + 1`` for zero-based spatial orbital ``g``, as in Zheng et al.
-(2024), arXiv:2312.07691v3, Appendix E.1 (text after Eq. (E3), p. 13). Mode
-``j`` is qubit ``j``, and the Jordan-Wigner images are those of Eq. (E8),
-``a_j = (X_j + i Y_j)/2 prod_{k<j} Z_k``. In a Qiskit Pauli label qubit 0 is
-the rightmost character, so qubit ``j`` is label position
-``num_qubits - 1 - j``. Equation labels
-E1-E8 below refer to that appendix.
+**Conventions.** Spin orbital ``(g, up)`` is mode ``2*g`` and ``(g, down)``
+is mode ``2*g + 1`` for zero-based spatial orbital ``g``, as in Zheng et al.
+(2024), Appendix E.1 (text after Eq. (E3), p. 13). Equation labels E1-E8
+below refer to that appendix. Mode ``j`` is qubit ``j``, and the
+Jordan-Wigner images are those of Eq. (E8),
+``a_j = (X_j + i Y_j)/2 prod_{k<j} Z_k``.
 
-Default pool (``enumerate_spin_adapted_gsd_pool``). The generalized
-spin-adapted singles and doubles of Appendix E.1, Eqs. (E1)-(E3). Singles
-come first, over spatial pairs ``p < q``. Doubles follow over spatial pairs
-``(p, q)`` and ``(r, s)`` with ``p <= q``, ``r <= s`` and
+In a Qiskit Pauli label, qubit 0 is the rightmost character, so qubit ``j``
+is label position ``num_qubits - 1 - j``.
+
+**Default pool (``enumerate_spin_adapted_gsd_pool``).** It holds the
+generalized spin-adapted singles and doubles of Zheng et al. (2024),
+Appendix E.1, Eqs. (E1)-(E3). The singlet and triplet couplings are those of
+Magoulas and Evangelista (2026), Sec. III, Eqs. (6) and (7).
+
+Singles come first, over spatial pairs ``p < q``. Doubles follow over
+spatial pairs ``(p, q)`` and ``(r, s)`` with ``p <= q``, ``r <= s`` and
 ``rank(p, q) <= rank(r, s)`` in lexicographic order. For each index
-quadruple the triplet of Eq. (E3) precedes the singlet of Eq. (E2), and
+quadruple, the triplet of Eq. (E3) precedes the singlet of Eq. (E2), and
 an operator that vanishes identically is skipped. Pool indices follow this
-order. The singlet and triplet couplings are those of Magoulas and
-Evangelista, arXiv:2511.13485v2, Sec. III, Eqs. (6) and (7).
+order.
 
-Orientation and sign. The builders write each generator as ``B - B^dagger``,
-normal-order it with the canonical anticommutation relations and scale it
-to unit Euclidean norm over the normal-ordered coefficients. A single
-``(p, q)`` is ``a_{p up}^dagger a_{q up} + a_{p dn}^dagger a_{q dn} - h.c.``,
-Eq. (E1). The double base terms are interleaved products
+**Orientation and sign.** The builders write each generator as
+``B - B^dagger``, normal-order it with the canonical anticommutation
+relations and scale it to unit Euclidean norm over the normal-ordered
+coefficients. A single ``(p, q)`` is
+``a_{p up}^dagger a_{q up} + a_{p dn}^dagger a_{q dn} - h.c.``, Eq. (E1).
+
+The double base terms are interleaved products
 ``a_r^dagger a_p a_s^dagger a_q`` with spin labels. Since
 ``a_p a_s^dagger = delta_ps - a_s^dagger a_p``, the base operator is
 ``B = -X`` plus one-body terms proportional to ``delta_ps``, where
-``X = a_r^dagger a_s^dagger a_p a_q`` (spin labels implied). The generator
-is then ``B - B^dagger = X^dagger - X`` with
+``X = a_r^dagger a_s^dagger a_p a_q`` (spin labels implied).
+
+The generator is then ``B - B^dagger = X^dagger - X`` with
 ``X^dagger = a_q^dagger a_p^dagger a_s a_r = a_p^dagger a_q^dagger a_r a_s``,
 which creates in ``(p, q)`` and annihilates in ``(r, s)``. So the library
-double ``(p, q, r, s)`` is
-Eq. (E2) or (E3) with the same index order and a positive normalization
-factor. Reading only the first creation index of a base term gives the
-opposite sign. The one-body terms never enter the pool, because
-``p == s`` with the ordering above forces ``p == q == r == s``, where
-``B`` is Hermitian and the operator is skipped. This agreement holds for
-every enumerated double, including repeated indices. NWQLib's tests check
-all operators of Table V (Table 5 in the npj version,
-doi:10.1038/s41534-024-00916-8). The ``q < p``
+double ``(p, q, r, s)`` is Eq. (E2) or Eq. (E3) with the same index order
+and a positive normalization factor.
+
+Reading only the first creation index of a base term gives the opposite
+sign. The one-body terms never enter the pool, because ``p == s`` with the
+ordering above forces ``p == q == r == s``, where ``B`` is Hermitian and
+the operator is skipped. The agreement with Eq. (E2) or Eq. (E3) holds for
+every enumerated double, including repeated indices.
+
+NWQLib's tests check all operators of Table V of Zheng et al. (2024)
+(Table 5 in the npj version, doi:10.1038/s41534-024-00916-8). The ``q < p``
 condition of Eq. (E4) belongs to the elementary circuit decomposition and
 does not restrict this enumeration.
 
-Reversing an orientation replaces ``A`` by ``-A``. At a fixed ADAPT angle
+Reversing an orientation replaces ``A`` by ``-A``. At a fixed ADAPT angle,
 this changes the product states and the adaptive trajectory. Flipping the
 sign of a molecular orbital negates every generator whose ladder operators
 act on that orbital an odd number of times, which is why
 ``nwqlib.algorithms.gcim.chemistry.build_gcim_chemistry_problem`` fixes the
 sign of every molecular orbital.
 
-UCCSD-SD pool (``enumerate_uccsd_sd_pool``). A smaller, reference-dependent
-comparison pool. Occupied and virtual spin orbitals are read from a
-reference occupation string, indexed by spin orbital as above. Singles
-``a_a^dagger a_i - h.c.`` run over occupied ``i`` (outer loop, ascending)
-and virtual ``a`` (inner loop, ascending) with equal spin. Doubles
-``a_a^dagger a_b^dagger a_i a_j - h.c.`` run over occupied pairs ``i < j``
-(outer) and virtual pairs ``a < b`` (inner) with equal total ``S_z``. These
-are the excitation operators of Romero et al., arXiv:1701.02691v2,
-Eqs. (8)-(9), in the unitary form of Eq. (17). When occupied orbitals
-precede virtual ones they are also Zheng et al., arXiv:2312.07691v3,
-Eqs. (E4)-(E5). Members
-are normalized like the default pool. ``spin_orbital_indices`` holds
-``(i, a)`` or ``(i, j, a, b)``. The occupied-to-virtual restriction with a
-fixed angle need not span the target sector, so an adaptive run on this
-pool can stop above the sector minimum.
+**UCCSD-SD pool (``enumerate_uccsd_sd_pool``).** It is a smaller,
+reference-dependent comparison pool. Occupied and virtual spin orbitals are
+read from a reference occupation string, indexed by spin orbital as above.
+Singles ``a_a^dagger a_i - h.c.`` run over occupied ``i`` (outer loop,
+ascending) and virtual ``a`` (inner loop, ascending) with equal spin.
+Doubles ``a_a^dagger a_b^dagger a_i a_j - h.c.`` run over occupied pairs
+``i < j`` (outer) and virtual pairs ``a < b`` (inner) with equal total
+``S_z``.
 
-QEB-SD and OVP-CEO pools. The QEB-SD pool uses the same occupied/virtual
-enumeration with qubit excitations, which are Jordan-Wigner excitations
-without parity strings (Yordanov et al., arXiv:2011.10540v2,
-Eqs. (17)-(18)). The OVP-CEO pool holds sums and differences of qubit
-excitations on one spin-orbital set, each with a single rotation angle
-(Ramôa et al., arXiv:2407.08696v3, Sec. II.B.3, Eqs. (23)-(24)). ADAPT-GCiM
-assigns one angle to each selected operator, so the multi-parameter
-MVP-CEOs of that paper are not represented.
+These are the excitation operators of Romero et al. (2019), Eqs. (8)-(9),
+in the unitary form of Eq. (17). When occupied orbitals precede virtual
+ones, they are also those of Zheng et al. (2024), Eqs. (E4)-(E5). Members
+are normalized like the default pool. ``spin_orbital_indices`` holds
+``(i, a)`` or ``(i, j, a, b)``.
+
+The occupied-to-virtual restriction with a fixed angle need not span the
+target sector, so an adaptive run on this pool can stop above the sector
+minimum.
+
+**QEB-SD and OVP-CEO pools.** The QEB-SD pool (qubit-excitation singles and
+doubles) uses the same occupied/virtual enumeration with qubit excitations,
+which are Jordan-Wigner excitations without parity strings (Yordanov et al.
+(2021), Eqs. (17)-(18)).
+
+The OVP-CEO pool (one-variational-parameter coupled exchange operators)
+holds sums and differences of qubit excitations on one spin-orbital set,
+each with a single rotation angle (Ramôa et al. (2025), Sec. II.B.3,
+Eqs. (23)-(24)). ADAPT-GCiM assigns one angle to each selected operator, so
+the multi-parameter MVP-CEOs of Ramôa et al. (2025) are not represented.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Magoulas, I., & Evangelista, F. A. (2026). Spin-Adapted Fermionic Unitaries: From
+    Lie Algebras to Compact Quantum Circuits. arXiv:2511.13485v2
+
+    Ramôa, M., Anastasiou, P. G., Santos, L. P., Mayhall, N. J., Barnes, E., & Economou,
+    S. E. (2025). Reducing the Resources Required by ADAPT-VQE Using Coupled Exchange
+    Operators and Improved Subroutines. npj Quantum Information, 11, 86.
+    arXiv:2407.08696v3
+
+    Romero, J., Babbush, R., McClean, J. R., Hempel, C., Love, P. J., & Aspuru-Guzik, A.
+    (2019). Strategies for quantum computing molecular energies using the unitary
+    coupled cluster ansatz. Quantum Science and Technology, 4(1), 014008.
+    arXiv:1701.02691v2
+
+    Yordanov, Y. S., Armaos, V., Barnes, C. H. W., & Arvidsson-Shukur, D. R. M. (2021).
+    Qubit-excitation-based adaptive variational quantum eigensolver. Communications
+    Physics, 4, 228. arXiv:2011.10540v2
+
+    Zheng, M., Peng, B., Li, A., Yang, X., & Kowalski, K. (2024). Unleashed from
+    constrained optimization: quantum computing for quantum chemistry employing
+    generator coordinate inspired method. npj Quantum Information, 10, 127.
+    arXiv:2312.07691v3 doi:10.1038/s41534-024-00916-8
 """
 
 from __future__ import annotations
@@ -151,13 +191,15 @@ class FermionicGenerator:
     order. The fields below are read-only.
 
     Attributes:
-        family: Generator family, which fixes its excitation pattern and
-            orientation (see the module text above): `"single"`,
-            `"double_singlet"` or `"double_triplet"` in the default pool,
-            `"uccsd_single"` or `"uccsd_double"`, `"qeb_single"` or
-            `"qeb_double"`, `"ceo_ovp_single"`, `"ceo_ovp_plus"` or
-            `"ceo_ovp_minus"`, or `"custom"` for a generator supplied as its
-            own Pauli sum.
+        family: Generator family, which fixes its excitation pattern
+            and orientation: `"single"`, `"double_singlet"` or
+            `"double_triplet"` in the default pool, `"uccsd_single"` or
+            `"uccsd_double"`, `"qeb_single"` or `"qeb_double"`,
+            `"ceo_ovp_single"`, `"ceo_ovp_plus"` or `"ceo_ovp_minus"`, or
+            `"custom"` for a generator supplied as its own Pauli sum. The
+            module description under
+            [Pools and generator actions](fermionic_pool.md#pools-and-generator-actions)
+            describes the pools.
         spatial_indices: Ordered spatial-orbital indices defining the generator,
             ``(p, q)`` for singles and ``(p, q, r, s)`` for doubles.
         pool_index: Position in the enumerated pool.
@@ -295,8 +337,7 @@ def _generator_reference(generator):
 def spin_orbital(spatial_orbital: int, spin: Spin) -> int:
     """Return the spin-orbital (mode) index `2*g` for spin up and `2*g + 1` for spin down of spatial orbital `g`.
 
-    This is the convention of Zheng et al., arXiv:2312.07691v3,
-    Appendix E.1.
+    This is the convention of Zheng et al. (2024), Appendix E.1.
 
     Args:
         spatial_orbital (int): Nonnegative spatial-orbital index `g`.
@@ -312,13 +353,15 @@ def spin_orbital(spatial_orbital: int, spin: Spin) -> int:
 
 
 def enumerate_spin_adapted_gsd_pool(n_spatial_orbitals: int) -> tuple[FermionicGenerator, ...]:
-    """Enumerate the generalized spin-adapted singles and doubles of Zheng et al., arXiv:2312.07691v3, Eqs. (E1)-(E3).
+    """Enumerate the generalized spin-adapted singles and doubles of Zheng et al. (2024), Eqs. (E1)-(E3).
 
-    The order and orientation are described in the module docstring. With
-    ``P = n (n + 1) / 2`` spatial pairs for ``n`` orbitals, the pool has at
-    most ``P`` singles and ``P (P + 1)`` doubles, because each pair of pairs
-    contributes at most one triplet and one singlet. Operators that vanish
-    identically are skipped, so the returned pool is smaller.
+    The module description under
+    [Pools and generator actions](fermionic_pool.md#pools-and-generator-actions) gives the
+    order and orientation. With ``P = n (n + 1) / 2`` spatial pairs for
+    ``n`` orbitals, the pool has at most ``P`` singles and ``P (P + 1)``
+    doubles, because each pair of pairs contributes at most one triplet and
+    one singlet. Operators that vanish identically are skipped, so the
+    returned pool is smaller.
 
     Args:
         n_spatial_orbitals: Number of spatial orbitals ``n``. The generators
@@ -380,9 +423,10 @@ def enumerate_uccsd_sd_pool(reference_occupations) -> tuple[FermionicGenerator, 
 
     This smaller, reference-dependent pool is a comparison baseline beside
     [`enumerate_spin_adapted_gsd_pool`][nwqlib.subroutines.fermionic_pool.enumerate_spin_adapted_gsd_pool].
-    The module text gives the ordering, index meaning and spin selection,
-    and the source equations (Romero et al., arXiv:1701.02691v2,
-    Eqs. (8)-(9) and (17)).
+    The module description under
+    [Pools and generator actions](fermionic_pool.md#pools-and-generator-actions) gives the
+    ordering, index meaning and spin selection, and the source equations
+    (Romero et al. (2019), Eqs. (8)-(9) and (17)).
 
     Args:
         reference_occupations (str | Sequence[int]): Nonempty 0/1 string or
@@ -445,12 +489,15 @@ def enumerate_qeb_sd_pool(reference_occupations) -> tuple[FermionicGenerator, ..
 
     The occupied/virtual enumeration mirrors
     [`enumerate_uccsd_sd_pool`][nwqlib.subroutines.fermionic_pool.enumerate_uccsd_sd_pool],
-    but the operators are the qubit excitations of Yordanov et al.,
-    arXiv:2011.10540v2, Eqs. (17)-(18), p. 6:
-    ``Q_a^dagger Q_i - Q_i^dagger Q_a`` and
-    ``Q_a^dagger Q_b^dagger Q_i Q_j - Q_i^dagger Q_j^dagger Q_a Q_b``, with
-    ``Q_j = (X_j + i Y_j)/2`` and no Jordan-Wigner parity string. Eqs. (21)-(22)
-    of the same paper give their exponentials as Pauli rotations.
+    but the operators are the qubit excitations of Yordanov et al. (2021),
+    Eqs. (17)-(18), p. 6, with ``Q_j = (X_j + i Y_j)/2`` and no
+    Jordan-Wigner parity string:
+
+        Q_a^dagger Q_i - Q_i^dagger Q_a
+        Q_a^dagger Q_b^dagger Q_i Q_j - Q_i^dagger Q_j^dagger Q_a Q_b
+
+    Eqs. (21)-(22) of Yordanov et al. (2021) give their exponentials as Pauli
+    rotations.
 
     Args:
         reference_occupations (str | Sequence[int]): Nonempty 0/1 string or
@@ -511,16 +558,17 @@ def enumerate_qeb_sd_pool(reference_occupations) -> tuple[FermionicGenerator, ..
 def enumerate_ceo_ovp_pool(reference_occupations) -> tuple[FermionicGenerator, ...]:
     """Enumerate the one-variational-parameter coupled exchange operators (OVP-CEO) of a reference.
 
-    MVP-CEOs are deliberately not represented, because they need a separate
-    parameter for each component of one selected generator, while ADAPT-GCiM
-    records one rotation parameter per selected operator.
-
     The pool holds the single qubit excitations, then for each opposite-spin
     quadruple the plus and minus combinations of the direct and crossed
-    double qubit excitations (Ramôa et al., arXiv:2407.08696v3, Sec. II.B.3,
+    double qubit excitations (Ramôa et al. (2025), Sec. II.B.3,
     Eqs. (23)-(24), p. 8). For each same-spin quadruple it holds the sums and
     differences of every pair of its three qubit excitations, the six
     OVP-CEOs described on p. 9.
+
+    MVP-CEOs, the multi-parameter coupled exchange operators of Ramôa et al.
+    (2025), are deliberately not represented, because they need a separate
+    parameter for each component of one selected generator, while ADAPT-GCiM
+    records one rotation parameter per selected operator.
 
     Args:
         reference_occupations (str | Sequence[int]): Nonempty 0/1 string or
@@ -899,18 +947,22 @@ def apply_generator_exponential(
     """Return `exp(theta * A) @ state` for a pool generator `A`, by scaled Taylor steps without forming a matrix.
 
     The state is not normalized, and a new vector of the same length is
-    returned. The step count is ``max(1, ceil(2 |theta| sum_k |c_k|))`` over
-    the Pauli coefficients ``c_k`` of ``A`` (0 when that product is zero), so
-    in exact arithmetic each step ``h = theta / s``, with ``s`` the positive
-    step count, has ``||h A||_2 <= 1/2``. Each step is a Taylor polynomial of
-    degree 18. Its operator 2-norm remainder is at most
-    ``eta = exp(1/2) (1/2)**19 / 19! < 2.6e-23``, so its error on an input
-    vector ``v`` is at most ``eta * ||v||_2``. For ``s`` steps and initial
-    vector ``v_0``, the total truncation error is at most
+    returned.
+
+    The step count is ``max(1, ceil(2 |theta| sum_k |c_k|))`` over the Pauli
+    coefficients ``c_k`` of ``A``, or 0 when ``|theta| sum_k |c_k|`` is zero.
+    In exact arithmetic, each step ``h = theta / s``, with ``s`` the positive
+    step count, therefore has ``||h A||_2 <= 1/2``.
+
+    Each step is a Taylor polynomial of degree 18. Its operator 2-norm
+    remainder is at most ``eta = exp(1/2) (1/2)**19 / 19! < 2.6e-23``, so its
+    error on an input vector ``v`` is at most ``eta * ||v||_2``. For ``s``
+    steps and initial vector ``v_0``, the total truncation error is at most
     ``((1 + eta)**s - 1) * ||v_0||_2`` in exact arithmetic. These bounds
-    exclude floating-point rounding. The work is 18
-    matrix-free Pauli-sum actions per step. ADAPT's classical work counts
-    use the same step count.
+    exclude floating-point rounding.
+
+    The work is 18 matrix-free Pauli-sum actions per step. ADAPT-GCiM's
+    classical work counts use the same step count.
 
     Args:
         generator: Anti-Hermitian generator ``A``.
@@ -990,7 +1042,7 @@ def apply_spin_squared(state: np.ndarray, *, num_qubits: int, max_bytes: int | N
                        max_products: int | None = None) -> np.ndarray:
     """Return `S^2 @ state` for the total spin, without forming a matrix, in the same Jordan-Wigner convention.
 
-    Uses ``S^2 = S_- S_+ + S_z (S_z + 1)`` with
+    The action uses ``S^2 = S_- S_+ + S_z (S_z + 1)`` with
     ``S_+ = sum_p a_{p up}^dagger a_{p down}`` and ``S_- = S_+^dagger``. The
     ladder product is a two-factor matrix-free action, and ``S_z`` is
     diagonal in the interleaved occupation basis.
@@ -1001,11 +1053,11 @@ def apply_spin_squared(state: np.ndarray, *, num_qubits: int, max_bytes: int | N
             `p` with spin up and qubit `2p + 1` with spin down. It is
             converted to complex.
         num_qubits (int): Number of spin orbitals, even.
-        max_bytes (int | None): Default None, the physical memory. Limit on
+        max_bytes (int | None): Default `None`, the physical memory. Limit on
             the arrays the action holds together beside `state`, its index
             array, the `S_z` diagonal and the ladder product's vectors,
             checked before it runs.
-        max_products (int | None): Default None, no limit. Limit on the
+        max_products (int | None): Default `None`, no limit. Limit on the
             scalar products of the ladder action.
 
     Returns:

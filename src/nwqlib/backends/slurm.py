@@ -119,15 +119,16 @@ def _submission(value):
 class SlurmProfile(Record):
     """Slurm site settings for an NWQ-Sim runner: allocation, runner, binding and shared result directory.
 
-    Build it with keyword arguments, for example
-    `SlurmProfile(cluster=..., account=..., walltime="00:05:00", nodes=1, ranks_per_node=1, threads=1, executable=..., build_identity=..., spool=...)`,
-    and pass it as `profile=` to [`NWQSimSlurmBackend`][nwqlib.backends.slurm.NWQSimSlurmBackend].
+    Build it with keyword arguments and pass it as `profile=` to
+    [`NWQSimSlurmBackend`][nwqlib.backends.slurm.NWQSimSlurmBackend], for example
+    `SlurmProfile(cluster=..., account=..., walltime="00:05:00", nodes=1, ranks_per_node=1, threads=1, executable=..., build_identity=..., spool=...)`.
     `cluster`, `account`, `walltime`, `nodes`, `ranks_per_node`, `threads`,
-    `executable`, `build_identity` and `spool` are required. Node, rank and thread
-    counts describe the requested resources, not measured use. Every option value
-    must be one literal token, so that it cannot end its `#SBATCH` line and add
-    another directive. The [Slurm guide](../slurm.md) gives Perlmutter and
-    Frontier profiles.
+    `executable`, `build_identity` and `spool` are required.
+
+    Node, rank and thread counts describe the requested resources, not
+    measured use. Every option value must be one literal token, so that it
+    cannot end its `#SBATCH` line and add another directive. The
+    [Slurm guide](../slurm.md) gives Perlmutter and Frontier profiles.
 
     Attributes:
         cluster: Required. One cluster name, letters, digits, `_` and `-` only.
@@ -139,15 +140,18 @@ class SlurmProfile(Record):
         constraint: Default `None`. Slurm node constraint, such as `"gpu"`.
         walltime: Required. Positive time limit in Slurm's
             `[days-]hours:minutes:seconds` form.
-        nodes: Required. Positive. Number of nodes.
-        ranks_per_node: Required. Positive. MPI ranks per node.
-        threads: Required. Positive. Threads per rank.
-        gpus_per_task: Default `None`. Positive. GPUs per task, given together
-            with `gpu_bind`. The `"NVGPU"` and `"AMDGPU"` backends require
+        nodes: Required. Positive number of nodes.
+        ranks_per_node: Required. Positive number of MPI ranks per node.
+        threads: Required. Positive number of threads per rank.
+        gpus_per_task: Default `None`. Positive number of GPUs per task, given
+            together with `gpu_bind`. The `"NVGPU"`, `"NVGPU_MPI"` and `"AMDGPU"` backends require
             exactly 1, and the `"CPU"` and `"MPI"` backends require `None`.
         gpu_bind: Default `None`. Slurm GPU binding, given together with
             `gpus_per_task`.
         cpu_bind: Default `"cores"`. Slurm CPU binding.
+        mpi_type: Default `None` uses the site's default MPI plugin for `srun`.
+            Set the plugin name required by the runner's MPI library, such as
+            `"cray_shasta"` for Cray MPICH on Perlmutter.
         modules: Default `()`. Environment modules to load before the run.
         executable: Required. Absolute path of the runner on the compute nodes.
         build_identity: Required. Source commit of the runner's NWQ-Sim build. It
@@ -160,10 +164,14 @@ class SlurmProfile(Record):
         method: Default `"SV"`. `"SV"` or `"DM"`, as in `NWQSimBackend`.
 
     Raises:
-        ValueError: If the `backend` and `method` combination is not supported,
-            `cluster` is not one name, an option value is not one token,
-            `walltime` is malformed or zero, `gpus_per_task` and `gpu_bind` are
-            not given together, or a path is not absolute.
+        ValueError: If one of these holds:
+
+            - the `backend` and `method` combination is not supported
+            - `cluster` is not one name
+            - an option value is not one token
+            - `walltime` is malformed or zero
+            - `gpus_per_task` and `gpu_bind` are not given together
+            - a path is not absolute
     """
 
     cluster: Text
@@ -178,6 +186,7 @@ class SlurmProfile(Record):
     gpus_per_task: PositiveInt | None = None
     gpu_bind: Text | None = None
     cpu_bind: Text = "cores"
+    mpi_type: Text | None = None
     modules: tuple[Text, ...] = ()
     executable: Text
     build_identity: Text
@@ -208,7 +217,7 @@ class SlurmProfile(Record):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", self.cluster) or self.cluster == "all":
             raise ValueError("profile requires one explicit cluster, not a cluster list")
         for value in (self.cluster, self.account, self.partition, self.qos, self.constraint,
-                      self.cpu_bind, self.gpu_bind, *self.modules):
+                      self.cpu_bind, self.gpu_bind, self.mpi_type, *self.modules):
             if value is not None:
                 _token(value)
         if not re.fullmatch(r"(?:[0-9]+-)?[0-9]+:[0-5][0-9]:[0-5][0-9]", self.walltime):
@@ -225,14 +234,14 @@ class SlurmProfile(Record):
     def admit_execution(self):
         """Check the total rank count and GPU request against the configured NWQ-Sim backend/method pair.
 
-        GPU routes are single-process with exactly one GPU per task. CPU and MPI
+        GPU routes need exactly one GPU per task. CPU and MPI
         routes must not hold a GPU allocation they cannot use.
         """
         from nwqlib.backends.nwqsim import _route
         _route(self.backend, self.method, self.nodes * self.ranks_per_node)
-        if self.backend in {"NVGPU", "AMDGPU"}:
+        if self.backend in {"NVGPU", "NVGPU_MPI", "AMDGPU"}:
             if self.gpus_per_task != 1:
-                raise ValueError("single-process GPU execution requires exactly one GPU per task")
+                raise ValueError("GPU execution requires exactly one GPU per task")
         elif self.gpus_per_task is not None:
             raise ValueError("CPU/MPI execution cannot consume a GPU allocation")
 
@@ -240,8 +249,10 @@ class SlurmProfile(Record):
         """Return the Slurm batch script for one submission, without running it.
 
         Use it to inspect what a submission would send to `sbatch`. Rendering a
-        script does not test the site. The job name `nwqlib-<submission UUID>` is
-        what a lost submission acknowledgement is searched for. `--no-requeue` keeps
+        script does not test the site.
+
+        When a submission acknowledgement is lost, the job is searched for by its
+        name `nwqlib-<submission UUID>`. `--no-requeue` keeps
         Slurm from running the same request a second time after a node failure or
         preemption, and `srun --kill-on-bad-exit` stops all ranks when one fails.
         Batch stdout and stderr go to `/dev/null`, because only the runner's result
@@ -279,6 +290,8 @@ class SlurmProfile(Record):
                    f"--ntasks={self.nodes * self.ranks_per_node}",
                    f"--ntasks-per-node={self.ranks_per_node}", f"--cpus-per-task={self.threads}",
                    f"--cpu-bind={self.cpu_bind}"]
+        if self.mpi_type is not None:
+            command.append(f"--mpi={self.mpi_type}")
         if self.gpu_bind is not None:
             command += [f"--gpus-per-task={self.gpus_per_task}", f"--gpu-bind={self.gpu_bind}"]
         command += [self.executable, str(directory / "input.json"), str(directory / "result.json"), str(max_input_bytes)]
@@ -459,7 +472,14 @@ class SlurmLauncher:
         """
         directory = self._directory(locator)
         route = [f"--clusters={locator.cluster}", f"--jobs={locator.job_id}"]
-        active = self._command(["squeue", "--noheader", "--format=%i|%T", *route], run)
+        try:
+            active = self._command(["squeue", "--noheader", "--format=%i|%T", *route], run)
+        except subprocess.CalledProcessError as error:
+            # Some controllers report a purged job ID as an error instead of an empty queue.
+            if (error.returncode != 1 or error.output != b"" or
+                    (error.stderr or b"").strip() != b"slurm_load_jobs error: Invalid job id specified"):
+                raise
+            active = ""
         rows = [line.split("|") for line in active.splitlines() if line.strip()]
         result = directory / "result.json"
         result = result if result.is_file() else None
@@ -517,16 +537,18 @@ _ENDED_WITHOUT_RESULT = frozenset({"BOOT_FAIL", "DEADLINE", "FAILED", "NODE_FAIL
 class NWQSimSlurmBackend(Record):
     """NWQ-Sim run as a Slurm batch job on a cluster.
 
-    Build it with keyword arguments, for example
-    `NWQSimSlurmBackend(profile=..., accounting_since=..., accounting_until=..., max_input_bytes=..., max_output_bytes=..., max_buffer_bytes=..., max_response_bytes=..., timeout_seconds=...)`,
-    and pass it as `backend=` to [`prepare`][nwqlib.scientist.prepare]. Every
-    argument except `optimization_level` is required. The profile holds the
-    runner, its build and the shared result directory (`spool`). Submission calls `sbatch` once,
-    and a job whose acknowledgement was lost is found again by its job name in
-    Slurm accounting within the configured time window. NWQLib has tested this
-    backend only offline, with scheduler and protocol checks, and has not tested
-    a live site allocation, runner or hardware. The [Slurm guide](../slurm.md)
-    shows a complete run.
+    Build it with keyword arguments and pass it as `backend=` to
+    [`prepare`][nwqlib.scientist.prepare], for example
+    `NWQSimSlurmBackend(profile=..., accounting_since=..., accounting_until=..., max_input_bytes=..., max_output_bytes=..., max_buffer_bytes=..., max_response_bytes=..., timeout_seconds=...)`.
+    Every argument except `optimization_level` is required. The profile holds
+    the runner, its build and the shared result directory (`spool`).
+
+    Submission calls `sbatch` once. A job whose acknowledgement was lost is
+    found again by its job name in Slurm accounting within the configured time
+    window.
+
+    The [Slurm guide](../slurm.md#what-has-been-checked) lists the runner
+    builds, measurements and rank placements tested on NERSC Perlmutter.
 
     Attributes:
         kind: Fixed `"slurm"`, the backend type.
@@ -536,14 +558,14 @@ class NWQSimSlurmBackend(Record):
         accounting_since: Required. Start of the accounting search window, an ISO
             time without a time zone, read in the site's local time. Choose a
             window that covers the intended submission period.
-        accounting_until: Required. End of that window, later than
-            `accounting_since`.
-        max_input_bytes: Required. Positive. Limit in bytes on each request file,
+        accounting_until: Required. End of the accounting search window, later
+            than `accounting_since`.
+        max_input_bytes: Required. Positive limit in bytes on each request file,
             as in [`NWQSimBackend`][nwqlib.backends.nwqsim.NWQSimBackend].
-        max_output_bytes: Required. Positive. Limit in bytes on each result file.
-        max_buffer_bytes: Required. Positive. Limit in bytes on the runner's arrays
+        max_output_bytes: Required. Positive limit in bytes on each result file.
+        max_buffer_bytes: Required. Positive limit in bytes on the runner's arrays
             of known size per process, as in `NWQSimBackend`.
-        max_response_bytes: Required. Positive. Limit in bytes on the output of
+        max_response_bytes: Required. Positive limit in bytes on the output of
             each scheduler command. It must cover the `sbatch --parsable` reply,
             12 bytes plus the cluster name's length (22 bytes for `perlmutter`).
         timeout_seconds: Required. Positive deadline in seconds for each scheduler
@@ -563,9 +585,8 @@ class NWQSimSlurmBackend(Record):
     kind: Literal["slurm"] = "slurm"
     supports_synchronous: ClassVar[bool] = False
     qualification_notice: ClassVar[str] = (
-        "This Slurm site has offline scheduler/protocol checks only; the selected site allocation, "
-        "runner and hardware have no live qualification. Qualify the selected build at the site "
-        "before relying on its execution results.")
+        "Slurm validation depends on the cluster, NWQ-Sim build and rank placement. "
+        "See the Slurm guide for the configurations tested on Perlmutter.")
     profile: SlurmProfile
     accounting_since: Text
     accounting_until: Text
@@ -684,10 +705,8 @@ class NWQSimSlurmBackend(Record):
         so. A state that ends a job without its output (``_ENDED_WITHOUT_RESULT``)
         is uncertain and terminal without a result, so ``Run.wait`` stops. COMPLETED
         stays uncertain without that mark, because the file can appear later on a
-        shared file system. An ambiguous scheduler response stays uncertain. These
-        rest on the documented states and offline scheduler responses, not on a live
-        site. Otherwise a visible
-        packet is decoded by the NWQ-Sim adapter, and a nonzero Slurm exit code
+        shared file system. An ambiguous scheduler response stays uncertain.
+        Otherwise the NWQ-Sim adapter decodes a visible packet, and a nonzero Slurm exit code
         or signal is passed to it as a failure. A valid packet can be saved
         while accounting is still delayed.
         """

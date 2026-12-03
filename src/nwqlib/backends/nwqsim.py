@@ -66,23 +66,20 @@ def _target(backend, method):
 def _route(backend, method, ranks):
     """Reject backend, method and rank combinations that NWQ-Sim's public state-creation function cannot run as configured.
 
-    NVGPU_MPI SV/DM constructors increment an uninitialized ``gpu_mem`` counter
-    at both inspected revisions. NWQ-Sim's MPI state creation silently
-    substitutes SV for DM, which would change the configured method. The public SV_MPI constructor
-    requires a power-of-two rank count. The table in docs/nwqsim.md lists the
-    same routes.
+    Both distributed statevector implementations partition the computational basis
+    equally over a power-of-two number of ranks.
     """
-    if backend == "NVGPU_MPI":
-        raise ValueError("NVGPU_MPI is blocked by uninitialized gpu_mem in the inspected b35763d and efd0226 sources; no qualified build route")
-    if backend not in {"CPU", "MPI", "NVGPU", "AMDGPU"} or method not in {"SV", "DM"}:
+    if backend not in {"CPU", "MPI", "NVGPU", "NVGPU_MPI", "AMDGPU"} or method not in {"SV", "DM"}:
         raise ValueError("unsupported NWQ-Sim backend/method")
-    if backend == "MPI":
+    if backend in {"MPI", "NVGPU_MPI"}:
         if method != "SV":
-            raise ValueError("NWQ-Sim MPI supports SV only; its factory silently substitutes SV for DM")
+            if backend == "MPI":
+                raise ValueError("NWQ-Sim MPI supports SV only; its factory silently substitutes SV for DM")
+            raise ValueError("NWQ-Sim NVGPU_MPI supports counts with SV only")
         if ranks & (ranks - 1):
             raise ValueError("NWQ-Sim MPI requires a power-of-two rank count")
     elif ranks != 1:
-        raise ValueError("only the MPI backend supports multiple cooperating ranks")
+        raise ValueError("multiple cooperating ranks require MPI or NVGPU_MPI")
 
 
 def _buffer_bytes(backend, method, ranks, width, observation):
@@ -128,6 +125,10 @@ def _buffer_bytes(backend, method, ranks, width, observation):
         return state, readout
     if backend == "MPI":
         return 32 * dim // ranks, 24 * shots
+    if backend == "NVGPU_MPI":
+        # Per rank: two pinned host and four symmetric device arrays each contain
+        # dim/ranks doubles. The host and device each hold a draw and outcome per shot.
+        return 48 * (dim // ranks), 32 * shots
     # Two pinned host arrays and four device arrays (two have one extra slot).
     return 48 * dim + 16, 32 * shots
 
@@ -231,8 +232,9 @@ def _describe(executable, backend, method):
     if (build.get("backends") != [backend]
             or build.get("methods") != [method] or not isinstance(build.get("readouts"), list)
             or sorted(build["readouts"]) != sorted(readouts)
-            or build.get("distributed") is not (backend == "MPI")
-            or (backend in {"NVGPU", "AMDGPU"} and build.get("gpu_error_check") is not True)):
+            or build.get("distributed") is not (backend in {"MPI", "NVGPU_MPI"})
+            or (backend in {"NVGPU", "AMDGPU", "NVGPU_MPI"} and build.get("gpu_error_check") is not True)
+            or (backend == "NVGPU_MPI" and build.get("cuda_mpi_source") != _CUDA_MPI_BASE_REVISION)):
         raise ValueError("selected runner does not describe the configured native target/readouts")
     if build.get("nwqsim_revision") == "b35763d846e6512ed817d3f88ac8ce79a7e82a7e":
         raise ValueError("NWQ-Sim revision b35763d has undefined behavior in CPU constructors and finite U phase overflow; use qualified corrected source")
@@ -285,66 +287,79 @@ class NWQSimExecutionError(RuntimeError):
 class NWQSimBackend(Record):
     """NWQ-Sim simulator run locally in a process that outlives Python, with statevector or density-matrix simulation.
 
-    Build it with keyword arguments, for example
-    `NWQSimBackend(executable=..., spool=..., max_input_bytes=..., max_output_bytes=..., max_buffer_bytes=...)`,
-    and pass it as `backend=` to [`prepare`][nwqlib.scientist.prepare].
+    Build it with keyword arguments and pass it as `backend=` to
+    [`prepare`][nwqlib.scientist.prepare], for example
+    `NWQSimBackend(executable=..., spool=..., max_input_bytes=..., max_output_bytes=..., max_buffer_bytes=...)`.
     `executable`, `spool` and the three byte limits are required. The executable
     is a runner built for one backend and method pair with
     `python -m nwqlib.backends.nwqsim` (see the [NWQ-Sim guide](../nwqsim.md)).
     Construction launches and inspects nothing.
 
-    Preparation translates each circuit to Qiskit's U and CX gates. The runner keeps
-    running after the Python process exits, so the computer that runs it must stay
-    on until the job finishes. The guide records the NWQ-Sim revision that
-    NWQLib was tested against and the byte formulas behind `max_buffer_bytes`.
+    Preparation translates each circuit to Qiskit's U and CX gates.
+
+    The runner keeps running after the Python process exits, so the computer
+    that runs it must stay on until the job finishes. The guide records the
+    NWQ-Sim revision that NWQLib was tested against and the byte formulas
+    behind `max_buffer_bytes`.
+
+    `optimization_level`. A level other than 0 adds the [roundoff
+    exclusion](../glossary.md#roundoff-exclusion) `"optimization_level"`,
+    a label for a condition that the roundoff derivation of exact readouts
+    does not cover, to the [preparation
+    record](../glossary.md#preparation-record) that NWQLib saves for each
+    prepared circuit. Exact readouts are computed without shot sampling,
+    subject to numerical rounding.
+
+    At such a level,
+    [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
+    gives no [state budget](../glossary.md#state-budget), the
+    first-order bound on the 2-norm distance, up to a global phase, of the
+    simulated state from the exact state. The operation count describes the
+    compiled circuit.
+
+    The probability window is the roundoff window of exact execution. For
+    circuits that the roundoff derivation covers, it is a first-order bound
+    on how far binary64 roundoff can move the total probability from one. At
+    a level other than 0 it remains a readout-check convention for that
+    execution.
+
+    At levels 2 and 3:
+
+    - An exact readout or trajectory is rejected when transpilation relabels
+      wires by removing permutations, because the runner reads the output in
+      logical wire order.
+    - A measured circuit can still supply computational-basis probabilities
+      when transpilation reports no layout.
+
+    Amplitude readouts require level 0 or 1, or a circuit without
+    measurements, because removing terminal diagonal gates can change
+    relative phases.
 
     Attributes:
         kind: Fixed `"nwqsim"`, the backend type.
-        backend: Default `"CPU"`. `"CPU"`, `"MPI"`, `"NVGPU"` or `"AMDGPU"`.
-            `"NVGPU_MPI"` is rejected, because its constructors read an
-            uninitialized GPU memory counter in the inspected NWQ-Sim sources.
+        backend: Default `"CPU"`. Choose `"CPU"`, `"MPI"`, `"NVGPU"`,
+            `"NVGPU_MPI"` or `"AMDGPU"`. Distributed NVIDIA execution needs
+            the corrected CUDA/MPI statevector runner and one visible GPU per rank.
         method: Default `"SV"`. `"SV"` (statevector) or `"DM"` (density matrix).
-            `"MPI"` supports `"SV"` only, because NWQ-Sim's state-creation
-            function silently substitutes SV for DM.
-        ranks: Default `1`. Positive. Number of cooperating MPI processes. Only
-            `"MPI"` accepts more than one, and it requires a power of two.
+            Both distributed backends require `"SV"`.
+        ranks: Default `1`. Positive number of cooperating MPI processes. Only
+            `"MPI"` and `"NVGPU_MPI"` accept more than one, and require a power of two.
         mpi_launcher: Default `"mpirun"`. Installed launcher for local MPI runs.
         executable: Required. Absolute path of the built runner.
         spool: Required. Absolute path of the directory for request and result
             files. It identifies the job after Python exits, so it cannot be
             relative.
-        max_input_bytes: Required. Positive. Limit in bytes on each request file.
-        max_output_bytes: Required. Positive. Limit in bytes on each result file
+        max_input_bytes: Required. Positive limit in bytes on each request file.
+        max_output_bytes: Required. Positive limit in bytes on each result file
             that NWQLib reads.
-        max_buffer_bytes: Required. Positive. Limit in bytes on the state, work
+        max_buffer_bytes: Required. Positive limit in bytes on the state, work
             and sample arrays of known size in each process, including host and device
             storage on a GPU. It excludes fused gates, SDK workspace and
             whole-process memory.
         optimization_level: Default `0`. Qiskit transpiler level, 0 to 3, of the
-            translation to U and CX gates.
-            A level other than 0 adds the [roundoff
-            exclusion](../glossary.md#roundoff-exclusion) `"optimization_level"`,
-            a label for a condition that the roundoff derivation of exact
-            readouts does not cover, to the [preparation
-            record](../glossary.md#preparation-record) that NWQLib saves for
-            each prepared circuit.
-            [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
-            then gives no [state budget](../glossary.md#state-budget), the
-            first-order bound on the 2-norm distance, up to a global phase, of
-            the simulated state from the exact state. The probability window,
-            the roundoff window of exact execution, which for circuits that the
-            roundoff derivation covers is a first-order bound on how far
-            binary64 roundoff can move the total probability from one, remains
-            a readout-check convention for that execution, and the operation
-            count describes the compiled circuit. Levels 2 and 3
-            resynthesize two-qubit blocks with Qiskit's own synthesis. At those
-            levels an exact readout or trajectory is refused when transpilation
-            relabels wires by removing permutations, because the runner reads the
-            output in logical wire order, and a measured circuit can still supply
-            computational-basis probabilities when transpilation reports no layout.
-            Amplitude readouts require level 0 or 1, or a circuit without
-            measurements, because removing terminal diagonal gates can change
-            relative phases.
+            translation to U and CX gates. Levels 2 and 3 resynthesize
+            two-qubit blocks with Qiskit's own synthesis. See
+            `optimization_level` above.
 
     Raises:
         ValueError: If the backend, method and rank combination is not supported,
@@ -527,6 +542,11 @@ class NWQSimBackend(Record):
             raise ValueError("NWQ-Sim native counts support at most 63 classical bits")
         if self.backend == "MPI" and (circuit.num_qubits < self.ranks.bit_length() + 1 or observation.shots > 2**31 - 1):
             raise ValueError("NWQ-Sim MPI requires at least two local qubits and an MPI int-sized shot count")
+        if self.backend == "NVGPU_MPI":
+            if circuit.num_qubits < self.ranks.bit_length() + 4:
+                raise ValueError("NWQ-Sim NVGPU_MPI requires at least five local qubits")
+            if observation.shots >= 2**63 or ((self.ranks - 1) << circuit.num_qubits) >= 2**63:
+                raise ValueError("NVGPU_MPI shot count and rank times state dimension must fit signed 64-bit indices")
         state_bytes, readout_bytes = _buffer_bytes(self.backend, self.method, self.ranks, circuit.num_qubits, observation)
         if state_bytes + readout_bytes > self.max_buffer_bytes:
             raise ValueError("native state/readout arrays exceed the selected byte limit")
@@ -859,7 +879,7 @@ class NWQSimBackend(Record):
         with source.open("xb") as stream:
             stream.write(native.payload)
         command = [self.executable, str(source), str(output), str(self.max_input_bytes)]
-        if self.backend == "MPI":
+        if self.backend in {"MPI", "NVGPU_MPI"}:
             command = [self.mpi_launcher, "-n", str(self.ranks), *command]
         process = subprocess.Popen(command,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1125,7 +1145,65 @@ def _stream_request(head, gates, tail, limit):
     return stream.getvalue(), count
 
 
-def build_runner(source: str | Path, output: str | Path, *, backend: str = "CPU", method: str = "SV", compiler: str | None = None) -> Path:
+_CUDA_MPI_UPSTREAM = "bc7743b0a293d06a516130dae657a93e99a8cd6d"
+_CUDA_MPI_BASE_REVISION = "c63e7c73abd1f39a5efe7a184edf0ea8fd444797"
+_CUDA_MPI_HEADERS = {
+    "include/svsim/sv_cuda_mpi.cuh": (
+        "4bfbb19816694cdcfc31eaded16c1e5e3b17f0fe",
+        "f5dc4d103f41c0238e42e3e5d611c57f3e54ad16",
+    ),
+    "include/private/cuda_util.cuh": ("37a6620b77d751a571b2edf62092b5d0275ba5f0",),
+}
+
+
+def _cuda_mpi_flags(source, mpi_root, nvshmem_root, cuda_arch):
+    """Check the corrected CUDA/MPI sources and locate the host and device link libraries."""
+    git = ["git", "-C", str(source)]
+    unchanged = ("include/backendManager.hpp", "include/state.hpp", "include/gate.hpp", "include/circuit.hpp",
+                 "include/config.hpp", "include/nwq_util.hpp", "include/private/macros.hpp",
+                 "include/private/sim_gate.hpp", "include/private/exp_gate_declarations.cuh",
+                 "include/private/gate_factory/sv_gate.hpp", "include/circuit_pass/fusion.hpp")
+    if (subprocess.run([*git, "merge-base", "--is-ancestor", _CUDA_MPI_UPSTREAM, "HEAD"],
+                       capture_output=True).returncode or
+            subprocess.run([*git, "diff", "--quiet", _CUDA_MPI_UPSTREAM, "HEAD", "--", *unchanged]).returncode):
+        raise ValueError("NVGPU_MPI requires the inspected NWQ-Sim CUDA/MPI factory, types and gate implementation")
+    for path, qualified_blobs in _CUDA_MPI_HEADERS.items():
+        tracked = subprocess.run([*git, "rev-parse", "--verify", "HEAD:" + path], capture_output=True, text=True)
+        if tracked.returncode or tracked.stdout.strip() not in qualified_blobs:
+            raise ValueError(f"NVGPU_MPI requires the corrected nlibdev source for {path}")
+
+    flags = ["-DMPI_ENABLED", "-DCUDA_ENABLED", "-DCUDA_MPI_ENABLED", "-DGPU_ERROR_CHECK",
+             "-DMPICH_SKIP_MPICXX=1", "-DOMPI_SKIP_MPICXX=1", "-rdc=true", "-x", "cu",
+             f'-DNWQLIB_CUDA_MPI_SOURCE="{_CUDA_MPI_BASE_REVISION}"']
+    if cuda_arch:
+        flags.append(f"-arch={cuda_arch}")
+    links = []
+    for root, env, header, candidates in [
+        (mpi_root, "MPICH_DIR", "mpi.h", (("mpi", "mpich"),)),
+        (nvshmem_root, "NVSHMEM_HOME", "nvshmem.h", (("nvshmem_host",), ("nvshmem_device",))),
+    ]:
+        root = root or os.environ.get(env)
+        if not root or not (Path(root) / "include" / header).is_file():
+            raise ValueError(f"set {env} or pass the corresponding SDK root containing include/{header}")
+        root = Path(root).resolve()
+        flags.extend(["-I", str(root / "include")])
+        for names in candidates:
+            # nvcc's device linker needs the NVSHMEM device archive.
+            suffixes = (".a",) if names == ("nvshmem_device",) else (".so", ".a")
+            library = next((directory / ("lib" + name + suffix)
+                            for directory in (root/"lib", root/"lib64") for name in names for suffix in suffixes
+                            if (directory / ("lib" + name + suffix)).is_file()), None)
+            if library is None:
+                raise ValueError(f"missing {' or '.join(names)} library in {root}/lib or {root}/lib64")
+            links.extend(["-L"+str(library.parent), "-l"+library.stem[3:]])
+            if library.suffix == ".so":
+                links.extend(["-Xlinker", "-rpath", "-Xlinker", str(library.parent)])
+    return flags, links
+
+
+def build_runner(source: str | Path, output: str | Path, *, backend: str = "CPU", method: str = "SV",
+                 compiler: str | None = None, mpi_root: str | Path | None = None,
+                 nvshmem_root: str | Path | None = None, cuda_arch: str | None = None) -> Path:
     """Build the runner for one backend/method pair from a clean NWQ-Sim source checkout.
 
     This explicit operation invokes the existing C++17 compiler. It installs or
@@ -1138,15 +1216,21 @@ def build_runner(source: str | Path, output: str | Path, *, backend: str = "CPU"
     Args:
         source: NWQ-Sim source checkout containing its bundled headers.
         output: New executable path. An existing file is not overwritten.
-        backend: NWQ-Sim backend, CPU, MPI, NVGPU or AMDGPU.
-        method: SV or DM. MPI requires SV.
+        backend: NWQ-Sim backend, CPU, MPI, NVGPU, NVGPU_MPI or AMDGPU.
+        method: SV or DM. MPI and NVGPU_MPI require SV.
         compiler: Existing compiler. Defaults to c++, mpic++, nvcc or hipcc for the chosen backend.
+        mpi_root: MPI installation for NVGPU_MPI, defaulting to `MPICH_DIR`.
+        nvshmem_root: NVSHMEM installation for NVGPU_MPI, defaulting to `NVSHMEM_HOME`.
+        cuda_arch: CUDA architecture for NVGPU_MPI, such as `sm_80` for A100.
+            Defaults to the CUDA compiler's configured target.
 
     Returns:
         Absolute path of the newly built executable.
     """
     _route(backend, method, 1)
-    compiler = compiler or {"CPU": "c++", "MPI": "mpic++", "NVGPU": "nvcc", "AMDGPU": "hipcc"}[backend]
+    compiler = compiler or {"CPU": "c++", "MPI": "mpic++", "NVGPU": "nvcc", "NVGPU_MPI": "nvcc", "AMDGPU": "hipcc"}[backend]
+    if backend != "NVGPU_MPI" and any(x is not None for x in (mpi_root, nvshmem_root, cuda_arch)):
+        raise ValueError("mpi_root, nvshmem_root and cuda_arch configure the NVGPU_MPI build")
     source = Path(source).resolve(strict=True)
     output = Path(output).resolve()
     if output.exists():
@@ -1188,13 +1272,17 @@ def build_runner(source: str | Path, output: str | Path, *, backend: str = "CPU"
     native = Path(__file__).with_name("_native") / "nwqsim_runner.cpp"
     with TemporaryDirectory(prefix=".nwqsim-build-", dir=output.parent) as directory:
         built = Path(directory) / output.name
-        flags = {"CPU": [], "MPI": ["-DMPI_ENABLED"],
-                 "NVGPU": ["-DCUDA_ENABLED", "-DGPU_ERROR_CHECK", "-x", "cu"],
-                 "AMDGPU": ["-DHIP_ENABLED", "-DGPU_ERROR_CHECK", "-x", "hip"]}[backend]
+        links = []
+        if backend == "NVGPU_MPI":
+            flags, links = _cuda_mpi_flags(source, mpi_root, nvshmem_root, cuda_arch)
+        else:
+            flags = {"CPU": [], "MPI": ["-DMPI_ENABLED"],
+                     "NVGPU": ["-DCUDA_ENABLED", "-DGPU_ERROR_CHECK", "-x", "cu"],
+                     "AMDGPU": ["-DHIP_ENABLED", "-DGPU_ERROR_CHECK", "-x", "hip"]}[backend]
         subprocess.run([
             executable, "-std=c++17", "-O3", *flags, "-I", str(source / "include"),
             f'-DNWQLIB_BACKEND="{backend}"', f'-DNWQLIB_METHOD="{method}"',
-            f'-DNWQLIB_NWQSIM_REVISION="{revision}"', *roundoff, str(native), "-o", str(built),
+            f'-DNWQLIB_NWQSIM_REVISION="{revision}"', *roundoff, str(native), *links, "-o", str(built),
         ], check=True)
         # Linking within the same directory/filesystem makes publication atomic
         # and refuses a concurrently created output instead of replacing it.
@@ -1209,11 +1297,13 @@ def _main():
     parser = argparse.ArgumentParser(description="Build one NWQLib NWQ-Sim native target")
     parser.add_argument("source", type=Path, help="clean NWQ-Sim source checkout")
     parser.add_argument("output", type=Path, help="new native executable path")
-    parser.add_argument("--backend", choices=("CPU", "MPI", "NVGPU", "AMDGPU"), default="CPU")
+    parser.add_argument("--backend", choices=("CPU", "MPI", "NVGPU", "NVGPU_MPI", "AMDGPU"), default="CPU")
     parser.add_argument("--method", choices=("SV", "DM"), default="SV")
     parser.add_argument("--compiler", help="existing target compiler; defaults to c++, mpic++, nvcc or hipcc")
-    arguments = parser.parse_args()
-    print(build_runner(arguments.source, arguments.output, backend=arguments.backend, method=arguments.method, compiler=arguments.compiler))
+    parser.add_argument("--mpi-root", type=Path, help="MPI prefix for NVGPU_MPI (default: MPICH_DIR)")
+    parser.add_argument("--nvshmem-root", type=Path, help="NVSHMEM prefix for NVGPU_MPI (default: NVSHMEM_HOME)")
+    parser.add_argument("--cuda-arch", help="NVGPU_MPI GPU architecture, e.g. sm_80 for A100")
+    print(build_runner(**vars(parser.parse_args())))
 
 
 if __name__ == "__main__":

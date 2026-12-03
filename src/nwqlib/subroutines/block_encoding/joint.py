@@ -146,7 +146,7 @@ class DiagonalTable:
 
 @dataclass(frozen=True, kw_only=True)
 class ComplexDiagonalTable:
-    """A complex diagonal ``diag(c)`` on an address register with ``|c| <= radius``, for the single-A generator.
+    """A complex diagonal ``diag(c)`` on an address register with ``|c| <= radius``, for the single-A generator of `plan_single_a_generator`.
 
     The encoding is the angle table of ``|c| / radius`` followed by the phase
     diagonal ``exp(i arg c)`` on the address register, so its block is
@@ -154,7 +154,7 @@ class ComplexDiagonalTable:
     recorded.
 
     Attributes:
-        values: Complex entries; entries beyond `len(values)` up to the next
+        values: Complex entries. Entries beyond `len(values)` up to the next
             power of two are 0.
         radius: `r >= max |values|`, the encoding normalization.
     """
@@ -197,6 +197,11 @@ class JointEncodingPlan:
     `build_access_query` and `build_joint_encoding` build exactly this
     construction from `components`, without choosing again.
 
+    `query_census`. The CX upper bounds inherit the child formulas: PREP
+    [slot](../../glossary.md#slot) bounds and Qiskit's multi-controlled X
+    counts without ancillas, which a circuit construction that borrows idle
+    qubits can undercut.
+
     Attributes:
         construction: `"separate_parts"` (`plan_joint_generator`),
             `"single_a"` (`plan_single_a_generator`), `"convex_contraction"`
@@ -216,12 +221,11 @@ class JointEncodingPlan:
             then system.
         error_terms: The parts of `error_bound` and their evidence.
         query_census: Child-query calls of one forward query and of one
-            query with one external control, as `(component, controls,
-            adjoint, count)` rows, and CX upper bounds of both when every
-            component has a CX law (`forward_cx`, `controlled_cx`, None
-            otherwise). The bounds inherit the child laws: PREP slot bounds
-            and Qiskit's multi-controlled X counts without ancillas, which a
-            lowering that borrows idle qubits can undercut.
+            query with one external control, as
+            `(component, controls, adjoint, count)` rows, and CX upper
+            bounds of both when every component has a CX formula
+            (`forward_cx`, `controlled_cx`, None otherwise). See
+            `query_census` above.
         components: The planned children, tables and recipes that the
             builders read.
     """
@@ -240,7 +244,7 @@ class JointEncodingPlan:
     components: Mapping[str, Any] = field(repr=False)
 
     def to_dict(self) -> dict[str, Any]:
-        """Return the scalar fields, layout, error terms and census as JSON-like data, without the components."""
+        """Return the scalar fields, layout, error terms and `query_census` as JSON-like data, without the components."""
         return {
             "construction": self.construction, "alpha": self.alpha, "error_bound": self.error_bound,
             "num_ancillas": self.num_ancillas, "system_qubits": self.system_qubits,
@@ -365,20 +369,26 @@ def access_summary(source: Source) -> AccessSummary:
     """Return the normalization, error bound, widths and structural facts of a source, without building a circuit.
 
     Args:
-        source: A `BlockEncodingPlan`, a built `BlockEncoding` (a supplied
-            circuit, whose facts are the caller's assertions in its
-            metadata), an operator input from `ingest_block_encoding` (its
-            supplied encoding), a `UniformNodeRecipe`, a `DiagonalTable`, a
-            `ComplexDiagonalTable`, a `JointEncodingPlan` or a
-            `ScaledBranchAccess`.
+        source: One of these sources:
+
+            - a `BlockEncodingPlan`
+            - a built `BlockEncoding` (a supplied circuit, whose facts are
+              the caller's assertions in its metadata)
+            - an operator input from `ingest_block_encoding` (its supplied
+              encoding)
+            - a `UniformNodeRecipe`, a `DiagonalTable` or a
+              `ComplexDiagonalTable`
+            - a `JointEncodingPlan` or a `ScaledBranchAccess`
 
     Returns:
-        summary (AccessSummary): The record above.
+        summary (AccessSummary): The
+            [`AccessSummary`][nwqlib.subroutines.block_encoding.AccessSummary]
+            record of `source`.
 
     Raises:
         TypeError: For any other source.
         ValueError: For an `"exact_zero"` `BlockEncodingPlan`, which has no
-            encoding; omit that part instead.
+            encoding. Omit that part instead.
     """
     source = _supplied(source)
     if isinstance(source, ScaledBranchAccess):
@@ -540,15 +550,18 @@ def _time_table(time_factors):
 
 def plan_joint_generator(*, nodes=None, l_child: Source | None = None, h_child: Source | None = None,
                          time_factors=None) -> JointEncodingPlan:
-    r"""Plan the joint LCHS generator ``S = D_Q (x) (D_K (x) L_0 + I (x) H_0)`` from separate encodings of its parts.
+    r"""Plan the joint generator of linear combination of Hamiltonian simulation (LCHS) from separate encodings of its parts.
 
-    Each address slot ``nu = (a, j)`` carries ``q_a k_j L_0 + q_a H_0``, so
-    ``exp(-i T_e S)`` applies ``exp(-i t_a (k_j L_0 + H_0))`` on slot nu.
-    The normalization is
-    ``alpha_S = lambda_Q (lambda_K alpha_L + alpha_H)`` with the
-    actual normalizations of the node and time encodings, and the error
-    bound is the one derived in
-    [Joint generators](../../algorithms/lchs_derivations.md#joint-generators).
+    The generator is ``S = D_Q (x) (D_K (x) L_0 + I (x) H_0)``. Each address
+    ``nu = (a, j)`` carries ``q_a k_j L_0 + q_a H_0``, so ``exp(-i T_e S)``
+    applies ``exp(-i t_a (k_j L_0 + H_0))`` on address nu.
+
+    The normalization is ``alpha_S = lambda_Q (lambda_K alpha_L + alpha_H)``
+    with the normalizations of the node and time encodings. The error bound
+    is the one derived in
+    [Joint generators](../../algorithms/lchs_derivations.md#joint-generators),
+    whose notation this docstring follows.
+
     A part given as None is an exact zero and gets no branch.
 
     Args:
@@ -558,19 +571,22 @@ def plan_joint_generator(*, nodes=None, l_child: Source | None = None, h_child: 
         l_child: Encoding of the centered dissipative part ``L_0``, or None.
         h_child: Encoding of the centered Hamiltonian part ``H_0``, or None.
         time_factors (Sequence[float] | None): Optional ``q_a = t_a / T_e`` in [0, 1] per application
-            label, for a constant source; padding labels take 0.
+            label, for a constant source. Padding labels take 0.
 
     Returns:
         plan (JointEncodingPlan): The `"separate_parts"` plan. Ancilla
-        order: combine qubit (two parts only), time signal, node signal and
-        work, shared child ancillas. System order: node register, application
-        register, child system.
+            order: combine qubit (two parts only), time signal, node signal
+            and work, shared child ancillas. System order: node register,
+            application register, child system.
 
     Raises:
-        ValueError: When both parts are absent, a part is an
-            `"exact_zero"` plan (pass None instead), the child widths
-            differ, `nodes` is missing with `l_child`, or the time factors
-            are invalid or all zero.
+        ValueError: If any of these holds:
+
+            - Both parts are absent.
+            - A part is an `"exact_zero"` plan (pass None instead).
+            - The child widths differ.
+            - `nodes` is missing with `l_child`.
+            - The time factors are invalid or all zero.
         TypeError: For an unsupported source type.
     """
     if l_child is None and h_child is None:
@@ -666,11 +682,15 @@ def plan_single_a_generator(*, a_child: Source, node_coefficients, radius: float
 
     With ``c_j = d_L[j] - i d_H[j]``, for the kernel ``c_j = k_j - i``, and
     ``|c_j| <= r``, the block is ``S / (r alpha_A)`` with
-    ``S = D_Q (x) (d_L (x) L_0 + d_H (x) H_0)``. One Hermitianization helper
-    h forms the joint block; no second lift is needed and ``U_S`` is a full
-    involution. ``r`` must bound every stored entry, the padding completion
-    included, which is the physical ``sqrt(R^2 + 1)`` only when padding
-    entries are 0.
+    ``S = D_Q (x) (d_L (x) L_0 + d_H (x) H_0)``. The symbols follow
+    [Joint generators](../../algorithms/lchs_derivations.md#joint-generators).
+
+    One Hermitianization helper h forms the joint block. No second lift is
+    needed, and ``U_S`` is a full involution.
+
+    ``r`` must bound every stored entry, the padding completion included.
+    With R the physical radius, this bound is the physical
+    ``sqrt(R^2 + 1)`` only when padding entries are 0.
 
     Args:
         a_child: Encoding of ``A_0``, of any structure.
@@ -679,10 +699,10 @@ def plan_single_a_generator(*, a_child: Source, node_coefficients, radius: float
         time_factors (Sequence[float] | None): Optional ``q_a`` in [0, 1] per application label.
 
     Returns:
-        plan (JointEncodingPlan): The `"single_a"` plan, ``alpha_S = lambda_Q r
-        alpha_A``. Ancilla order: h, time signal, coefficient signal, child
-        ancillas. System order: node register, application register, child
-        system.
+        plan (JointEncodingPlan): The `"single_a"` plan,
+            ``alpha_S = lambda_Q r alpha_A``. Ancilla order: h, time signal,
+            coefficient signal, child ancillas. System order: node register,
+            application register, child system.
 
     Raises:
         ValueError: For invalid coefficients, radius or time factors, or an
@@ -727,11 +747,18 @@ def plan_convex_contraction(*, l_child: Source, alpha: float, time_factors=None)
 
     For the homogeneous case (no time factors) this is ``X = -L_0 / alpha``.
     The imaginary-time filter ``exp[-beta (1 - X_a)]`` with
-    ``beta = T_e alpha`` then gives ``exp(-t_a L) = kappa_a exp[-beta(1 -
-    X_a)]``, ``kappa_a = exp[-t_a (c - alpha)]``, for ``L = c I + L_0``.
-    ``alpha`` must cover both the target and the implemented block, so it
-    must be at least ``alpha_L + delta_L``; when it exceeds ``alpha_L`` a
-    one-qubit scale encoding of ``alpha_L / alpha`` is tensored on.
+    ``beta = T_e alpha`` then gives, for ``L = c I + L_0``,
+
+        exp(-t_a L) = kappa_a exp[-beta(1 - X_a)],  kappa_a = exp[-t_a (c - alpha)].
+
+    The symbols follow
+    [Joint generators](../../algorithms/lchs_derivations.md#joint-generators).
+
+    With ``alpha_L`` and ``delta_L`` the normalization and error bound of
+    `l_child`, ``alpha`` must cover both the target and the implemented
+    block, so it must be at least ``alpha_L + delta_L``. When it exceeds
+    ``alpha_L``, a one-qubit scale encoding of ``alpha_L / alpha`` is
+    tensored on.
 
     Args:
         l_child: Encoding of the centered dissipative part ``L_0``.
@@ -740,14 +767,16 @@ def plan_convex_contraction(*, l_child: Source, alpha: float, time_factors=None)
 
     Returns:
         plan (JointEncodingPlan): The `"convex_contraction"` plan. Ancilla
-        order: combine qubit (with time factors), scale qubit (when
-        ``alpha > alpha_L``), child ancillas. System order: application
-        register, child system.
+            order: combine qubit (with time factors), scale qubit (when
+            ``alpha > alpha_L``), child ancillas. System order: application
+            register, child system.
 
     Raises:
-        ValueError: When the child is an `"exact_zero"` plan or its error is
-            unknown, ``alpha`` does not cover ``alpha_L + delta_L``, or the
-            time factors are invalid.
+        ValueError: If any of these holds:
+
+            - The child is an `"exact_zero"` plan or its error is unknown.
+            - ``alpha`` does not cover ``alpha_L + delta_L``.
+            - The time factors are invalid.
     """
     child = access_summary(l_child)
     alpha = finite_real(alpha, "alpha")
@@ -806,13 +835,15 @@ def plan_block_encoding_product(first: Source, second: Source, *,
                                 target_norm_bounds: tuple[float, float] | None = None) -> JointEncodingPlan:
     r"""Plan the product of two encodings on one system with independent success ancillas.
 
+    That the product of the two targets equals a wanted operator, such as
+    ``exp(-tL) exp(-itH) = exp(-tA)`` for ``[L, H] = 0``, is the caller's
+    assumption.
+
     The block is ``B_1 B_2`` (``second`` acts first) and the normalization
-    is ``alpha_1 alpha_2``. With target norm bounds ``N_i``, the default
-    ``alpha_i + e_i``, the error is at most ``e_1 N_2 + (N_1 + e_1) e_2``;
-    two contractions or unitaries with ``N_i = 1`` give
-    ``e_1 + e_2 + e_1 e_2``. That the product of the two targets equals a
-    wanted operator, such as ``exp(-tL) exp(-itH) = exp(-tA)`` for
-    ``[L, H] = 0``, is the caller's premise.
+    is ``alpha_1 alpha_2``. With ``e_i`` the error bound of factor i and
+    target norm bounds ``N_i``, the default ``alpha_i + e_i``, the error is
+    at most ``e_1 N_2 + (N_1 + e_1) e_2``. Two contractions or unitaries
+    with ``N_i = 1`` give ``e_1 + e_2 + e_1 e_2``.
 
     Args:
         first: Encoding applied second (left factor).
@@ -821,7 +852,7 @@ def plan_block_encoding_product(first: Source, second: Source, *,
 
     Returns:
         plan (JointEncodingPlan): The `"product"` plan with ancillas of
-        `first` then of `second`.
+            `first` then of `second`.
 
     Raises:
         ValueError: When a factor is an `"exact_zero"` plan or the system
@@ -1162,16 +1193,21 @@ def build_access_query(source: Source, *, num_controls: int = 0, ctrl_state: int
                        max_work: int | None = None):
     r"""Build one query U, U^dagger, C(U) or C(U^dagger) of any source that `access_summary` accepts, as a gate.
 
-    Native plans, node recipes and tables use their own query builders,
-    which control only their cores. A `JointEncodingPlan` is assembled from
-    those queries: its combine shells (the real RY, the convex-weight RY
-    multiplexor, the Hadamards on the Hermitianization helper) are never
-    controlled, because they cancel on the inactive control branch, and its
-    exact signs are parameter-free phase flips. The adjoint uses the
-    adjoint queries of the children in reversed order. A built
-    `BlockEncoding` takes the opaque fallback of `build_block_encoding_query`.
+    A Pauli or banded `BlockEncodingPlan`, a node recipe and a table use
+    their own query builders, which control only their cores.
 
-    Byte limit: each child query checks its own dominant arrays, such as
+    A `JointEncodingPlan` is assembled from those queries. Its combine
+    shells (the real RY, the convex-weight RY multiplexor, the Hadamards on
+    the Hermitianization helper) are never controlled, because they cancel
+    on the inactive control branch. Its exact signs are parameter-free
+    phase flips. The adjoint uses the adjoint queries of the children in
+    reversed order.
+
+    A built `BlockEncoding` takes the opaque fallback of
+    `build_block_encoding_query`, which controls the whole circuit gate by
+    gate.
+
+    **Byte limit.** Each child query checks its own dominant arrays, such as
     its multiplexor tables, against `max_bytes` before it builds them. The
     child gates that the composite holds together are not summed, so the
     composite can hold a few times that amount.
@@ -1223,9 +1259,11 @@ def build_joint_encoding(plan: JointEncodingPlan, *, max_bytes: int | None = Non
     The built encoding is one opaque circuit. Passed to `build_access_query`
     or to the evolution builders of `nwqlib.subroutines.qsp`, it is
     controlled gate by gate, including the combine shells that a structured
-    query leaves uncontrolled. Structured controlled queries, and
-    `JointEncodingPlan.query_census` that counts them, come from passing the
-    plan itself to `build_access_query` and to those builders.
+    query leaves uncontrolled.
+
+    To get structured controlled queries, and the
+    `JointEncodingPlan.query_census` that counts them, pass the plan itself
+    to `build_access_query` and to those builders.
 
     Args:
         plan (JointEncodingPlan): A plan from this module.
@@ -1235,8 +1273,8 @@ def build_joint_encoding(plan: JointEncodingPlan, *, max_bytes: int | None = Non
 
     Returns:
         encoding (BlockEncoding): The circuit with the plan's normalization,
-        widths, error bound and three structural facts in its metadata, and
-        the plan's layout and error terms.
+            widths, error bound and three structural facts in its metadata,
+            and the plan's layout and error terms.
     """
     from qiskit import QuantumCircuit
 

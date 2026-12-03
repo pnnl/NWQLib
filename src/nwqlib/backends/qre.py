@@ -3,7 +3,7 @@
 The counts come from a saved full Clifford+T compilation (``LogicalCompilation``)
 or from a resource estimate in the ``clifford_t`` basis (``WorkloadEstimate``).
 
-The physical model is the one implemented by the pinned QDK 1.32.3 modules.
+The physical model is the one implemented by the qualified QDK 1.32.3 and 1.34.0 modules.
 ``qdk.qre.models.qubits.GateBased`` supplies gate and measurement errors and
 times. ``qdk.qre.models.qec.SurfaceCode`` supplies the rotated surface code
 with ``2*d*d - 1`` physical qubits per patch (d*d data and d*d - 1 syndrome
@@ -104,7 +104,7 @@ class PhysicalProjection(Record):
     source_id: ContentID
     count_population: Text
     t_interpretation: Text
-    qdk_version: Literal["1.32.3"]
+    qdk_version: Literal["1.32.3", "1.34.0"]
     qdk_module_file: Text
     model_source: Source
     logical_counts: tuple[tuple[Text, NonnegativeInt], ...]
@@ -396,8 +396,8 @@ def _estimate_qdk(request):
     from qdk.qre.models.factories import Litinski19Factory
 
     installed = version("qdk")
-    if installed != "1.32.3":
-        raise RuntimeError(f"requires qdk[qre]==1.32.3; found {installed}")
+    if installed not in {"1.32.3", "1.34.0"}:
+        raise RuntimeError(f"requires qdk[qre] 1.32.3 or 1.34.0; found {installed}")
     # Fixed model (ENGINEERING_CONSTANTS.md, "Explicit logical compilation and
     # physical projection"). 1e-4 is GateBased's default error rate. PSSPC's
     # num_ts_per_rotation=20 and ccx_magic_states=False equal QDK's defaults

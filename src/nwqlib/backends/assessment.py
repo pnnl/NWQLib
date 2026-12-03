@@ -38,7 +38,7 @@ from nwqlib.backends.profiles import (
     TimeScope,
     Timestamp,
 )
-from nwqlib.blocks.records import SelectedConstruction
+from nwqlib.blocks.records import SelectedConstruction, _built_definitions
 from nwqlib.core.planning import Experiment, Plan, Realization, RuntimeOptions, readout_shape
 from nwqlib.core.records import (
     ContentID,
@@ -89,7 +89,7 @@ _UNSTORABLE = "exact value has more than the 4300 decimal digits a saved record 
 
 
 class AssessmentDetail(Record):
-    """One scoped conclusion of a device forecast, with the value and limit it compares.
+    """One conclusion of a device forecast: a quantity, where it applies, the value and limit compared, and its status.
 
     Read it from `AxisAssessment.details`. The fields below are read-only. A
     detail holds either a resource value (`fact`) or a method statement
@@ -97,7 +97,8 @@ class AssessmentDetail(Record):
 
     Attributes:
         quantity: The quantity compared, such as a memory peak.
-        scope: Where the quantity applies, such as one granted location.
+        scope: Where the quantity applies, such as one location that the
+            `Allocation` grants.
         status: `"feasible"`, `"infeasible"`, `"conditional"` or `"unknown"`.
         reason: Why the detail has its status.
         fact: The resource value compared, or `None`.
@@ -137,17 +138,22 @@ class AxisAssessment(Record):
     Read it from the `applicability`, `capability`, `capacity`, `time` and
     `accuracy` fields of a
     [`ProfileAssessment`][nwqlib.backends.assessment.ProfileAssessment]. The fields
-    below are read-only. The status summarizes the details of this axis only. A
-    known failure (`"infeasible"`) decides the axis. Otherwise any
-    `"conditional"` detail makes it conditional, then any `"unknown"` detail
-    makes it unknown, and it is `"feasible"` only when every detail is.
+    below are read-only.
+
+    The status summarizes the details of this axis only, by these rules in
+    order:
+
+    1. A known failure (`"infeasible"`) decides the axis.
+    2. Otherwise any `"conditional"` detail makes it conditional.
+    3. Otherwise any `"unknown"` detail makes it unknown.
+    4. The axis is `"feasible"` only when every detail is.
 
     Attributes:
         axis: `"scientific_applicability"`, `"execution_capability"`,
             `"capacity_materialization"`, `"time_cost"` or `"accuracy_evidence"`.
         status: `"feasible"`, `"infeasible"`, `"conditional"` or `"unknown"`.
         details: The [`AssessmentDetail`][nwqlib.backends.assessment.AssessmentDetail]
-            records, partial knowledge included.
+            records, including those with partial knowledge.
     """
 
     axis: Axis
@@ -159,15 +165,17 @@ class TimePrediction(Record):
     """The prediction of one time model for one point, in seconds, with its interval and the feature counts it used.
 
     Read it from `ProfileAssessment.predictions`. The fields below are read-only.
-    The answer is `seconds.value`, a prediction for the model's `scope`, not an
-    observed elapsed time and not permission to run. When an input is missing,
-    `seconds` is `None` and `reasons` says why. An interval keeps the kind and
-    coverage of the model's uncertainty, so a confidence interval for a mean
-    never becomes a bound on a single run.
+    The answer is `seconds.value`, a prediction for the model's `scope`. It is
+    not an observed elapsed time, and it does not authorize a run. When an
+    input is missing, `seconds` is `None` and `reasons` says why.
+
+    An interval keeps the kind and coverage of the model's uncertainty, so a
+    confidence interval for a mean never becomes a bound on a single run.
 
     Attributes:
         model_id: Content hash of the time model.
-        point_id: Content hash of the assessed point.
+        point_id: Content hash of the assessed point, the experiment and its
+            parameter values.
         scope: The model's time scope, copied from the model.
         seconds: Nonnegative predicted seconds, or `None` when unavailable.
         unit: Seconds.
@@ -759,7 +767,8 @@ def _assess_capability(workload, profile, at):
         supported_widths[key] = max(supported_widths.get(key, -1), item.max_qubits)
     # Check either the exact selected implementation or every primitive in
     # its decomposition, including extra control width and adjoint support.
-    for selected in workload.construction.selections:
+    # A composite block executes its children, so they are checked instead.
+    for selected in _built_definitions(workload.construction.selections):
         if selected.content_id not in selected_ids:
             continue
         width = (
@@ -1309,7 +1318,7 @@ def _model_reasons(model, workload, profile, allocation, at, runtime):
     selected_ids = set(workload.estimate.defined_selections)
     allowed_selections = set(domain.selection_ids)
     allowed_primitives = set(domain.primitive_gates)
-    for selected in workload.construction.selections:
+    for selected in _built_definitions(workload.construction.selections):
         if selected.content_id not in selected_ids:
             continue
         if selected.controlled or selected.adjoint or selected.decomposition is None:
@@ -1582,17 +1591,23 @@ def _accuracy_detail_fields(error, frame):
 class ProfileAssessment(Record):
     """The forecast of one resolved point of a Plan on a device profile: five independent axes and the time predictions.
 
-    A point is the `Realization` that `plan.resolve(experiment, bindings=...)` returns.
+    A point is one experiment of the Plan with its parameter values, the
+    `Realization` that `plan.resolve(experiment, bindings=...)` returns.
 
     [`assess`][nwqlib.backends.assessment.assess] returns it, and
     [`PlanEstimate.assessments`][nwqlib.backends.assessment.PlanEstimate] holds
-    one per point. The fields below are read-only. Each axis is an
-    [`AxisAssessment`][nwqlib.backends.assessment.AxisAssessment] whose `status`
-    summarizes its own details only, so a memory failure cannot hide a supported
-    error bound. No conclusion grants permission to run, configures a backend or
-    changes the computation. A sum of error bounds above the threshold
-    leaves `error` `INCONCLUSIVE` and is not evidence that the error exceeds
-    the tolerance.
+    one per point. The fields below are read-only.
+
+    Each axis is an
+    [`AxisAssessment`][nwqlib.backends.assessment.AxisAssessment]. Its `status`
+    summarizes the details of that axis only, so a memory failure cannot hide a
+    supported error bound. No conclusion authorizes a run, configures a backend
+    or changes the computation.
+
+    A sum of error bounds above the threshold of the criterion (the `threshold`
+    of [`ClaimAssessment`][nwqlib.evidence.ClaimAssessment]) leaves `error`
+    `INCONCLUSIVE`. That sum is not evidence that the error exceeds the
+    tolerance.
 
     Attributes:
         point: Content hashes of the inputs: problem, Plan, point, base and
@@ -1607,10 +1622,13 @@ class ProfileAssessment(Record):
             is unknown, or conditional when the Plan lists assumptions or
             requirements.
         capability: Whether the target supports the point's circuit form,
-            [Program](../glossary.md#program) nodes, readout, instructions,
-            [classical routine](../glossary.md#host-kernel) and control or adjoint use.
-        capacity: Whether each granted location holds the point's simultaneous
-            memory and storage peaks and its known lower requirements.
+            Program nodes, readout, instructions, classical routine and control
+            or adjoint use. The glossary defines
+            [Program](../glossary.md#program) and
+            [classical routine](../glossary.md#host-kernel).
+        capacity: Whether each location that the allocation grants holds the
+            point's simultaneous memory and storage peaks and its known lower
+            requirements.
         time: The time-model predictions and the matching time limits.
         accuracy: The Plan's error-model assessment of `criterion`.
         frame: The [`ErrorFrame`][nwqlib.evidence.ErrorFrame] of the Plan's
@@ -1618,8 +1636,8 @@ class ProfileAssessment(Record):
         criterion: The [`Accuracy`][nwqlib.problems.records.Accuracy] criterion
             assessed, or `None`.
         error: The complete `ClaimAssessment` of `criterion`, or `None` without a
-            criterion or error model. Before execution it names no observation or
-            result.
+            criterion or error model. It is made before execution, so it names
+            no observation or result.
         predictions: One [`TimePrediction`][nwqlib.backends.assessment.TimePrediction]
             per time model of the profile, in the profile's order.
     """
@@ -1777,14 +1795,17 @@ def assess(
 ) -> ProfileAssessment:
     """Forecast one resolved point of a Plan on a device profile and allocation, without running anything.
 
+    A point is one experiment of the Plan with its parameter values.
     `nwqlib.estimate(plan, profile=..., allocation=...)` assesses every point of
     the Plan whose parameters are fixed. Call `assess` for one point, for
-    example the point that `plan.resolve(experiment_name)` returns. The result
-    reports five independent axes: applicability, capability, capacity, time and
-    accuracy. Each axis has the status `"feasible"`, `"infeasible"`,
-    `"conditional"` or `"unknown"`, and a failure on one axis, such as memory,
-    does not hide what another supports, such as an error bound. Time
-    predictions rest on the supplied coefficients, so none is an execution
+    example the point that `plan.resolve(experiment_name)` returns.
+
+    The result reports five independent axes: applicability, capability,
+    capacity, time and accuracy. Each axis has the status `"feasible"`,
+    `"infeasible"`, `"conditional"` or `"unknown"`. A failure on one axis, such
+    as memory, does not hide what another supports, such as an error bound.
+
+    Time predictions rest on the supplied coefficients, so none is an execution
     guarantee. No pilot run, profile refresh, circuit compilation or replay of the
     computation takes place. The [profiles guide](../profiles.md) defines the axes, and
     [Forecast cost and feasibility](backends.md#forecast-cost-and-feasibility) assesses a
@@ -1798,9 +1819,10 @@ def assess(
         allocation (Allocation): The resources granted to the workload.
         context (ResourceContext | None): Resource-counting context, such as the
             gate basis. `None` uses `ResourceContext()`.
-        runtime (RuntimeOptions | None): Backend seed of an already known
-            preparation. With `None`, only seed-independent models apply. Seeds are
-            never guessed.
+        runtime (RuntimeOptions | None): A `RuntimeOptions` record, from
+            `nwqlib.core.planning`, that names the backend seed of an already
+            known preparation. With `None`, only seed-independent models apply.
+            Seeds are never guessed.
         assessed_at (datetime | None): Time zone-aware assessment time, against
             which the validity of the profile, allocation and models is checked.
             `None` records the current UTC time once.
@@ -1808,8 +1830,10 @@ def assess(
             Plan's `selection_accuracy`, and with neither the accuracy axis is
             unknown. Another criterion changes only this assessment, never the
             Plan's shots or choices.
-        facts (tuple[FramedFact, ...]): Supplied error facts, passed unchanged to
-            the Plan's error model. A fact for one point cannot cover another.
+        facts (tuple[FramedFact, ...]): Supplied error statements, such as
+            bounds, as [`FramedFact`][nwqlib.evidence.FramedFact] records,
+            passed unchanged to the Plan's error model. A fact for one point
+            cannot cover another.
         reference (TargetReference | None): Supplied reference value, passed
             unchanged to the Plan's error model.
 
@@ -1821,10 +1845,13 @@ def assess(
     Raises:
         TypeError: If `profile` is not a `DeviceProfile` or `accuracy` is not an
             `Accuracy`.
-        ValueError: If `realization` is not a point of `plan`, a supplied fact
-            names no error source of the Plan's error model or repeats one,
-            contradicts the point's parameter values or has another frame, or
-            the Plan's error model describes another output.
+        ValueError: If `realization` is not a point of `plan`, if the Plan's
+            error model describes another output, or if a supplied fact does
+            one of these:
+
+            - names no error source of the Plan's error model, or repeats one
+            - contradicts the point's parameter values
+            - has another [`ErrorFrame`][nwqlib.evidence.ErrorFrame]
     """
     return _assess(plan, realization, profile=profile, allocation=allocation, context=context,
                    runtime=runtime, assessed_at=assessed_at, accuracy=accuracy, facts=facts,
@@ -1896,12 +1923,17 @@ class PlanEstimate(Record):
     Without a profile and allocation, `estimate` returns the
     [`WorkloadEstimate`](resources.md) alone. The
     fields below are read-only. All assessments share one assessment time.
-    Points that an adaptive method has not chosen yet, and points along a range
-    axis that is not expanded, are listed in `unpredicted` instead of being
-    guessed. When a Run is prepared from a `compare` or `scan` row that holds
-    this estimate, as `prepare(row, ...)`, each submission looks up the
-    forecast of its own point, and later timings can be compared with it by
-    [`align_telemetry`][nwqlib.backends.telemetry.align_telemetry].
+
+    A point is one experiment of the Plan with its parameter values. Points
+    that an adaptive method has not chosen yet, and points along a range axis
+    ([`RangeAxis`][nwqlib.ir.records.RangeAxis]) that is not expanded, are
+    listed in `unpredicted` instead of being guessed.
+
+    A Run can be prepared from a `compare` or `scan` row that holds this
+    estimate, as `prepare(row, ...)`. Each submission then looks up the
+    forecast of its own point, and
+    [`align_telemetry`][nwqlib.backends.telemetry.align_telemetry] can compare
+    later timings with it.
 
     Attributes:
         plan_id: Content hash of the Plan.
@@ -1988,7 +2020,7 @@ class PlanEstimate(Record):
         """Return this estimate's forecast for a prepared circuit's point, or None, without evaluating anything.
 
         The forecast is checked against the Plan once per estimate, and against the
-        preparation record each time.
+        preparation record at every call.
 
         Args:
             plan (Plan): The Plan this estimate belongs to.

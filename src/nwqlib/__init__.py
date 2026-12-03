@@ -18,7 +18,7 @@ _SCIENTIST_OPERATIONS = ("plan", "compare", "estimate", "prepare", "submit", "so
                          "load_result", "load_run", "methods")
 _SEARCH_OPERATIONS = ("scan",)
 _SCIENTIFIC_INPUTS = (
-    "Accuracy", "ConstrainedOptimization", "Eigenphase", "Eigenproblem", "Eigenvalue", "Expectation",
+    "Accuracy", "ActiveSpaceProblem", "ConstrainedOptimization", "Eigenphase", "Eigenproblem", "Eigenvalue", "Expectation",
     "LinearDynamics", "LinearSystem", "NormalizedExpectation", "NormSquared",
     "Optimization", "OptimizationCandidate", "QuadraticForm", "Samples",
     "Solution", "SpectralEstimation", "StateVector",

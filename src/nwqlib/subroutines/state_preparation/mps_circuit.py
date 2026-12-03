@@ -1,16 +1,23 @@
-"""Circuit-level MPS state preparation via layered disentangling.
+"""Circuit-level matrix product state (MPS) preparation via layered disentangling.
+
+The layered disentangling scheme implemented here follows Ran (2020),
+Sec. III, steps 1-4. It truncates the state to bond dimension 2, extracts a
+layer of local unitaries and repeats on the residual state. Eqs. (6)-(9) of
+Ran (2020) complete each truncated tensor to a local unitary.
 
 This module constructs a Qiskit circuit without calling Qiskit's dense
-``StatePreparation`` synthesis. The NumPy TT-SVD and its compression
-analysis are
+``StatePreparation`` synthesis. The NumPy tensor-train singular value
+decomposition (TT-SVD) and its compression analysis are
 [`decompose_state_to_mps`][nwqlib.subroutines.state_preparation.mps.decompose_state_to_mps]
 and
 [`analyze_mps_state_compression`][nwqlib.subroutines.state_preparation.mps.analyze_mps_state_compression].
 
-The layered disentangling scheme implemented here (truncate to bond
-dimension 2, extract a layer of local unitaries, repeat on the residual
-state) follows Ran, arXiv:1908.07958v2, Sec. III, steps 1-4, and that
-paper's Eqs. (6)-(9) complete each truncated tensor to a local unitary.
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Ran, S.-J. (2020). Encoding of matrix product states into quantum circuits of one-
+    and two-qubit gates. Physical Review A, 101, 032310. arXiv:1908.07958v2
 """
 
 from __future__ import annotations
@@ -131,31 +138,39 @@ def _scikit_tt_mps_from_cores(
 
 
 def mps_to_circuit(mps: Any, *, num_layers: int = 1) -> QuantumCircuit:
-    """Convert a right-canonical MPS to a Qiskit circuit by disentangling.
+    """Convert a right-canonical matrix product state (MPS) to a Qiskit circuit by disentangling.
 
     At each layer, the MPS is truncated to bond dimension 2. Local one- and
     two-qubit unitaries are extracted, and their inverses are applied back to
     the MPS so the next layer works on a less-entangled residual state.
 
-    This is Ran (arXiv:1908.07958v2), Sec. III, steps 1-4. Site ``i`` of the
-    MSB-first cores acts on qubit ``n - 1 - i``. A site with bonds ``(1, 2)``
-    becomes a two-qubit unitary whose first column is the core (Eq. (9)), a
-    site with bonds ``(2, 2)`` fixes the two columns given by its left-bond
-    slices (Eq. (7)), a site with bonds ``(2, 1)`` is the one-qubit gate
-    formed from its core (Eq. (6)), and a product site is one one-qubit gate.
+    This is Ran (2020), Sec. III, steps 1-4. Site ``i`` of the n MSB-first
+    cores acts on qubit ``n - 1 - i``. The gate of a site depends on its
+    bonds:
+
+    - A site with bonds ``(1, 2)`` becomes a two-qubit unitary whose first
+      column is the core (Eq. (9)).
+    - A site with bonds ``(2, 2)`` fixes the two columns given by its
+      left-bond slices (Eq. (7)).
+    - A site with bonds ``(2, 1)`` is the one-qubit gate formed from its
+      core (Eq. (6)).
+    - A product site is one one-qubit gate.
+
     Each new layer is composed at the front, so the finished circuit applies
     the last extracted layer first and the first extracted layer last.
 
     Each two-qubit unitary is synthesized exactly to rounding with at most
-    three CX, so the synthesis adds only
-    rounding to the error of the layered construction. Qiskit's
-    ``TwoQubitBasisDecomposer`` replaces a unitary by a class with fewer CX
-    whenever the average gate fidelity between them is at least
-    ``1 - 1e-9``. For states within about 1e-5 of a product state it saved
+    three CX, so the synthesis adds only rounding to the error of the
+    layered construction.
+
+    Qiskit's ``TwoQubitBasisDecomposer`` replaces a unitary by a class with
+    fewer CX whenever the average gate fidelity between them is at least
+    ``1 - 1e-9``. For states within about 1e-5 of a product state, it saved
     one or two CX per unitary and erred by about the distance from the
-    product state (observed for distances 1e-9 to 1e-5 with Qiskit 2.6.0 in
-    NWQLib's test ``test_mps_two_qubit_gates_are_exact_near_a_product_state``),
-    and the exact synthesis keeps those CX.
+    product state. This was observed for distances 1e-9 to 1e-5 with Qiskit
+    2.6.0 in NWQLib's test
+    ``test_mps_two_qubit_gates_are_exact_near_a_product_state``. The exact
+    synthesis keeps those CX.
 
     Args:
         mps (scikit_tt.TT): Right-canonical tensor train with cores of shape
@@ -165,8 +180,9 @@ def mps_to_circuit(mps: Any, *, num_layers: int = 1) -> QuantumCircuit:
     Returns:
         circuit (QuantumCircuit): Circuit that approximates the MPS state
             from ``|0...0>``. A finite layer count can leave a residual even
-            when the original TT-SVD discarded weight is zero, and no circuit
-            error is measured here.
+            when the discarded weight of the original tensor-train singular
+            value decomposition (TT-SVD) is zero. This function measures no
+            circuit error.
     """
 
     if num_layers < 1:
@@ -268,29 +284,40 @@ def mps_to_circuit(mps: Any, *, num_layers: int = 1) -> QuantumCircuit:
 
 @dataclass(frozen=True, kw_only=True)
 class MPSCircuitStatePreparation:
-    """A layered MPS state-preparation circuit with its compression data and optional evaluated fidelity.
+    """A layered matrix product state (MPS) preparation circuit with its compression data and optional evaluated fidelity.
 
     [`build_mps_circuit_state_preparation`][nwqlib.subroutines.state_preparation.mps_circuit.build_mps_circuit_state_preparation]
     returns it with the fidelity fields unset, and
     [`validate_mps_circuit_state_preparation`][nwqlib.subroutines.state_preparation.mps_circuit.validate_mps_circuit_state_preparation]
     returns a copy with them evaluated. Its `circuit` field holds the
-    result. It holds the decomposition and the normalized target with which
-    `validate_mps_circuit_state_preparation` compares the circuit output,
-    and no compression-analysis object or other reconstructed vector. The
-    fields below are read-only.
+    result.
+
+    It holds the decomposition and the normalized target with which
+    `validate_mps_circuit_state_preparation` compares the circuit output.
+    It holds no compression-analysis object or other reconstructed vector.
+    The fields below are read-only.
 
     Attributes:
         circuit: The layered MPS disentangling state-preparation circuit.
-        decomposition: Compressed target tensor used by circuit construction.
-        target_state: Normalized target input in the original flattened basis order.
-        prepared_state: Explicitly evaluated circuit output, or None when no circuit simulation was requested.
-        input_norm: Original input magnitude removed before normalized preparation.
-        fidelity_to_target: Evaluated circuit fidelity to target, or None if not evaluated.
-        preparation_l2_error: Evaluated phase-sensitive circuit-to-target distance ``||prepared - target||``, or None if unavailable.
+        decomposition: Compressed target tensor used by circuit
+            construction.
+        target_state: Normalized target input in the original flattened
+            basis order.
+        prepared_state: Explicitly evaluated circuit output, or None when no
+            circuit simulation was requested.
+        input_norm: Original input magnitude removed before normalized
+            preparation.
+        fidelity_to_target: Evaluated circuit fidelity to target, or None if
+            not evaluated.
+        preparation_l2_error: Evaluated phase-sensitive circuit-to-target
+            distance ``||prepared - target||``, or None if unavailable.
         num_layers: Number of disentangling circuit layers.
-        max_bond_dim: Optional requested compression rank cap.
-        threshold: Individual singular-value truncation threshold used by compression.
-        circuit_fidelity_status: `"evaluated"` or `"not_evaluated"` for the circuit fidelity. Compression estimates do not fill it.
+        max_bond_dim: Optional requested upper limit on the compression
+            rank.
+        threshold: Individual singular-value truncation threshold used by
+            compression.
+        circuit_fidelity_status: `"evaluated"` or `"not_evaluated"` for the
+            circuit fidelity. Compression estimates do not fill it.
         method: Name of the construction, `"mps_disentangling_circuit"`.
     """
 
@@ -341,16 +368,26 @@ def build_mps_circuit_state_preparation(
     max_bytes: int | None = None,
     max_svd_work: int | None = None,
 ) -> MPSCircuitStatePreparation:
-    """Build a layered MPS circuit that approximately prepares a state vector from `|0...0>`.
+    """Build a layered matrix product state (MPS) circuit that approximately prepares a state vector from `|0...0>`.
 
-    The vector is compressed by one TT-SVD sweep, as in
-    `decompose_state_to_mps`, and `mps_to_circuit` builds the layered
-    disentangling circuit (Ran, arXiv:1908.07958v2, Sec. III). The circuit
-    is not simulated, so its fidelity is not evaluated.
+    The vector is compressed by one sweep of the tensor-train singular value
+    decomposition (TT-SVD), as in `decompose_state_to_mps`. Then
+    `mps_to_circuit` builds the layered disentangling circuit (Ran (2020),
+    Sec. III). The circuit is not simulated, so its fidelity is not
+    evaluated.
+
+    `max_svd_work`. The limit covers the TT-SVD sweep and the circuit
+    selected by the largest bond dimensions that the sweep can keep. For n
+    qubits, that circuit is:
+
+    - a global phase for a scalar
+    - one gate per qubit when every bond dimension is one
+    - otherwise, the layered construction with at most
+      `num_layers * (n - 1)` exact syntheses of two-qubit unitaries
 
     Args:
         vector (array_like): State amplitudes to prepare.
-        max_bond_dim (int | None): Default `None` (no cap). TT-SVD maximum
+        max_bond_dim (int | None): Default `None` (no limit). TT-SVD maximum
             bond dimension.
         threshold (float): Default `1e-14`. Singular-value pruning threshold
             for the core decomposition.
@@ -358,9 +395,10 @@ def build_mps_circuit_state_preparation(
         register_name (str): Default `"system"`. Name for the prepared
             quantum register.
         _selected_decomposition (MPSDecomposition | None): Default `None`.
-            Decomposition that LCHS planning has already computed for the
-            normalized `vector` and supplies, so that no TT-SVD runs again.
-            A caller leaves it at its default.
+            A decomposition already computed for the normalized `vector`,
+            so that no TT-SVD runs again. The planning of LCHS (linear
+            combination of Hamiltonian simulation) supplies it. A caller
+            leaves it at its default.
         max_bytes (int | None): Default `None`, the physical memory of this computer.
             Limit on the known input and TT-SVD arrays. It does not measure
             process memory. The layered construction
@@ -369,11 +407,7 @@ def build_mps_circuit_state_preparation(
             against it separately, before either starts.
         max_svd_work (int | None): Default `None`, no limit. Limit on the
             work of the whole construction, compared once before the first
-            SVD: the TT-SVD sweep and the circuit that the largest bond
-            dimensions the sweep can keep select. That circuit is a global
-            phase for a scalar, one gate per qubit when every bond dimension
-            is one, and otherwise the layered construction with at most
-            `num_layers * (n - 1)` exact syntheses of two-qubit unitaries.
+            SVD. See `max_svd_work` above.
 
     Returns:
         preparation (MPSCircuitStatePreparation): The circuit with its
@@ -476,7 +510,7 @@ def build_mps_circuit_state_preparation(
 def validate_mps_circuit_state_preparation(
     preparation: MPSCircuitStatePreparation,
 ) -> MPSCircuitStatePreparation:
-    """Simulate a built MPS circuit once and return a copy with its fidelity to the target.
+    """Simulate a built matrix product state (MPS) circuit once and return a copy with its fidelity to the target.
 
     This function performs one statevector simulation, whose cost grows
     exponentially with the qubit count, for small-instance validation. It

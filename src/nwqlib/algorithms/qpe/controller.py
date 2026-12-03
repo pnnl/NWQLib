@@ -237,7 +237,7 @@ def run_rwpe(plan, *, run):
             if isinstance(prepared, PendingPreparation):
                 return None
             if prepared.record.observation.kind == "counts":
-                sources.admit_preparation(prepared.record.content_id)
+                sources.admit_preparation(prepared.record.content_id, provider=run.backend.kind)
             chunk = submit_experiment(
                 prepared, run=run, checkpoint_sequence=pending.checkpoint_sequence
             )

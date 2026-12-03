@@ -41,8 +41,8 @@ class AdmissionLimits(Record):
 
     Pass it as `limits=` to [`Program`][nwqlib.ir.records.Program]. The
     checking work and the stored structure of a Program grow linearly with
-    the Program, which is already in memory, and have no limit. Repeat counts
-    and range lengths are never expanded.
+    the Program, which is already in memory. They have no limit. Repeat
+    counts and range lengths are never expanded.
     [Program checks](../development/program_checks.md) explains how the
     check counts its work.
 
@@ -126,7 +126,8 @@ class Binding(Record):
     """A concrete value for one parameter, part of the content hash of the record that holds it.
 
     Build it as `Binding(parameter="steps", value=4)` and pass it in
-    `bindings=` of a Program, a `Setting` or a selected definition. Both
+    `bindings=` of a [Program](../glossary.md#program), a `Setting` or a
+    [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition]. Both
     arguments are required.
 
     Attributes:
@@ -193,8 +194,8 @@ class Binary(Record):
 
     Build it as `Binary(op="multiply", left="n", right="two")` and wrap it in an
     [`Expression`][nwqlib.ir.expressions.Expression]. Both operands must have the
-    same numeric domain. `"eq"`, `"lt"` and `"le"` return a bool, and
-    `"ceildiv"` is exact, requires integers and a positive denominator.
+    same numeric domain. `"eq"`, `"lt"` and `"le"` return a bool.
+    `"ceildiv"` is exact and requires integers and a positive denominator.
 
     Attributes:
         op: Required. `"add"`, `"multiply"`, `"ceildiv"`, `"min"`, `"max"`, `"eq"`,
@@ -215,7 +216,7 @@ class Expression(Record):
 
     Build it as `Expression(id="width", value=Constant(value=3))` and pass it in
     `expressions=` of a [`Program`][nwqlib.ir.records.Program]. Both arguments are
-    required, and the ID is unique within the Program.
+    required. The ID is unique within the Program.
 
     Attributes:
         id: Required. Unique ID within the Program.

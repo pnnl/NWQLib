@@ -40,7 +40,7 @@ def configured(tmp_path, backend="CPU", method="SV", **changes):
         spool=str(tmp_path / "spool"),
         backend=backend,
         method=method,
-        ranks=2 if backend == "MPI" else 1,
+        ranks=2 if backend in {"MPI", "NVGPU_MPI"} else 1,
         max_input_bytes=65536,
         max_output_bytes=65536,
         max_buffer_bytes=65536,
@@ -57,8 +57,9 @@ def description(backend, method, **changes):
         readouts=["counts", "pauli", "probabilities", "amplitudes", "trajectory"]
         if (backend, method) == ("CPU", "SV")
         else ["counts"],
-        distributed=backend == "MPI",
-        gpu_error_check=backend in {"NVGPU", "AMDGPU"},
+        distributed=backend in {"MPI", "NVGPU_MPI"},
+        gpu_error_check=backend in {"NVGPU", "AMDGPU", "NVGPU_MPI"},
+        cuda_mpi_source=nwqsim._CUDA_MPI_BASE_REVISION if backend == "NVGPU_MPI" else "",
         nwqsim_revision=REVISION,
         compiler="supplied C++17",
         architecture="supplied",
@@ -67,14 +68,15 @@ def description(backend, method, **changes):
     return SimpleNamespace(stdout=json.dumps(fields))
 
 
-@pytest.mark.parametrize("backend,method", [("CPU", "SV"), ("MPI", "SV")])
+@pytest.mark.parametrize("backend,method", [("CPU", "SV"), ("MPI", "SV"), ("NVGPU_MPI", "SV")])
 def test_selected_target_public_detached_resume_keeps_one_job_and_shot_population(
     tmp_path, monkeypatch, backend, method
 ):
     """Inject the native file protocol to test target/rank identity and one-shot-population
     resumption without simulation.
     """
-    selected, config = (selection(), configured(tmp_path, backend, method))
+    width = 6 if backend == "NVGPU_MPI" else 4
+    selected, config = (selection(width=width), configured(tmp_path, backend, method))
     calls = []
 
     def describe(argv, **kwargs):
@@ -83,7 +85,7 @@ def test_selected_target_public_detached_resume_keeps_one_job_and_shot_populatio
 
     def supplied_process(argv, **kwargs):
         calls.append(argv)
-        if backend == "MPI":
+        if config.ranks > 1:
             assert argv[:3] == [config.mpi_launcher, "-n", "2"]
             argv = argv[3:]
         assert argv[0] == config.executable
@@ -102,7 +104,7 @@ def test_selected_target_public_detached_resume_keeps_one_job_and_shot_populatio
                     native_simulations=1,
                     kind="counts",
                     shots=4,
-                    counts={"1000": 4},
+                    counts={"1" + "0" * (width - 1): 4},
                 )
             )
         )
@@ -121,7 +123,7 @@ def test_selected_target_public_detached_resume_keeps_one_job_and_shot_populatio
         (chunk,) = refresh_submissions(run=run)
         assert chunk.job == receipt.locator.job_id and chunk.returned_shots == 4
         histogram = chunk.histogram()
-        assert (histogram.width, histogram.index_list(), histogram.weights.tolist()) == (4, [8], [4])
+        assert (histogram.width, histogram.index_list(), histogram.weights.tolist()) == (width, [1 << (width - 1)], [4])
         assert run.collect(chunk)
         assert run.trace.jobs == 1 and run.trace.submissions[0].native_simulations == 1
         assert sum((event.shots for event in run.trace.events)) == 4
@@ -134,6 +136,8 @@ def test_selected_target_public_detached_resume_keeps_one_job_and_shot_populatio
     "changes,match",
     [
         ({"backend": "MPI", "method": "DM"}, "silently substitutes"),
+        ({"backend": "NVGPU_MPI", "method": "DM"}, "SV only"),
+        ({"backend": "NVGPU_MPI", "ranks": 3}, "power-of-two"),
     ],
 )
 def test_invalid_native_routes_reject_at_configuration(tmp_path, changes, match):
@@ -153,12 +157,63 @@ def test_mpi_cannot_use_a_different_or_noncollective_described_binary(tmp_path, 
         configured(tmp_path, "MPI")._build({})
 
 
+def test_cuda_mpi_requires_corrected_native_build(tmp_path, monkeypatch):
+    monkeypatch.setattr(nwqsim.subprocess, "run", lambda *args, **kwargs: description(
+        "NVGPU_MPI", "SV", cuda_mpi_source=None))
+    with pytest.raises(ValueError, match="configured native target"):
+        configured(tmp_path, "NVGPU_MPI")._build({})
+
+
+def test_distributed_cuda_build_checks_source_and_selects_both_nvshmem_libraries(tmp_path, monkeypatch):
+    import subprocess
+
+    source = tmp_path / "upstream"
+    kernel = source / "include/svsim/sv_cuda_mpi.cuh"
+    utility = source / "include/private/cuda_util.cuh"
+    kernel.parent.mkdir(parents=True)
+    utility.parent.mkdir()
+    kernel.write_text("original")
+    utility.write_text("utility")
+    git = ["git", "-C", str(source), "-c", "user.name=test", "-c", "user.email=test@example.invalid"]
+
+    def command(*args):
+        return subprocess.run([*git, *args], check=True, text=True, capture_output=True).stdout.strip()
+
+    command("init", "-q")
+    command("add", "include")
+    command("commit", "-qm", "original")
+    monkeypatch.setattr(nwqsim, "_CUDA_MPI_UPSTREAM", command("rev-parse", "HEAD"))
+    kernel.write_text("corrected")
+    command("commit", "-qam", "corrected")
+    monkeypatch.setattr(nwqsim, "_CUDA_MPI_HEADERS", {
+        p.relative_to(source).as_posix(): (command("rev-parse", "HEAD:" + p.relative_to(source).as_posix()),)
+        for p in (kernel, utility)})
+    # A different commit with identical kernel and factory sources is compatible.
+    command("commit", "--allow-empty", "-qm", "unrelated change")
+    mpi, shm = tmp_path / "mpi", tmp_path / "nvshmem"
+    for sdk, header, directory, libraries in (
+            (mpi, "mpi.h", "lib", ("libmpich.so",)),
+            (shm, "nvshmem.h", "lib64", ("libnvshmem_host.so", "libnvshmem_device.a"))):
+        (sdk / "include").mkdir(parents=True)
+        (sdk / "include" / header).touch()
+        (sdk / directory).mkdir()
+        for library in libraries:
+            (sdk / directory / library).touch()
+    flags, links = nwqsim._cuda_mpi_flags(source, mpi, shm, "sm_80")
+    assert {"-DMPI_ENABLED", "-DCUDA_MPI_ENABLED", "-DGPU_ERROR_CHECK", "-rdc=true", "-arch=sm_80"} <= set(flags)
+    assert {"-lmpich", "-lnvshmem_host", "-lnvshmem_device", "-L"+str(shm / "lib64")} <= set(links)
+    command("checkout", "-q", nwqsim._CUDA_MPI_UPSTREAM)
+    with pytest.raises(ValueError, match="corrected nlibdev source"):
+        nwqsim._cuda_mpi_flags(source, mpi, shm, "sm_80")
+
+
 @pytest.mark.parametrize(
     "backend,method,state,samples",
     [
         ("CPU", "SV", 392, 32),
         ("CPU", "DM", 4232, 32),
         ("MPI", "SV", 256, 96),
+        ("NVGPU_MPI", "SV", 1536, 128),  # 6 local arrays of 32 doubles, 4 arrays of 4 shots
     ],
 )
 def test_buffer_admission_uses_actual_method_and_rank_populations(
@@ -174,7 +229,7 @@ def test_buffer_admission_uses_actual_method_and_rank_populations(
         return description(backend, method)
 
     monkeypatch.setattr(nwqsim.subprocess, "run", describe)
-    circuit = QuantumCircuit(4, 1)
+    circuit = QuantumCircuit(6 if backend == "NVGPU_MPI" else 4, 1)
     circuit.measure(3, 0)
     kwargs = dict(
         observation=ObservationSpec(kind="counts", shots=4),
@@ -186,6 +241,9 @@ def test_buffer_admission_uses_actual_method_and_rank_populations(
     )
     with pytest.raises(ValueError, match="byte limit"):
         config.prepare(circuit, **kwargs)
+    if backend == "NVGPU_MPI":
+        with pytest.raises(ValueError, match="five local qubits"):
+            config.prepare(QuantumCircuit(5, 1), **kwargs)
     assert not calls
     config.revise(max_buffer_bytes=state + samples).prepare(circuit, **kwargs)
 

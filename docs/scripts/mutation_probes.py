@@ -347,20 +347,8 @@ PROBES = (
     single_replacement_probe(
         name="qhd_kept_readout_route_follows_the_limit",
         module="nwqlib.algorithms.qhd.refinement", qualname="_kept_readout_choice",
-        old=("    if dimension <= DENSE_READOUT_POINTS:\n"
-             "        # The one-hot index builder allows 24*K bytes for three K-entry int64\n"
-             "        # vectors: local indices, their register offsets and the resulting bit masks.\n"
-             "        # This scratch allowance is also included for binary and classical readout.\n"
-             "        chunk, workspace = 0, (48 if native else 32) * dimension + 24 * k + 65536\n"
-             "        work = (d + 4) * dimension + (4 * d + 8) * entries\n"
-             "    else:\n"
-             "        chunk = min(dimension, QHD_DECODING_PROBABILITY_CHUNK_SIZE)\n"),
-        new=("    if held + (48 if native else 32) * dimension + 24 * k + 65536 <= max_bytes:\n"
-             "        chunk, workspace = 0, (48 if native else 32) * dimension + 24 * k + 65536\n"
-             "        work = (d + 4) * dimension + (4 * d + 8) * entries\n"
-             "    else:\n"
-             "        chunk = min(dimension, QHD_DECODING_PROBABILITY_CHUNK_SIZE,\n"
-             "                    max(1, (max_bytes - held - 65536 - 1024 * d) // (16 * d + 128)))\n"),
+        old="dimension <= DENSE_READOUT_POINTS",
+        new="held + (48 if native else 32) * dimension + 24 * k + 65536 <= max_bytes",
         pytest_args=("tests/test_qhd_readout.py::test_a_streamed_readout_grid_has_the_same_probabilities",),
     ),
     single_replacement_probe(
@@ -1695,9 +1683,9 @@ PROBES = (
     single_replacement_probe(
         name="qls_phase_target_misnormalized",
         module="nwqlib.algorithms.qls.quantum",
-        qualname="plan_quantum",
-        old="            tuple(c / rec.polynomial.rescale for c in rec.polynomial.coefficients),\n",
-        new="            tuple(.999 * c / rec.polynomial.rescale for c in rec.polynomial.coefficients),\n",
+        qualname="_synthesize_phases",
+        old="            tuple(c / polynomial.rescale for c in polynomial.coefficients),\n",
+        new="            tuple(.999 * c / polynomial.rescale for c in polynomial.coefficients),\n",
         pytest_args=(
             "tests/test_qls_native.py::test_native_inverse_polynomial_action_and_physical_recovery",
         ),
@@ -1916,7 +1904,7 @@ PROBES = (
         name="qls_shortcut_dilation_missing_child_query",
         module="nwqlib.algorithms.qls.quantum",
         qualname="_program",
-        old='                g_query("dilation_one", controls=((dilation, 1),)),\n',
+        old='            *g_query(controls=((dilation, 1),)),\n',
         new='',
         pytest_args=(
             "tests/test_qls_quantum.py::test_actual_query_projector_and_phase_populations_match_independent_counts",
@@ -4694,26 +4682,6 @@ PROBES = (
         pytest_args=(
             "tests/test_ionq_backend.py::"
             "test_a_histogram_beyond_max_response_bytes_is_refused_at_preparation",
-        ),
-    ),
-    single_replacement_probe(
-        name="upload_started_beyond_data_limit",
-        module="nwqlib._remote_preparation",
-        qualname="_advance",
-        old="            # data exceed max_data_bytes (Run._write).\n            run.check_capacity()\n",
-        new="            # data exceed max_data_bytes (Run._write).\n",
-        pytest_args=(
-            "tests/test_remote_preparation.py::test_a_run_beyond_its_data_limit_starts_no_upload_or_compilation",
-        ),
-    ),
-    single_replacement_probe(
-        name="compilation_started_beyond_data_limit",
-        module="nwqlib._remote_preparation",
-        qualname="_advance",
-        old="            # A compilation is new remote work, refused like an upload.\n            run.check_capacity()\n",
-        new="            # A compilation is new remote work, refused like an upload.\n",
-        pytest_args=(
-            "tests/test_remote_preparation.py::test_a_run_beyond_its_data_limit_starts_no_upload_or_compilation",
         ),
     ),
     single_replacement_probe(

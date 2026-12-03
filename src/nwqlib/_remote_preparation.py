@@ -68,8 +68,12 @@ def begin_preparation(data, *, run, reservation, fields, items, setting, binding
     (``Run._record_synthesis``), commit together before any provider call,
     so a restart can continue this exact preparation from its saved bytes
     and never needs to lower the circuit again. Completion keeps that work
-    on the charge.
+    on the charge. The pending cache changes join the same transaction, so
+    Method data that the lowering created and the circuit depends on, such
+    as a new QLS phase record, is saved before the provider receives the
+    circuit.
     """
+    from nwqlib._run_archive import write_caches
     from nwqlib._run_journal import encode
     values = data.model_dump(mode="json")
     payload = encode(values, run.limits.max_data_bytes).encode("utf-8")
@@ -83,7 +87,7 @@ def begin_preparation(data, *, run, reservation, fields, items, setting, binding
     records = (("remote_preparation", pending.preparation_id, pending), ("payload", reference.content_id, reference))
     if synthesis:
         records += (("preparation", charge.preparation_id, charge),)
-    run._write(records, payloads=((reference, payload),))
+    write_caches(run, records, payloads=((reference, payload),))
     run._state["remote_preparations"][pending.preparation_id] = pending
     run._state["preparation_charges"][charge.preparation_id] = charge
     run._state["synthesis_work"] += synthesis
@@ -127,9 +131,11 @@ def _advance(pending, run, *, data=None):
     provider may be refusing a job that already ended, whose record or failure
     must not wait for a request that cannot succeed. An upload or
     a compilation is new remote work, so it starts only while the Run's
-    counted data are within ``max_data_bytes`` (``Run.check_capacity``). A
-    refused stage stays ``local`` or ``uploaded`` with its identities, and
-    after ``Run.extend_limits`` the next call starts it. Reconciling,
+    counted data are within ``max_data_bytes`` (``Run.check_capacity``)
+    and the backend's optional ``admit_preparation_request()`` accepts a
+    new request. A refusal preserves the ``local`` or ``uploaded`` stage
+    and its identities for resumption with sufficient capacity and a
+    compatible backend. Reconciling,
     polling, acknowledging and cancelling a stage that has already started
     record facts about it and are never refused for the data limit. Unless a
     write to the run log has already failed, any error keeps every acknowledged
@@ -148,15 +154,20 @@ def _advance(pending, run, *, data=None):
             data = backend.restore_preparation(payload, run=run)
         return data
 
+    def admit_new_request():
+        """Check capacity and local backend capability before recording an upload or compile intent."""
+        run.check_capacity()
+        admit = getattr(backend, "admit_preparation_request", None)
+        if callable(admit):
+            admit()
+
     try:
         if pending.status in {"completed", "failed", "cancelled"}:
             return pending
         if run.cancel_requested is not None and pending.status in {"local", "uploaded"}:
             return _save(run, pending, status="cancelled", cancel_requested=run.cancel_requested)
         if pending.status == "local":
-            # An upload is new remote work, refused while the Run's counted
-            # data exceed max_data_bytes (Run._write).
-            run.check_capacity()
+            admit_new_request()
             # Save the possible upload before the public SDK can create it.
             pending = _save(run, pending, status="upload_intent")
             def upload_ack(program_id):
@@ -182,8 +193,7 @@ def _advance(pending, run, *, data=None):
                 # An acknowledgement survived, but later SDK serialization failed.
                 reference = backend.restore_upload(pending.upload_id, run=run)
                 pending = _save(run, pending, input_ref_json=reference, failure=None)
-            # A compilation is new remote work, refused like an upload.
-            run.check_capacity()
+            admit_new_request()
             pending = _save(run, pending, status="compile_intent")
             def compile_ack(locator):
                 """Commit the compile job locator as soon as the SDK returns it.

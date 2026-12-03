@@ -32,11 +32,11 @@ rejected. Only a `str` is accepted, not a number or bytes.
 ContentID = Annotated[str, StringConstraints(strict=True)]
 """A content hash, as text.
 
-NWQLib generates `"sha256:"` followed by 64 lowercase hexadecimal digits, and
-the type checks only that the value is a `str`.
+NWQLib generates `"sha256:"` followed by 64 lowercase hexadecimal digits.
+The type checks only that the value is a `str`.
 
-Every record has one in its `content_id`, computed from its type and fields,
-and a record refers to another, such as a Result to its Plan, by this hash.
+Every record has one in its `content_id`, computed from its type and fields.
+A record refers to another, such as a Result to its Plan, by this hash.
 See [`Record`][nwqlib.core.records.Record].
 """
 
@@ -401,38 +401,48 @@ class Record(BaseModel):
 
     Problems, outputs, Methods, Plans, Results and the other records derive
     from it. Build a record with keyword arguments. Unknown fields are
-    rejected, and a record cannot be changed after it is built.
+    rejected. A record cannot be changed after it is built.
     `record.revise(**changes)` returns a validated new record with the
-    changes and leaves the old one unchanged. Constructors, `model_validate`
-    and `model_validate_json` validate field data. A field value that is
-    already an instance of the field's exact declared record type is kept as
-    it is, without validating it again. `model_dump(mode="json")` returns a
-    detached JSON description.
+    changes and leaves the old one unchanged.
+
+    Constructors, `model_validate` and `model_validate_json` validate field
+    data. A field value that is already an instance of the field's exact
+    declared record type is kept as it is, without validating it again.
+    `model_dump(mode="json")` returns a detached JSON description.
 
     Each record has a content hash, `content_id`. A Result names its Plan,
     an observation its circuit and a resource quantity its evidence by this
-    hash, so data stays attached to the record it came from. The hash covers
-    the record's concrete type, so two record classes with equal fields stay
-    distinct, its schema version, so a format change cannot collide with
-    old data, and its `parent_id`, so a revision stays distinguishable from
-    a separately built record with the same fields. The content hash is
-    computed from the validated fields when first requested.
+    hash, so data stays attached to the record it came from. The content
+    hash is computed from the validated fields when first requested. The
+    hash covers:
+
+    - the record's concrete type, so two record classes with equal fields
+      stay distinct
+    - its schema version, so a format change cannot collide with old data
+    - its `parent_id`, so a revision stays distinguishable from a
+      separately built record with the same fields
+
+    `content_id`. The content hash is `"sha256:"` followed by the
+    hexadecimal SHA-256 digest of compact, sorted-key UTF-8 JSON of an
+    object with these keys:
+
+    - `"identity_encoding"`, `"nwqlib.record/2"`
+    - `"type"`, the record's fully qualified type
+    - `"fields"`, all its declared fields in `model_dump(mode="json")`
+      form, with two substitutions
+
+    A nested record enters as its reference, an object with its fully
+    qualified `"type"` and its `"content_id"`. A `FrozenArray` enters with
+    the SHA-256 digest of its elements in place of their base64 text.
+    Tuples keep their order, and numbers use Python's round-trip binary64
+    JSON form.
 
     Attributes:
         schema_version: Version of the record's format, fixed by its type.
         parent_id: Content hash of the record that this one revises, or
-            `None`. `revise` sets it.
-        content_id: The record's content hash, read-only: `"sha256:"`
-            followed by the hexadecimal SHA-256 digest of compact, sorted-key
-            UTF-8 JSON of an object with the keys `"identity_encoding"`
-            (`"nwqlib.record/2"`), `"type"` (the record's fully qualified
-            type) and `"fields"` (all its declared fields in
-            `model_dump(mode="json")` form, with two substitutions). A
-            nested record enters as its reference, an object with its fully
-            qualified `"type"` and its `"content_id"`, and a `FrozenArray`
-            enters with the SHA-256 digest of its elements in place of
-            their base64 text. Tuples keep their order, and numbers use
-            Python's round-trip binary64 JSON form.
+            `None`. The `revise` function sets it.
+        content_id: The record's content hash, read-only. See `content_id`
+            above.
     """
 
     # Reuse of admitted records. When a field, ``model_validate`` or a revision
@@ -572,7 +582,7 @@ class Record(BaseModel):
     def revise(self, **changes) -> Self:
         """Return a validated copy with `changes`, recording this record as its parent.
 
-        The new record's `parent_id` is this record's content hash, and this
+        The new record's `parent_id` is this record's content hash. This
         record is unchanged. Problems, outputs and `Accuracy` return a copy
         without a parent link, because a changed input is a new input with
         its own content hash.
@@ -761,12 +771,14 @@ def _declared_fields_equal(record, other):
 
 
 class Unit(Record):
-    """A unit label with its dimension. NWQLib converts no units and does no unit algebra.
+    """A unit label with its dimension.
+
+    NWQLib converts no units and does no unit algebra.
 
     Build it with keyword arguments, for example
     `Unit(symbol="Hartree", dimension="energy")`. Both arguments are
-    required. A Problem's `unit` also accepts a string, which becomes a
-    `Unit` of dimension `"custom"`.
+    required. The `unit` of a [Problem](../glossary.md#problem) also accepts
+    a string, which becomes a `Unit` of dimension `"custom"`.
 
     Attributes:
         symbol: Required. The unit's symbol, a nonempty string.
@@ -876,9 +888,9 @@ class Rational(Record):
 
     Raises:
         ValueError: If `denominator` is zero, or if a saved record cannot
-            hold the reduced numerator or denominator: the numerator must lie
-            above -10**4299 and below 10**4300, and the positive denominator
-            below 10**4300.
+            hold the reduced numerator or denominator. The numerator must lie
+            above `-10**4299` and below `10**4300`, and the positive
+            denominator below `10**4300`.
     """
 
     kind: Literal["rational"] = "rational"
@@ -971,8 +983,8 @@ class InputRef(Record):
 class Basis(Record):
     """The coordinate basis of an input: its name, its dimension and the order of its entries and bits.
 
-    A Problem reports the basis of its inputs in `basis`, and all inputs of
-    one Problem must have the same basis.
+    A [Problem](../glossary.md#problem) reports the basis of its inputs in
+    `basis`. All inputs of one Problem must have the same basis.
 
     Attributes:
         identity: Required. Name of the basis, such as `"computational"`.
@@ -992,13 +1004,17 @@ Stage = Literal["planning", "preparation", "execution", "analysis", "verificatio
 class Limit(Record):
     """A declared limit on one quantity at one stage of the workflow.
 
-    Declaring a limit neither approves nor runs any work. `kind` separates a
-    budget that is used up (`"consumption"`, such as CPU seconds, shots or
-    currency), a capacity that is reused (`"capacity_stock"`, such as memory
-    or stored bytes) and a `"deadline"`, because they combine differently.
-    A budget adds up across work, a capacity is compared with a peak, and a
-    deadline bounds the elapsed time. Each metric accepts one unit and one
-    kind, so a limit cannot be read in the wrong sense:
+    `kind` separates three kinds of limit, because they combine
+    differently:
+
+    - A budget that is used up (`"consumption"`, such as CPU seconds, shots
+      or currency) adds up across work.
+    - A capacity that is reused (`"capacity_stock"`, such as memory or
+      stored bytes) is compared with a peak.
+    - A `"deadline"` bounds the elapsed time.
+
+    Each metric accepts one unit and one kind, so a limit cannot be read in
+    the wrong sense:
 
     - `cpu_time` is a budget and `wall_time` a deadline, both in
       `Unit(symbol="s", dimension="time")`.
@@ -1008,6 +1024,8 @@ class Limit(Record):
     - `evaluations`, `shots`, `jobs`, `host_invocations` and `host_work`
       are budgets, in `Unit(symbol="count", dimension="count")`.
     - `currency` is a budget, in any unit of dimension `"currency"`.
+
+    Declaring a limit neither approves nor runs any work.
 
     Attributes:
         stage: Required. Workflow stage the limit applies to:

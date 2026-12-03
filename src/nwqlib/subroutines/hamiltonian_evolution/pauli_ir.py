@@ -35,28 +35,25 @@ class PauliEvolutionBlock:
     `PauliEvolutionBlock(terms=(term,), time_step=0.1)`, and pass a sequence
     of blocks to
     [`build_pauli_evolution_circuit`][nwqlib.subroutines.hamiltonian_evolution.pauli_evolution.build_pauli_evolution_circuit].
-    `terms` and `time_step` are required. For the default kind the block is
-    synthesized as one product-formula application in term order, which is
-    exact when the terms commute. The `"number_projector"` and `"kinetic"`
-    kinds have the exact forms that the
+    `terms` and `time_step` are required.
+
+    For the default kind, the builder uses one Lie–Trotter step unless the
+    caller chooses another synthesis or repetition count. Both supported
+    product formulas are exact when the terms commute. The
+    `"number_projector"` and `"kinetic"` kinds have the exact forms that the
     [Pauli-evolution builders][nwqlib.subroutines.hamiltonian_evolution.pauli_evolution]
     describe.
 
     Args:
-        terms: Ordered Pauli terms of the
-            generator.
-        time_step: Duration multiplying the generator for this
-            block.
-        time: Default `None`. Optional schedule time, distinct
-            from the step duration.
-        kind: Default `"hamiltonian_evolution"`. Block meaning:
+        terms: Ordered Pauli terms of the generator.
+        time_step: Duration multiplying the generator for this block.
+        time: Default `None`. Optional schedule time, distinct from the step
+            duration.
+        kind: Default `"hamiltonian_evolution"`. Block kind:
             `"hamiltonian_evolution"`, `"number_projector"` or `"kinetic"`.
-        support: Default `None`. Qubits of a
-            `"number_projector"` block.
-        angle: Default `None`. Angle of a `"number_projector"`
-            block.
-        metadata: Default empty. Additional construction
-            information.
+        support: Default `None`. Qubits of a `"number_projector"` block.
+        angle: Default `None`. Angle of a `"number_projector"` block.
+        metadata: Default empty. Additional construction information.
     """
 
     terms: tuple[PauliEvolutionTerm, ...]

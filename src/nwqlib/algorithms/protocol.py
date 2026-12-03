@@ -11,8 +11,12 @@ from nwqlib.core.records import Record, Source, Text, _ConstructorDisplay
 class RowTemplate:
     """Points of a static Plan whose circuits differ only in rotation angles (`Method.row_templates`).
 
-    A point is an experiment, or one range-axis point of an experiment with
-    axes (`nwqlib.core.planning.StaticPoint`). The points of one template must also share one readout, their
+    A static [Plan](../glossary.md#plan) is one whose settings are all fixed
+    before running. A point is an experiment, or one point of the range axes
+    ([`RangeAxis`][nwqlib.ir.records.RangeAxis]) of an experiment with axes
+    (`nwqlib.core.planning.StaticPoint`).
+
+    The points of one template must also share one readout, their
     `ObservationSpec` with its shots included, because they run circuits
     compiled with the readout of the template's first prepared point.
 
@@ -21,8 +25,8 @@ class RowTemplate:
             the same sequence and readout each time the Method is asked about
             the same Plan. Points with different readouts need different
             keys.
-        block_id: Content hash of the selected block whose gate the template
-            replaces in each point's circuit.
+        block_id: Content hash of the block, chosen at planning, whose gate
+            the template replaces in each point's circuit.
         circuit: That block's circuit with one Qiskit parameter per
             continuous angle, on the block's ports in signature order.
         parameters: The circuit's parameters, in the order of each row's
@@ -85,9 +89,12 @@ class AlgorithmDescriptor(Record):
     `AlgorithmDescriptor(method="hadamard_expectation", version="1", problem_families=("expectation",))`,
     and set it as the class attribute `descriptor` of a
     [`Method`][nwqlib.algorithms.protocol.Method] subclass. `method` and `version`
-    are required. The descriptor states scope and references. Whether a Method
-    applies to a given problem is decided by its `plan`, and a descriptor neither
-    proves that nor qualifies a backend.
+    are required.
+
+    The descriptor states scope and references. The Method's `plan` decides
+    whether the Method applies to a given problem. A descriptor neither proves
+    that the Method applies nor establishes that a backend supports the
+    Method.
 
     Attributes:
         method: Required. Registered method name, such as `"lchs"`.
@@ -123,7 +130,8 @@ class AlgorithmDescriptor(Record):
     def source(self):
         """The Source that names this method and version.
 
-        Registrations and saved results use it to identify the implementation.
+        Registrations and saved results use this
+        [Source](../glossary.md#source) to identify the implementation.
         """
         return Source(name=self.method, version=self.version,
                       domain="selected scientific method", reference=self.method)
@@ -135,13 +143,22 @@ class Method(_ConstructorDisplay, Record):
     Subclass it to add a method. Declare the class attribute
     `descriptor: ClassVar[AlgorithmDescriptor]` and the method's configuration
     fields, and implement `plan` and `analyze`. Users pass an instance as
-    `method=` to `solve`, `plan` or `compare`. A Method is kept separate from the
-    Problem it solves, so one problem can be approached with different initial
-    states, trial spaces, degrees or estimators and compared on equal terms. A
-    Method is an immutable Record, so its content hash enters every Plan it makes,
-    and changing a field gives a different Plan. Running, preparation,
-    submission, saving and reports call the hooks below and never branch on the
-    method's family, so a new Method needs no change elsewhere in NWQLib.
+    `method=` to `solve`, `plan` or `compare`.
+    [Add a Method](../algorithm_protocol.md) states every requirement,
+    including the protected hooks of Plan and Result, and
+    [Run your own circuit](../own_circuit.md) shows the smallest Method.
+
+    A Method is kept separate from the [Problem](../glossary.md#problem) it
+    solves, so one problem can be approached with different initial states,
+    trial spaces, degrees or estimators and compared on equal terms. A Method
+    is an immutable Record, so its content hash enters every
+    [Plan](../glossary.md#plan) it makes, and changing a field gives a
+    different Plan.
+
+    Running, preparation, submission, saving and reports call the hooks below
+    and never branch on the method's family, so a new Method needs no change
+    elsewhere in NWQLib.
+
     A Method and its option records print in constructor syntax, with the
     options that differ from their defaults, such as
     `LCHS(ham_evo=Trotter(steps=4))`. An input such as an initial state
@@ -150,40 +167,43 @@ class Method(_ConstructorDisplay, Record):
     leaves out revision ancestry, so copying its configuration need not
     preserve the record's content id. `model_dump()` returns every field in
     full.
-    [Add a Method](../algorithm_protocol.md) states every requirement,
-    including the protected hooks of Plan and Result below, and
-    [Run your own circuit](../own_circuit.md) shows the smallest Method.
 
     Hooks a Method implements or may override:
 
     - `plan`: choose and bind the Plan. Required.
-    - `analyze`: turn existing run data into the Result. Required.
+    - `analyze`: turn existing run data into the [Result](../glossary.md#result).
+      Required.
     - `prepare` and `execute`: defaults for a fixed set of circuits. A Method
       that chooses later circuits from earlier results overrides them.
     - `prepare_all_refusal`: why `settings="all"` cannot be served, asked before
-      a Run exists.
+      a [Run](../glossary.md#run) exists.
     - `has_row_templates` and `row_templates`: groups of points of a static
-      Plan whose circuits differ only in rotation angles, built once per group.
+      Plan whose circuits differ only in rotation angles, built once per
+      group. A static Plan is one whose settings are all fixed before
+      running.
     - `query_catalog_reason`: why the Plan's experiments are templates of
-      queries whose parameter values the iteration chooses, asked by the
-      resource estimate of a whole Plan.
+      queries whose parameter values the iteration chooses. The resource
+      estimate of a whole Plan asks for it.
     - `error_model`: the known and unavailable error sources of a Plan.
     - `verify` and `recover_analysis`: explicit extra operations, unavailable by
       default.
     - `reduction_allowance(self, plan, point, *, observation, width, run) -> int | None`,
       optional, for a Method whose reductions of data while it is collected
-      count against an explicit work limit of its own. It receives the
-      Plan, the point's `Realization`, its resolved trajectory
-      `ObservationSpec`, the Program's logical width and the Run. It may
-      check the reduction's workspace, raising `ValueError` if the point
-      exceeds the limit, and returns the remaining nonnegative work
-      allowance in the registered reducers' work units, or None when the
-      Method sets no work limit. It reads the work already used without
-      changing it. The base Method supplies no implementation, and without
-      it the reductions have no work limit.
+      count against an explicit work limit of its own. See
+      `reduction_allowance` below.
     - `before_submit`: check data collection before its submission is recorded.
     - `validate_point`, `specialize_experiment` and `selected_kernels`: check and
       derive one resolved point without planning again.
+
+    `reduction_allowance`. It receives the Plan, the point's `Realization`,
+    its resolved trajectory `ObservationSpec`, the Program's logical width
+    and the Run. It may check the reduction's workspace, raising `ValueError`
+    if the point exceeds the limit. It returns the remaining nonnegative work
+    allowance in the registered reducers'
+    [work units](../glossary.md#work-units), or None when the Method
+    sets no work limit. It reads the work already used without changing it.
+    The base Method supplies no implementation, and without it the
+    reductions have no work limit.
 
     Attributes:
         descriptor: Class attribute that every subclass sets: the
@@ -191,19 +211,25 @@ class Method(_ConstructorDisplay, Record):
     """
 
     descriptor: ClassVar[AlgorithmDescriptor]
+    # Internal: True when `analyze` accepts at most one collected acquisition
+    # per point of a static Plan. `execute_static` then stops before new work
+    # once a point has a collected acquisition other than its own attempt
+    # (`_adopt_manual_attempts`), because no Result could be formed.
+    _one_acquisition_per_point: ClassVar[bool] = False
 
     def plan(self, problem, *, output, execution, shots, rng, accuracy=None):
         """Choose the circuits and readout for a problem and return the bound Plan.
 
-        `nwqlib.plan` calls it. The Plan must keep the original problem, this
-        Method, the output, the execution mode, the requested accuracy and the
-        state of each named random stream after the planning draws. `nwqlib.plan`
-        rejects a Plan that replaced the problem, Method or output object, or
-        whose random state or accuracy differs. `accuracy` is a requested
-        criterion, and the Plan must not record it as an achieved error bound.
+        `nwqlib.plan` calls it. The [Plan](../glossary.md#plan) must keep the
+        original problem, this Method, the output, the execution mode, the
+        requested accuracy and the state of each named random stream after the
+        planning draws. `nwqlib.plan` rejects a Plan that replaced the problem,
+        Method or output object, or whose random state or accuracy differs.
+
         Raise
         [`ApplicabilityError`][nwqlib.algorithms.protocol.ApplicabilityError] when this
-        Method cannot solve the problem or output.
+        Method cannot solve the problem or output. `accuracy` is a requested
+        criterion, and the Plan must not record it as an achieved error bound.
 
         Args:
             problem (Record): The problem.
@@ -243,11 +269,12 @@ class Method(_ConstructorDisplay, Record):
     def prepare_all_refusal(self):
         """Return why `prepare(plan, settings="all")` cannot serve this Method, or None when it can.
 
-        `nwqlib.prepare` asks before it creates a Run, so a refusal leaves no Run
-        folder. A Method whose later settings depend on earlier outcomes overrides
-        it to return its reason and what can be prepared instead. Otherwise the
-        inherited preparation would prepare, and count against the Run's limits,
-        every setting of the Plan, including ones the Method never submits. The
+        `nwqlib.prepare` asks before it creates a [Run](../glossary.md#run), so
+        a refusal leaves no Run folder. A Method whose later settings depend on
+        earlier outcomes overrides it to return its reason and what can be
+        prepared instead. Otherwise the inherited preparation would prepare
+        every [setting](../glossary.md#setting) of the Plan, including ones the
+        Method never submits, and count them against the Run's limits. The
         default returns `None`.
 
         Returns:
@@ -258,14 +285,16 @@ class Method(_ConstructorDisplay, Record):
     def has_row_templates(self, plan):
         """Return whether `row_templates` can group points of `plan`.
 
-        A Run on a backend that binds parameterized circuits asks this
-        before it collects the remaining points of a static Plan for
-        `row_templates`. When it returns False, the Run generates, prepares
-        and runs the points one at a time, so a Plan with many range-axis
-        points starts without listing them all first. The default returns
-        whether the Method's class overrides `row_templates`. A Method
-        overrides this hook to return False for its Plans whose points are
-        never grouped.
+        A [Run](../glossary.md#run) on a backend that binds parameterized
+        circuits asks this before it collects the remaining points of a
+        static [Plan](../glossary.md#plan), one whose settings are all fixed
+        before running, for `row_templates`. When it returns False, the Run
+        generates, prepares and runs the points one at a time, so a Plan with
+        many points of its range axes starts without listing them all first.
+
+        The default returns whether the Method's class overrides
+        `row_templates`. A Method overrides this hook to return False for its
+        Plans whose points are never grouped.
 
         Args:
             plan (Plan): The Plan.
@@ -278,33 +307,42 @@ class Method(_ConstructorDisplay, Record):
     def row_templates(self, plan, points):
         """Group static points whose circuits differ only in rotation angles, or return None.
 
-        A point is an experiment of the Plan, or one range-axis point of an
-        experiment whose batch has axes. The Run asks only on a backend
-        that binds parameterized circuits (`supports_template_pubs`: IBM
-        Runtime and Aer), when `has_row_templates` returns True, before it
-        prepares the `points` of a static Plan. Each group's circuit is
-        compiled once, and each point keeps its own values, preparation
-        record and attempt, on which its shots are counted. A Method
-        overrides it when its points share gates, and its groups must cover
-        `points`, each by its key. The points of a group must share one readout
-        (`ObservationSpec`, shots included), because they run circuits
-        compiled with the readout of the group's first prepared point.
-        Put points with different readouts in groups with different keys.
+        A Method overrides it when its points share gates, and its groups
+        must cover `points`, each by its key. Each group's circuit is
+        compiled once, and each point keeps its own values,
+        [preparation record](../glossary.md#preparation-record) and attempt,
+        on which its shots are counted. The default returns None, and each
+        point is prepared as its own bound circuit and run as its own
+        attempt.
 
-        Both backends group counts readouts only. IBM Runtime sends every
-        grouped point that has not run yet in one Sampler job, which uses
-        one shot count, so on IBM Runtime all groups of a Plan need the same
-        shots. Aer asks only about the points with counts readouts and runs
-        each grouped point as its own attempt with its own seed, so the
-        groups' shots can differ. Aer prepares a point with any other
-        readout on its own, and so the points of a group whose
-        parameterized operations are not all Qiskit standard gates, such as
-        a `HamiltonianGate` whose time is a parameter, because translating
-        such an operation can need its value. On both backends a group
-        without parameters is prepared point by point. The default returns
-        None, and each point is prepared as its own bound circuit and run
-        as its own attempt. A Method whose points use different shot counts
-        keeps this default on IBM Runtime.
+        A point is an experiment of the [Plan](../glossary.md#plan), or one
+        point of the range axes of an experiment whose batch has axes. The
+        [Run](../glossary.md#run) asks only on a backend that binds
+        parameterized circuits (`supports_template_pubs`: IBM Runtime and
+        Aer), when `has_row_templates` returns True, before it prepares the
+        `points` of a static Plan, one whose settings are all fixed before
+        running.
+
+        The points of a group must share one readout (`ObservationSpec`,
+        shots included), because they run circuits compiled with the readout
+        of the group's first prepared point. Put points with different
+        readouts in groups with different keys.
+
+        Both backends group counts readouts only. On both backends a group
+        without parameters is prepared point by point. The backends differ
+        as follows:
+
+        - IBM Runtime sends every grouped point that has not run yet in one
+          Sampler job, which uses one shot count, so on IBM Runtime all
+          groups of a Plan need the same shots. A Method whose points use
+          different shot counts keeps the default on IBM Runtime.
+        - Aer asks only about the points with counts readouts and runs each
+          grouped point as its own attempt with its own seed, so the groups'
+          shots can differ. Aer prepares a point with any other readout on
+          its own. It also prepares on their own the points of a group whose
+          parameterized operations are not all Qiskit standard gates, such as
+          a `HamiltonianGate` whose time is a parameter, because translating
+          such an operation can need its value.
 
         Preparation raises `ValueError`, before it prepares any point of
         the group, when a point's readout differs from the group's,
@@ -327,28 +365,34 @@ class Method(_ConstructorDisplay, Record):
     def query_catalog_reason(self):
         """Return why the experiments of this Method's Plans are templates of queries rather than the workload of a Run, or None.
 
-        A Method overrides it when one experiment of its Plan can serve any
-        number of queries whose parameter values its iteration chooses from
-        earlier outcomes, so that the counts of the Plan's construction are
-        not the totals of a Run. The reason says why and how to estimate one
-        query. By returning a reason, the Method asserts that every query it
-        runs is a point of one experiment of the Plan, bound by
-        `Plan.resolve`, and that the construction of that point keeps the
-        experiment's measurement batch, observation kind and repetitions.
-        The resource estimate of a whole Plan, from `nwqlib.estimate(plan)`
-        with or without a profile, `compare` or `scan`, then passes the
-        reason to [`nwqlib.resources.estimate`][nwqlib.resources.fold.estimate]
-        as `catalog`. That estimate reports a count as zero only when no
-        query can contribute to it. It leaves the other counts unavailable
-        with the reason, except `root_setting_declarations` and
-        `root_repetitions`, the setting declarations and body repetitions of
-        a `MeasurementBatch` at the root of the Program, which keep their
-        values. It labels each width
-        and byte peak as a footprint of the templates. The forecast of one
-        point with every parameter value
-        bound estimates that point's construction without the reason. The
-        default returns `None`, and the resource estimate of a Plan adds up
-        its construction as the workload of a Run.
+        A Method overrides it when one experiment of its
+        [Plan](../glossary.md#plan) can serve any number of queries whose
+        parameter values its iteration chooses from earlier outcomes, so that
+        the counts of the Plan's construction are not the totals of a
+        [Run](../glossary.md#run). The reason says why and how to estimate one
+        query. The default returns `None`, and the resource estimate of a Plan
+        adds up its construction as the workload of a Run.
+
+        By returning a reason, the Method asserts that every query it runs is
+        a point of one experiment of the Plan, bound by `Plan.resolve`, and
+        that the construction of that point keeps the experiment's
+        measurement batch, observation kind and repetitions.
+
+        The resource estimate of a whole Plan then passes the reason to
+        [`nwqlib.resources.estimate`][nwqlib.resources.fold.estimate] as
+        `catalog`. This holds for the estimate from `nwqlib.estimate(plan)`,
+        with or without a device profile, and for `compare` and `scan`. That
+        estimate:
+
+        - reports a count as zero only when no query can contribute to it
+        - leaves the other counts unavailable with the reason, except
+          `root_setting_declarations` and `root_repetitions`, the setting
+          declarations and body repetitions of a `MeasurementBatch` at the
+          root of the Program, which keep their values
+        - labels each width and byte peak as a footprint of the templates
+
+        The forecast of one point with every parameter value bound estimates
+        that point's construction without the reason.
 
         Returns:
             reason (str | None): The reason, or `None`.
@@ -410,11 +454,13 @@ class Method(_ConstructorDisplay, Record):
         raise ValueError("this Method has no interrupted controller analysis to recover")
 
     def before_submit(self, plan, prepared, *, run):
-        """Check the prepared circuits or classical routines (host kernels in the code) of one submission before the Run records it, and raise to refuse it.
+        """Check the prepared circuits or classical routines of one submission before the Run records it, and raise to reject it.
 
         The Run calls it with the tuple of `PreparedHandle` objects that the
-        submission sends, before it records the submission, so a refusal
-        leaves no attempt behind. The default accepts every submission.
+        submission sends, before it records the submission, so a rejected
+        submission leaves no attempt behind. The default accepts every
+        submission. A [classical routine](../glossary.md#host-kernel) is called
+        a host kernel in the code.
 
         Args:
             plan (Plan): The Plan.
@@ -437,7 +483,7 @@ class Method(_ConstructorDisplay, Record):
         return plan.error_model
 
     def validate_point(self, plan, experiment, values):
-        """Check the parameter values of one experiment point against the Method's own rules, and raise to refuse the point.
+        """Check the parameter values of one experiment point against the Method's own rules, and raise to reject the point.
 
         It runs when `Plan.resolve` or a preparation resolves a point, after
         each value has passed the checks of its Program parameter and, in a
@@ -499,7 +545,7 @@ class Method(_ConstructorDisplay, Record):
         """Run checks the caller selected explicitly on a Result, at their own cost.
 
         `Result.verify(checks=...)` calls it. Override it only for checks the Method
-        supports. The default refuses.
+        supports. The default raises `ValueError`.
 
         Args:
             plan (Plan): The Plan.
@@ -529,6 +575,6 @@ class ApplicabilityError(ValueError):
     """Raised when a configured Method cannot solve the given problem or output.
 
     A Method's `plan` raises it, for example for an unsupported problem type,
-    input representation or output. It is a `ValueError`. A refusal because a
-    memory or work limit stops the planning is `ResourceLimitError` instead.
+    input representation or output. It is a `ValueError`. When a memory or
+    work limit stops the planning, the error is `ResourceLimitError` instead.
     """

@@ -45,6 +45,10 @@ static const char* const protocol = "nwqlib.nwqsim/3";
 namespace fs = std::filesystem;
 static const std::string backend = NWQLIB_BACKEND, method = NWQLIB_METHOD;
 static const bool exact_readouts = backend == "CPU" && method == "SV";
+static const bool distributed = backend == "MPI" || backend == "NVGPU_MPI";
+#ifndef NWQLIB_CUDA_MPI_SOURCE
+#define NWQLIB_CUDA_MPI_SOURCE ""
+#endif
 #ifdef GPU_ERROR_CHECK
 static const bool gpu_error_check = true;
 #else
@@ -59,6 +63,9 @@ static bool compiled_target() {
 #endif
 #ifdef CUDA_ENABLED
     if (backend == "NVGPU") return gpu_error_check;
+#endif
+#if defined(CUDA_MPI_ENABLED) && defined(MPI_ENABLED) && defined(CUDA_ENABLED)
+    if (backend == "NVGPU_MPI") return method == "SV" && gpu_error_check && NWQLIB_CUDA_MPI_SOURCE[0];
 #endif
 #ifdef HIP_ENABLED
     if (backend == "AMDGPU") return gpu_error_check;
@@ -107,6 +114,29 @@ struct Ranks {
 #endif
     }
 };
+
+#ifdef CUDA_MPI_ENABLED
+static void check_gpu_binding() {
+    int devices = 0;
+    cudaDeviceProp properties{};
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices != 1
+        || cudaGetDeviceProperties(&properties, 0) != cudaSuccess) {
+        throw std::runtime_error("NVGPU_MPI requires one visible CUDA device per rank");
+    }
+    MPI_Comm local;
+    MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &local);
+    int peers;
+    MPI_Comm_size(local, &peers);
+    using UUID = std::array<char, sizeof(properties.uuid.bytes)>;
+    std::vector<UUID> uuids(peers);
+    MPI_Allgather(properties.uuid.bytes, sizeof(UUID), MPI_BYTE, uuids.data(), sizeof(UUID), MPI_BYTE, local);
+    MPI_Comm_free(&local);
+    std::sort(uuids.begin(), uuids.end());
+    if (std::adjacent_find(uuids.begin(), uuids.end()) != uuids.end()) {
+        throw std::runtime_error("NVGPU_MPI requires distinct GPUs for ranks on the same node");
+    }
+}
+#endif
 
 static Index count(const Json& value, const std::string& name) {
     if (!value.is_number_integer() || (value.is_number_integer() && !value.is_number_unsigned()
@@ -553,12 +583,18 @@ static Json execute(Json& request, Publication* publication, Index& native_simul
     // Signed NWQ-Sim index shifts and byte products must remain representable.
     if (width == 0 || width > (method == "SV" ? 58 : 29)) throw std::invalid_argument("unsupported native width");
     const Index dim = Index{1} << width;
-    if (backend == "MPI" && (method != "SV" || (ranks.size & (ranks.size - 1)) != 0
-                              || dim / ranks.size < 4)) {
-        throw std::invalid_argument("MPI requires SV, power-of-two ranks and at least two local qubits");
+    if (distributed && (method != "SV" || (ranks.size & (ranks.size - 1)) != 0
+                        || dim / ranks.size < (backend == "NVGPU_MPI" ? 32U : 4U))) {
+        throw std::invalid_argument("distributed SV requires power-of-two ranks and enough local qubits (CPU 2, CUDA 5)");
     }
     const Index stored_dim = method == "SV" ? dim : dim * dim;
+    // SV_CUDA_MPI computes rank * dim before dividing it by the rank count.
+    if (backend == "NVGPU_MPI" && static_cast<Index>(ranks.size - 1) >
+            static_cast<Index>(std::numeric_limits<NWQSim::IdxType>::max()) / dim) {
+        throw std::invalid_argument("NVGPU_MPI rank times state dimension exceeds the signed index range");
+    }
     const Index state_bytes = backend == "MPI" ? 32 * stored_dim / ranks.size
+        : backend == "NVGPU_MPI" ? 48 * (stored_dim / ranks.size)
         : backend != "CPU" ? 48 * stored_dim + 16
         : method == "SV" ? 24 * dim + 8 : 16 * stored_dim + 8 * (dim + 1);
     const auto& observation = request.at("observation");
@@ -665,7 +701,15 @@ static Json execute(Json& request, Publication* publication, Index& native_simul
     NWQSim::Config::PRINT_SIM_TRACE = false;
     NWQSim::Config::ENABLE_NOISE = false;
     NWQSim::Config::ENABLE_FUSION = true;
+#ifdef CUDA_MPI_ENABLED
+    if (backend == "NVGPU_MPI") check_gpu_binding();
+#endif
     auto state = BackendManager::create_state(backend, width, method);
+#ifdef CUDA_MPI_ENABLED
+    if (backend == "NVGPU_MPI" && (nvshmem_my_pe() != ranks.rank || nvshmem_n_pes() != ranks.size)) {
+        throw std::runtime_error("NVSHMEM processing elements differ from the launched MPI ranks");
+    }
+#endif
     state->set_seed(seed);
     ranks.barrier();
     if (publication) publication->started = true;
@@ -747,7 +791,7 @@ int main(int argc, char** argv) {
                           {"compiler", __VERSION__}, {"backends", {backend}}, {"methods", {method}},
                           {"architecture", architecture},
                           {"gpu_error_check", gpu_error_check},
-                          {"distributed", backend == "MPI"},
+                          {"distributed", distributed}, {"cuda_mpi_source", NWQLIB_CUDA_MPI_SOURCE},
                           {"per_gate_norm_check", false}, {"fusion", true}, {"noise", false},
                           {"basis_gates", {"u", "cx"}},
                           {"readouts", readouts}}.dump() << '\n';

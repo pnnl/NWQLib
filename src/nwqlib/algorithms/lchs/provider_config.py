@@ -41,16 +41,16 @@ class ProviderConfig(_ConstructorDisplay, FieldSerializedRecord):
     `implementation` is the only required argument. `LCHS` also accepts the
     name alone or a dict with these two keys. The `lchs_kernel` and
     `k_quadrature` entries of `LCHS` list the names and their parameters.
+
     It displays as `ProviderConfig(implementation=...)`, with `parameters`
     when it has any. Inside the display of a Method or an option record it
-    appears in the shorter form a user writes there: the name alone when it
-    has no parameters, such as `'composite_gauss'`, and otherwise the dict.
-    `to_dict()` returns both fields.
+    appears in the shorter form a user writes there. That form is the name
+    alone when it has no parameters, such as `'composite_gauss'`, and
+    otherwise the dict. `to_dict()` returns both fields.
 
     Attributes:
-        implementation: Required. Kernel or quadrature name. Building this
-            record does not check the name, and `LCHS` refuses an unknown
-            one.
+        implementation: Required. Kernel or quadrature name. `LCHS` rejects
+            an unknown name, and building this record does not check it.
         parameters: Default empty. Parameter names mapped to JSON scalars
             or `None`, kept sorted by name and read-only. The named rule supplies
             the defaults and range checks when `LCHS` resolves it.

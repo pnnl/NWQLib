@@ -23,11 +23,13 @@ class NumberSectorOptions(Record):
     `NumberSectorOptions(name="number", particles=1, tolerance=0.01)`, and
     pass it to `result.verify(checks=...)` or
     [`verify_number_sector`][nwqlib.evidence.sector.verify_number_sector].
-    `name`, `particles` and `tolerance` are required. The checked value is
-    the fraction of saved complete-register shots whose bitstring does not
-    have exactly N ones, on `[0, 1]`, against `tolerance`. It needs a Result
-    that holds complete computational-register counts, such as QHD with the
-    one-hot encoding ([verification
+    `name`, `particles` and `tolerance` are required.
+
+    The checked value is the fraction of saved complete-register shots whose
+    bitstring does not have exactly N ones, on `[0, 1]`, against
+    `tolerance`. It needs a Result that holds complete computational-register
+    counts, such as quantum Hamiltonian descent (QHD) with the one-hot
+    encoding ([verification
     guide](../verification.md#measured-number-sector-leakage)).
 
     This observed fraction differs from the mean particle number, and zero
@@ -104,7 +106,8 @@ def _exact_count_sum(counts):
 def verify_number_sector(result, *, options: NumberSectorOptions):
     """Run the number-sector check on a Result's saved counts, running no analysis or circuit again.
 
-    `result.verify(checks=options)` calls this for QHD. The particle number
+    `result.verify(checks=options)` calls this for quantum Hamiltonian
+    descent (QHD). The particle number
     of an outcome is the number of set bits of its index, over all words
     for a register wider than 64 bits. The total and the outside count are
     exact integer sums of the counts, and the value `outside/total` is
@@ -116,17 +119,21 @@ def verify_number_sector(result, *, options: NumberSectorOptions):
         options (NumberSectorOptions): The sector and tolerance.
 
     Returns:
-        verification (tuple): `(receipt, facts)`: the `VerificationReceipt`
-            of this computation, and a one-element tuple with the leakage
-            fraction as a [`FramedFact`][nwqlib.evidence.error_model.FramedFact]
-            that cites it. The fact is unknown when no shots were counted.
+        verification (tuple): `(receipt, facts)`: the
+            [`VerificationReceipt`][nwqlib.execution.VerificationReceipt] of
+            this computation, with its raw facts and numerical calls, and a
+            one-element tuple with the leakage fraction as a
+            [`FramedFact`][nwqlib.evidence.error_model.FramedFact] that cites
+            the receipt. The fact is unknown when no shots were counted.
 
     Raises:
         TypeError: If `options` is not a `NumberSectorOptions`.
-        ValueError: If the Result supplies no complete-register counts,
-            `particles` exceeds the register width, the saved counts are
-            not unconditional counts of the whole register that sum to the
-            returned shots.
+        ValueError: If one of these holds:
+
+            - the Result supplies no complete-register counts
+            - `particles` exceeds the register width
+            - the saved counts are not unconditional counts of the whole
+              register that sum to the returned shots
     """
     import numpy as np
 

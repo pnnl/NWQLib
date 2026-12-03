@@ -25,7 +25,7 @@ from nwqlib.subroutines.fermionic_pool import (
     _reference_pool_size,
 )
 from .adapt_actions import build_action_tables
-from .adapt_records import AdaptPoolMember, AdaptSymmetry, PROCESSING_SOURCE, screen_labels
+from .adapt_records import AdaptPoolMember, AdaptSymmetry, PROCESSING_SOURCE
 from nwqlib.algorithms._eigen_inputs import _mean_diagonal
 from nwqlib.algorithms.protocol import ApplicabilityError
 from .fixed_basis import PauliArrays, PauliTerm, _offset_free_requirements
@@ -109,7 +109,7 @@ def energy_scale(operator, *, max_bytes, max_products):
         _check_bytes((indices.dtype.itemsize + 18) * len(data) + 48 * d, max_bytes, "ADAPT energy scale")
         lines = np.repeat(np.arange(d, dtype=indices.dtype), np.diff(indptr))
         on_diagonal = indices == lines
-        # ponytail: this copy doubles the stored values for the length of the scan, as _shifted_sparse does.
+        # shortcut: this copy doubles the stored values for the length of the scan, as _shifted_sparse does.
         # Scan tiles of lines if a sparse matrix near the memory limit needs this path.
         off_diagonal = stable_vector_norm(data[~on_diagonal])
         stored = data[on_diagonal].real
@@ -236,11 +236,13 @@ class AdaptInputs:
     """Processed ADAPT inputs bound to a Plan and restored by archive loading.
 
     ``hamiltonian`` and ``pool`` are the processed operators that queries act
-    on, and ``members`` keep each generator's raw identity, symmetry evidence
-    and ``[H, A_i]`` terms. ``terms`` are the kept Hamiltonian Pauli terms and
+    on, and ``members`` keep each generator's raw identity, symmetry evidence,
+    the number of its ``[H, A_i]`` rows and their removed mass. ``commutators``
+    holds those rows for every member (``CommutatorTable``), or is None when
+    the Plan forms no commutator. ``terms`` are the kept Hamiltonian Pauli terms and
     ``dropped_l1`` is the sum of the absolute values of the removed Hamiltonian coefficients.
     ``groups`` and ``energy_groups`` are the QWC measurement groups for screening and energy
-    queries, as indices into ``adapt_records.screen_labels`` and
+    queries, as indices into ``CommutatorTable.labels`` and
     ``adapt_records.energy_labels``. For a classical plan that keeps a dense or sparse matrix,
     ``host_identity_shift`` is its mean diagonal c and
     ``offset_free_requirements`` the (bytes, work) that removing c adds to one
@@ -248,8 +250,9 @@ class AdaptInputs:
 
     ``nonidentity`` holds the ``(label, coefficient)`` rows of the nonidentity
     Hamiltonian terms, formed once here for every pair circuit and pair
-    action. ``cache`` holds labels decoded from the member records. Neither
-    is saved.
+    action. ``cache`` holds the energy labels and the classical action
+    tables. Neither is saved. The archive writes ``commutators`` as arrays
+    (``adapt_archive.save``).
     """
 
     hamiltonian: OperatorInput
@@ -265,6 +268,7 @@ class AdaptInputs:
     processing_source: object = PROCESSING_SOURCE
     host_identity_shift: float = 0.0
     offset_free_requirements: tuple[int, int] = (0, 0)
+    commutators: "CommutatorTable | None" = None
     nonidentity: tuple = field(init=False, repr=False, compare=False)
     cache: dict = field(init=False, repr=False, compare=False, default_factory=dict)
 
@@ -363,7 +367,7 @@ def _packed_to_pauli_arrays(x, z, coefficients, q, *, tile=1024):
 
 
 def _commutator_arrays(h, a, *, cutoff, ledger, held, max_bytes, max_products):
-    """Return ``[H, A]`` as ``PauliArrays`` and the sum of its dropped coefficient magnitudes, from packed tables.
+    """Return the packed rows ``(x, z, coefficients)`` of ``[H, A]`` and the sum of its dropped coefficient magnitudes.
 
     For canonical Pauli strings ``P_a P_h = (-1)**s_ha P_h P_a``, hence
     ``[P_h, P_a] = (1 - (-1)**s_ha) P_h P_a``, zero when ``s_ha = 0`` and
@@ -396,8 +400,9 @@ def _commutator_arrays(h, a, *, cutoff, ledger, held, max_bytes, max_products):
     Commutator construction tests bounded tiles of packed pairs, stores only
     anticommuting products and sums all surviving products with equal labels
     before returning them. One work total covers every pool member, and the
-    byte check includes completed member tables, the current surviving
-    products and their sorting and copying workspace. With L rows of H, T
+    byte check includes ``held``, what the shared table already holds for the
+    earlier members, the current surviving products and their sorting and
+    copying workspace. With L rows of H, T
     rows of A, ``P = L*T`` tested pairs, C anticommuting surviving products,
     J output rows after summing, W packed words and tiles of at most b pairs
     (the pair index is flattened, so a tile need not hold a whole row),
@@ -405,18 +410,22 @@ def _commutator_arrays(h, a, *, cutoff, ledger, held, max_bytes, max_products):
         B_tile = (64W + 128)b,    B_coalesce(C) = (80W + 128)C + 65536,
         W_j = P(W + 1) + C(12W + 16) + (2W + 2)C ceil(log2 max(2, C)).
 
-    ``B_coalesce`` allows five copies of packed X/Z data (raw, sortable keys,
-    gathered keys, output and immutable output copy) and 128C for
+    ``B_coalesce`` allows five copies of packed X/Z data for the raw,
+    sortable-key, gathered and output arrays of the sort and selection below
+    and 128C for
     complex coefficients, their gathered and output copies, sort, inverse
     and first-position indices, head masks and group order. ``ledger`` is
     the one running work total shared by all pool members, a one-element
     list. Each pair tile is checked before it is tested, the bytes of each
     tile's worst-case surviving products are set aside before they are
     appended, and the sort and output stages are checked once C is known.
-    ``held`` is the bytes of the earlier output tables ``8J_i(q+1)``. The
-    packed surviving products then convert to the output int64 code table
-    (``pauli_array_conversion_requirements``), with the conversion peak
-    ``B_conv`` added under the same maximum.
+    ``held`` is the bytes that the shared table already holds for the
+    earlier members (``commutator_table``).
+
+    The kept rows are returned as uint64 X/Z masks of shape (J, W) and
+    float64 coefficients, distinct and in the packed-key order of the sort
+    above. ``commutator_table`` turns them into label keys and row
+    identifiers and charges that work.
     """
     from nwqlib.operators._pauli import anticommutes, product_words
 
@@ -511,10 +520,261 @@ def _commutator_arrays(h, a, *, cutoff, ledger, held, max_bytes, max_products):
     kept = magnitude > cutoff
     x, z, real = x[starts][kept], z[starts][kept], real[kept]
     del c, starts, sizes, pairs, imag, magnitude, kept
-    work, peak, _ = pauli_array_conversion_requirements(len(real), q)
-    charge(work)
-    reserve(peak)
-    return _packed_to_pauli_arrays(x, z, real, q), removed
+    return x, z, real, removed
+
+
+# Bytes allowed per distinct label in the dictionary that numbers labels while
+# the table is built, apart from the label's own words: a CPython int key of
+# up to 40 bytes for a one-word label, an int identifier of up to 32, and the
+# dictionary's entry, index and spare slots. A label of K words is a bytes key
+# of 33 + 8K bytes, so the stages also add 8K bytes per label (16K in the
+# final stage). An allowance for coarse memory checks, not a count of CPython
+# objects.
+_LABEL_ENTRY_BYTES = 160
+
+
+def _spread_bits(v):
+    """Move bit b of each uint64 entry of ``v`` (entries below 2**32) to bit 2b, leaving zeros between."""
+    for shift, mask in ((16, 0x0000FFFF0000FFFF), (8, 0x00FF00FF00FF00FF), (4, 0x0F0F0F0F0F0F0F0F),
+                        (2, 0x3333333333333333), (1, 0x5555555555555555)):
+        v = (v | (v << np.uint64(shift))) & np.uint64(mask)
+    return v
+
+
+def _label_keys(x, z, q):
+    """Return the label keys, shape (J, K) uint64 with ``K = ceil(q/32)``, of packed Pauli rows (x, z).
+
+    Qubit b of a row has the letter code ``c_b = (x_b XOR z_b) + 2 z_b``,
+    which is 0, 1, 2, 3 for I, X, Y, Z, the codes of ``PauliArrays``. The key
+    is the 2q-bit integer ``sum_b c_b 4**b``, padded with leading zero bits
+    to 64K bits and split into K words, most significant word first. Bits
+    2b and 2b+1 of the integer are the two bits of ``c_b`` (``_spread_bits``
+    interleaves them), so the label string, which prints qubit q-1 first,
+    gives the base-4 digits of the key from the most significant one down.
+    Two labels of width q therefore compare as strings exactly as their keys
+    compare as integers, word by word from word 0. With K = 1 (q <= 32) a
+    key is one uint64.
+    """
+    words = (q + 31) // 32
+    keys = np.empty((len(x), words), dtype=np.uint64)
+    low = np.uint64(0xFFFFFFFF)
+    for block in range(words):
+        # Qubits 32*block to 32*block + 31 sit in this half of one mask word.
+        word, shift = divmod(32 * block, 64)
+        xs = (x[:, word] >> np.uint64(shift)) & low
+        zs = (z[:, word] >> np.uint64(shift)) & low
+        keys[:, words - 1 - block] = _spread_bits(xs ^ zs) | (_spread_bits(zs) << np.uint64(1))
+    return keys
+
+
+def _key_order(keys):
+    """Return the permutation that sorts key rows in label order (word 0 most significant)."""
+    if keys.shape[1] == 1:
+        return np.argsort(keys[:, 0], kind="stable")
+    return np.lexsort(keys.T[::-1])
+
+
+@dataclass(frozen=True, eq=False)
+class CommutatorTable:
+    """The kept ``[H, A_i]`` rows of every pool member, as row identifiers into one sorted table of distinct labels.
+
+    ``keys`` holds the U distinct labels of all members as label keys
+    (``_label_keys``), shape (U, K) uint64 with ``K = ceil(q/32)``, in
+    increasing label order. Member i owns rows ``offsets[i]`` to
+    ``offsets[i+1]`` of ``rows`` (int64 positions in ``keys``) and
+    ``coefficients`` (float64, the energy unit). Its rows keep the member's
+    own increasing label order, so row r of member i is the term
+    ``coefficients[r] * P(keys[rows[r]])`` of the processed
+    ``[H, A_i] = sum_r b_ir P_(k_ir)``. A label shared by several members is
+    one key, and each of those members has its own row for it. A member with
+    no kept row has an empty range.
+
+    With measured or computed expectations ``v_k`` of the sorted labels,
+    ``gradient`` returns ``g_i = fsum_r b_ir v_(k_ir)``. Replacing each row's
+    label by its exact position leaves every summand unchanged, so this is
+    the sum over the member's labels of the same products, and ``fsum`` is
+    correctly rounded whatever their order. ``labels`` decodes the keys to
+    the sorted distinct label strings that screening queries read, and
+    first-fit QWC grouping of that same sorted list gives the same groups
+    (Zheng et al., arXiv:2312.07691v3, for the screening gradient).
+
+    The arrays hold ``16T + 8KU + 8(M+1)`` bytes for T rows, U labels and
+    M members (``nbytes``). A table restored by ``adapt_archive.load``
+    holds read-only memory maps of the saved arrays, and ``labels`` and
+    ``active_labels`` decode only when a query or construction asks.
+    """
+
+    num_qubits: int
+    keys: np.ndarray
+    offsets: np.ndarray
+    rows: np.ndarray
+    coefficients: np.ndarray
+    _cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    @property
+    def nbytes(self):
+        """Bytes of the four arrays."""
+        return self.keys.nbytes + self.offsets.nbytes + self.rows.nbytes + self.coefficients.nbytes
+
+    def label_bytes(self):
+        """Bytes allowed for decoding ``labels``.
+
+        ``3q + 72`` per label covers the two (U, q) uint8 code and letter
+        arrays, one CPython string of q ASCII characters (at most 56 + q
+        bytes) and its slot in the tuple.
+        """
+        return len(self.keys) * (3 * self.num_qubits + 72)
+
+    def member(self, index):
+        """Return the label positions and coefficients of member ``index``'s rows, as views."""
+        start, stop = int(self.offsets[index]), int(self.offsets[index + 1])
+        return self.rows[start:stop], self.coefficients[start:stop]
+
+    def label_codes(self):
+        """Return the (U, q) uint8 letter codes of the sorted distinct labels, character j acting on qubit q-1-j."""
+        q, words = self.num_qubits, self.keys.shape[1]
+        codes = np.empty((len(self.keys), q), dtype=np.uint8)
+        for j in range(q):
+            b = q - 1 - j
+            np.copyto(codes[:, j], (self.keys[:, words - 1 - b // 32] >> np.uint64(2 * (b % 32))) & np.uint64(3),
+                      casting="unsafe")
+        return codes
+
+    def labels(self):
+        """Return the sorted distinct label strings, which the screening ``groups`` index, decoding them once."""
+        if "labels" not in self._cache:
+            q = self.num_qubits
+            letters = np.frombuffer(b"IXYZ", dtype=np.uint8)[self.label_codes()]
+            self._cache["labels"] = tuple(
+                word.decode("ascii") for word in np.ascontiguousarray(letters).view(f"S{q}").ravel())
+        return self._cache["labels"]
+
+    def active_labels(self, removed):
+        """Return the sorted labels of the members not in ``removed`` and their set.
+
+        Every query and read of one screening round asks for the same
+        union, so it is formed once per set of removed pool indices and only
+        the latest one is kept.
+        """
+        key = frozenset(removed)
+        stored = self._cache.get("active")
+        if stored is None or stored[0] != key:
+            used = np.zeros(len(self.keys), dtype=bool)
+            for index in range(len(self.offsets) - 1):
+                if index not in key:
+                    used[self.member(index)[0]] = True
+            labels = self.labels()
+            active = tuple(labels[k] for k in np.flatnonzero(used).tolist())
+            stored = self._cache["active"] = key, active, frozenset(active)
+        return stored[1], stored[2]
+
+    def gradient(self, index, values):
+        """Return ``fsum_r b_ir v_(k_ir)`` of member ``index`` for ``values``, indexed like ``labels``."""
+        rows, coefficients = self.member(index)
+        return fsum(coefficients * values[rows])
+
+
+def commutator_table(h, generators, *, cutoff, max_bytes, max_products):
+    """Form ``[H, A_i]`` for every generator and return the shared ``CommutatorTable`` and each member's removed mass.
+
+    Each member's commutator comes from ``_commutator_arrays`` with its pair
+    kernel, coalescing and cutoff. Its kept rows are then turned into label
+    keys and sorted into the member's label order, and each key gets the
+    next identifier the first time any member has it, through one dictionary
+    of the distinct keys. Only the identifiers and coefficients of a member
+    stay. After the last member the U distinct keys are sorted once, and
+    each member's identifiers are replaced by sorted positions one member at
+    a time, as its rows are copied into the final arrays.
+
+    One running work total (the ledger of ``_commutator_arrays``) covers
+    every member against ``max_products``, the commutator construction and
+    the work below, in units of one scalar word, code or index visit, with
+    one comparison of K key words counted as K. With J kept rows of a member
+    on W mask words and K key words, T rows and U distinct labels in all and
+    ``h(n) = ceil(log2 max(2, n))``,
+
+        W_member = J(2W + 40K + 2) + KJ h(J),    W_final = KU h(U) + 2U + 2T.
+
+    Bytes are checked against ``max_bytes`` before each stage, together
+    with what the table already holds, ``16T' + (D + 8K)U'`` for the T' rows
+    and U' labels of the earlier members, D = ``_LABEL_ENTRY_BYTES``. One
+    member's key stage sets aside ``(16W + 24K + 128)J + 65536`` for its
+    masks, keys, sort and copies, the list of keys and the identifiers. The
+    final stage sets aside ``32T + (D + 16K + 24)U + 65536``: the members'
+    identifiers and coefficients together with the final arrays they are
+    copied into, because the code allocates the full final arrays before it
+    releases the first member's arrays, the dictionary and the distinct keys
+    with their sorted copy, order and rank. These are allowances for coarse
+    memory checks. For four- and six-atom hydrogen chains from
+    ``chemistry.build_gcim_chemistry_problem`` (STO-3G, 1.5 Angstrom spacing,
+    spin-adapted pool), the traced allocation peak of this function stayed
+    below the largest amount it set aside.
+    """
+    q = h.num_qubits
+    words = (q + 31) // 32
+    ledger = [0]
+    entry = _LABEL_ENTRY_BYTES + 8 * words
+
+    def charge(work):
+        ledger[0] += work
+        _check_products(ledger[0], max_products)
+
+    identifiers = {}
+    member_rows, member_coefficients, removed_masses = [], [], []
+    total = 0
+    for generator in generators:
+        a = pauli_table(generator.pauli_terms, num_qubits=q, max_bytes=max_bytes)
+        held = 16 * total + entry * len(identifiers)
+        x, z, values, removed = _commutator_arrays(h, a, cutoff=cutoff, ledger=ledger, held=held,
+                                                   max_bytes=max_bytes, max_products=max_products)
+        size = len(values)
+        charge(size * (2 * x.shape[1] + 40 * words + 2) + words * size * math.ceil(math.log2(max(2, size))))
+        _check_bytes(held + (16 * x.shape[1] + 24 * words + 128) * size + 65536, max_bytes, "ADAPT commutators")
+        keys = _label_keys(x, z, q)
+        del x, z
+        order = _key_order(keys)
+        keys, values = keys[order], values[order]
+        del order
+        # Python ints for one word, bytes of the big-endian words otherwise;
+        # either compares and hashes by value.
+        # shortcut: a dict of Python objects numbers the distinct labels, about
+        # 90 traced bytes per label on the hydrogen chains (_LABEL_ENTRY_BYTES
+        # allows 160); an open-addressing NumPy table would need 16 bytes per
+        # slot if the distinct labels ever approach the rows in number.
+        listed = keys[:, 0].tolist() if words == 1 else keys.astype(">u8").view(f"V{8 * words}").ravel().tolist()
+        del keys
+        member_rows.append(np.fromiter((identifiers.setdefault(k, len(identifiers)) for k in listed),
+                                       dtype=np.int64, count=size))
+        del listed
+        member_coefficients.append(values)
+        removed_masses.append(removed)
+        total += size
+    count = len(identifiers)
+    charge(words * count * math.ceil(math.log2(max(2, count))) + 2 * count + 2 * total)
+    _check_bytes(32 * total + (_LABEL_ENTRY_BYTES + 16 * words + 24) * count + 65536, max_bytes, "ADAPT commutators")
+    if words == 1:
+        first_seen = np.fromiter(identifiers, dtype=np.uint64, count=count).reshape(count, 1)
+    else:
+        first_seen = np.frombuffer(b"".join(identifiers), dtype=">u8").reshape(count, words).astype(np.uint64)
+    del identifiers
+    order = _key_order(first_seen)
+    keys = first_seen[order]
+    del first_seen
+    rank = np.empty(count, dtype=np.int64)
+    rank[order] = np.arange(count, dtype=np.int64)
+    del order
+    offsets = np.zeros(len(member_rows) + 1, dtype=np.int64)
+    rows = np.empty(total, dtype=np.int64)
+    coefficients = np.empty(total, dtype=np.float64)
+    for i in range(len(member_rows)):
+        start = offsets[i]
+        stop = offsets[i + 1] = start + len(member_rows[i])
+        rows[start:stop] = rank[member_rows[i]]
+        coefficients[start:stop] = member_coefficients[i]
+        member_rows[i] = member_coefficients[i] = None
+    for array in (keys, offsets, rows, coefficients):
+        array.flags.writeable = False
+    return CommutatorTable(q, keys, offsets, rows, coefficients), tuple(removed_masses)
 
 
 def _pool_enumeration_requirements(candidates, num_qubits):
@@ -787,32 +1047,19 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
         return inputs
     # Form [H,A_i] from the selected Hamiltonian and record dropped coefficient
     # mass separately from the generator symmetry corrections.
-    updated = []
-    table = processed.pauli_terms()
-    # Bytes of the commutator tables built so far, 8J_i(q+1) each.
-    held = 0
-    # One running work ledger covers the commutator construction of every
-    # pool member (_commutator_arrays).
-    ledger = [0]
-
+    # d/dtheta <exp(theta A)psi|H|exp(theta A)psi> at theta = 0 is
+    # <psi|H A - A H|psi> = <[H,A]>, because A^dagger = -A.
+    commutators = None
     if growth is None:
-        for member, generator in zip(members, generators, strict=True):
-            a = pauli_table(generator.pauli_terms, num_qubits=q, max_bytes=method.max_bytes)
-            # d/dtheta <exp(theta A)psi|H|exp(theta A)psi> at theta = 0 is
-            # <psi|H A - A H|psi> = <[H,A]>, because A^dagger = -A.
-            commutator, removed = _commutator_arrays(
-                table, a, cutoff=cutoff, ledger=ledger,
-                held=held,
-                max_bytes=method.max_bytes, max_products=method.max_products,
-            )
-            held += 8 * len(commutator.coefficients.array) * (q + 1)
-            updated.append(
-                member.revise(
-                    commutator=commutator,
-                    commutator_dropped_l1=removed,
-                )
-            )
-        members = tuple(updated)
+        commutators, removed = commutator_table(processed.pauli_terms(), generators, cutoff=cutoff,
+                                                max_bytes=method.max_bytes, max_products=method.max_products)
+        sizes = np.diff(commutators.offsets).tolist()
+        members = tuple(member.revise(commutator_rows=size, commutator_dropped_l1=mass)
+                        for member, size, mass in zip(members, sizes, removed, strict=True))
+        # Exact and sampled Plans both decode the labels: the exact screening
+        # readout lists them, and sampled screening groups them.
+        _check_bytes(commutators.nbytes + commutators.label_bytes(), method.max_bytes, "ADAPT screening labels")
+        commutators.labels()
     if shots is None:
         return AdaptInputs(
             processed,
@@ -825,6 +1072,7 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
             tuple(qualifiers),
             work,
             symmetry,
+            commutators=commutators,
         )
 
     # Group qubit-wise commuting labels so sampled queries share a valid basis.
@@ -841,12 +1089,10 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
         )
         return tuple(tuple(group) for group in grouped.groups)
 
-    # The label index formed here serves the bound Plan's queries too.
-    decoded = {}
-    screen = screen_labels(members, decoded)
+    screen = commutators.labels() if commutators is not None else ()
     energy = tuple(sorted(t.label for t in terms if t.label != "I" * q))
     screen_groups, energy_groups = groups(screen), groups(energy)
-    inputs = AdaptInputs(
+    return AdaptInputs(
         processed,
         tuple(generators),
         members,
@@ -857,6 +1103,5 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
         tuple(qualifiers),
         work,
         symmetry,
+        commutators=commutators,
     )
-    inputs.cache.update(decoded)
-    return inputs

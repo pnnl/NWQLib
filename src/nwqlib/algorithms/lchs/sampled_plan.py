@@ -215,7 +215,7 @@ def _census(labels, rows, num_qubits, method, held):
         ledger["work"]
 
 
-# ponytail: equal-width |k| buckets; a quantile or geometric split would suit
+# shortcut: equal-width |k| buckets; a quantile or geometric split would suit
 # heavy-tailed node laws better if bucket step savings matter.
 def _bucket_edges(top, count):
     """Return ``count`` equal-width upper ends in |k| on [0, top], the last exactly ``top``, or one end for top = 0."""
@@ -1138,7 +1138,7 @@ class _Pass:
 
 
 def _sufficient_rows(method, laws, factor, output, accuracy):
-    r"""Return B, the independent rows whose Hoeffding radius meets an absolute sampling tolerance (SC1, SC2).
+    r"""Return B, the independent rows whose Hoeffding radius meets an absolute sampling tolerance.
 
     The scaled range of one row mean is ``r_N = (W/g)**2 F`` for the norm
     squared and ``r_Q = H_O r_N`` for the quadratic form, with ``W/g`` the

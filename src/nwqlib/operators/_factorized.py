@@ -75,10 +75,11 @@ class FactorizedOperatorProduct:
         The bytes are ``32*D`` for the two intermediate vectors alive across a
         step, where `D` is the operator dimension (the original input may
         stay referenced), plus each factor's own `matvec` byte count.
-        For Pauli factors this includes conversion to complex128 and
-        workspace for bounded batches of vector coordinates, called
-        coordinate tiles. The products are the sum of the factors'
-        scalar-product counts.
+        For Pauli factors this byte count includes conversion to complex128
+        and workspace for bounded batches of vector coordinates.
+
+        The products are the sum of the scalar-product counts of the
+        factors.
 
         Raises:
             ValueError: If a factor has no classical action, or a Pauli
@@ -128,13 +129,19 @@ class FactorizedOperatorProduct:
         """Check and return the size of `expand` as `(items, bytes, work)`, before any multiplication.
 
         For sparse factors, the first product `A*B` takes
-        `C = sum over stored A[i, k] of row_nnz(B, k)` scalar products,
-        with `C >= structural nnz >= final nnz` of `A*B`. Each later
-        factor multiplies the previous nnz bound by its largest row nnz. No
-        sparsity-pattern pass is made. A Pauli step multiplies the running
-        M-row product by the next K-row factor and counts the bytes that the
-        Pauli table product checks. The products are checked against
-        `max_products` and the bytes against `max_bytes`.
+
+            C = sum over stored A[i, k] of row_nnz(B, k)
+
+        scalar products, with `C >= structural nnz >= final nnz` of `A*B`.
+        Each later factor multiplies the previous nnz bound by its largest
+        row nnz. No sparsity-pattern pass is made.
+
+        For Pauli factors, each step multiplies the running M-row product by
+        the next K-row factor and counts the bytes that `PauliTerms.product`
+        checks.
+
+        The products are checked against `max_products` and the bytes
+        against `max_bytes`.
 
         Args:
             max_bytes (int | None): Byte limit. Default `None`, the physical
@@ -148,10 +155,9 @@ class FactorizedOperatorProduct:
 
         Raises:
             ValueError: If a factor has a declared identifier rather than
-                computed from its data, a factor holds metadata only, the
-                factors do not all share one of
-                the Pauli, fermionic or sparse representations, or a limit is
-                exceeded.
+                one computed from its data, a factor holds metadata only, the
+                factors do not all share one of the Pauli, fermionic or
+                sparse representations, or a limit is exceeded.
         """
         if any(f.manifest.identity_status != "ingested" for f in self.factors):
             raise ValueError("expansion is unavailable for a declared factor")
@@ -202,11 +208,14 @@ class FactorizedOperatorProduct:
         """Multiply the factors out into one operator of their shared representation.
 
         Pauli, ordered fermionic, and CSR or CSC factors can be expanded. The
-        sizes from `expansion_requirements` are checked first. Terms are
-        combined only in the final step, in which identical Pauli words or
-        fermionic strings are summed and exact zeros removed, and a sparse
-        product is returned in canonical form with duplicate entries summed
-        and zeros removed.
+        sizes from `expansion_requirements` are checked first.
+
+        Terms are combined only in the final step, in which
+
+        - identical Pauli words or fermionic strings are summed and exact
+          zeros are removed, and
+        - a sparse product is returned in canonical form, with duplicate
+          entries summed and zeros removed.
 
         Args:
             max_bytes (int | None): Byte limit. Default `None`, the physical

@@ -23,6 +23,38 @@ NOTEBOOK_TIMEOUT_SECONDS = 900
 # quantity with a reference that the notebook computes independently of the
 # quantum method (FCI, np.linalg.solve, expm, grid evaluation, Euler formula).
 CHECKS = {
+    "quantinuum_nexus_run": """
+import sys
+assert ACCOUNT_ACTION is None and PROJECT_ACTION is None and project is None and not RUN_NEXUS
+assert "qnexus" not in sys.modules
+assert len(plan.experiments) == 6 and plan.shots == 2000
+assert np.all(recorded_counts.sum(axis=2) == plan.shots)
+# The independently fitted energy may differ from the continuous fit by half a grid interval.
+assert abs(grid_energy - 0.20048832874515776) < (energies[1] - energies[0]) / 2
+# These three sampled signals probe exp(-ip*tau*0.2), with mean of +/-1 and 2000 shots per component.
+assert np.max(np.abs(means - np.column_stack((np.cos(0.4*powers), -np.sin(0.4*powers))))) < 5 / np.sqrt(2000)
+""",
+    "ionq_emulator_run": """
+import sys
+import numpy as _np
+# Run All reads the published counts and leaves the live paths unused.
+assert ACTION is None and restored is None and "nwqlib.backends.ionq" not in sys.modules
+assert len(plan.experiments) == 1 and plan.shots == sum(recorded_counts.values()) == 64
+# Outcome energies against the diagonal of H = 0.25 Z(x)I + 0.75 I(x)Z built from Kronecker products, whose left
+# factor acts on qubit 1, so the basis index int(key, 2) has qubit 0 as its lowest bit. The state |01> is index 1,
+# so the exact energy is that diagonal entry, -0.5, and NWQLib's exact readout gives it within rounding.
+_Z = _np.diag([1.0, -1.0])
+_diagonal = _np.diag(0.25 * _np.kron(_Z, _np.eye(2)) + 0.75 * _np.kron(_np.eye(2), _Z))
+assert all(outcome_energy(key) == _diagonal[int(key, 2)] for key in ("00", "01", "10", "11"))
+assert _diagonal[1] == -0.5
+assert abs(nwqlib.solve(problem, method=ExpectationMethod(), progress=False).value + 0.5) < 1e-12
+# The replay of the recorded counts equals the energy of NWQLib's saved Result of that run, and the exchanged reading
+# weights each count by the diagonal entry of its reversed key. Both sides are sums of a few hundred dyadic
+# rationals, so 1e-12 covers any difference in the order of summation.
+assert abs(energy(recorded_counts) - recorded_value) < 1e-12
+assert abs(energy(recorded_counts, exchanged=True) - sum(
+    _diagonal[int(key[::-1], 2)] * count for key, count in recorded_counts.items()) / 64) < 1e-12
+""",
     "gcim_lanczos_qpe_eigenvalue_intro": """
 assert abs(result.eigenvalue - E_FCI) < CHEMICAL_ACCURACY
 assert max(abs(lanczos_errors[-1]), abs(qcels_errors[-1])) < MILLIHARTREE * CHEMICAL_ACCURACY
@@ -33,6 +65,10 @@ assert max(abs(my_lanczos.eigenvalue - my_exact), abs(my_adapt.eigenvalue - my_e
 # whose full-product circuits also give the gradients of both screenings.
 assert abs(h2_circuits.eigenvalue - h2_exact.eigenvalue) < 1e-10
 assert len({chunk.attempt for chunk in h2_circuits.data.observations.chunks}) == 3
+# The commutators of the chain do not depend on the readout, so both plans share one table, and only the plan with
+# shots groups its strings for measurement.
+assert {k: v for k, v in exact_table.items() if k != "groups"} == {k: v for k, v in sampled_table.items() if k != "groups"}
+assert exact_table["groups"] == 0 < sampled_table["groups"]
 """,
     "gcim_qfd_shallow_workflows": """
 # FCI references: PySCF's CASCI over all orbitals against the lowest eigenvalue of the dense qubit Hamiltonian.
@@ -81,6 +117,310 @@ assert {amount(cost, "logical_width", "logical_device") for cost in large_costs.
 assert amount(fixed_large, "cx") == 8192 * 2 * sum(ones[i] + ones[j] for i in range(3) for j in range(i + 1, 3))
 assert amount(qfd_large, "cx") == 8192 * (2 * (C_U + 2 * C_U) + 4 * (C_C + 2 * C_C + C_U + C_C))
 assert large_peak < 2**26
+""",
+    # The notebook builds its references from the integrals with its own Jordan-Wigner action, without NWQLib.
+    "ibm_hardware_run": """
+import json as _json
+from contextlib import redirect_stdout as _redirect
+from io import StringIO as _StringIO
+from itertools import combinations as _combinations
+from math import atan2 as _atan2, cos as _cos, pi as _pi, sin as _sin, sqrt as _sqrt
+from types import SimpleNamespace as _Stub
+
+# Exact sector energy in the site basis, independent of the orbital rotation, the QSCI kernels and the data
+# module: hopping t = -1 on the 28 two-electron states of each spin (adjacent sites, so no fermion sign) as a
+# Kronecker sum, U = 4 times the doubly occupied sites on the diagonal, one 784 x 784 eigensolve.
+_L, _t, _U = 8, -1.0, 4.0
+_states = [sum(1 << i for i in pair) for pair in _combinations(range(_L), 2)]
+_position = {state: k for k, state in enumerate(_states)}
+_hop = np.zeros((len(_states), len(_states)))
+for _k, _s in enumerate(_states):
+    for _i in range(_L - 1):
+        for _a, _b in ((_i, _i + 1), (_i + 1, _i)):
+            if _s >> _b & 1 and not _s >> _a & 1:
+                _hop[_position[_s ^ 1 << _b ^ 1 << _a], _k] += _t
+_eye = np.eye(len(_states))
+_onsite = np.array([[_U * bin(a & b).count("1") for b in _states] for a in _states]).ravel()
+_exact = np.linalg.eigvalsh(np.kron(_hop, _eye) + np.kron(_eye, _hop) + np.diag(_onsite))[0]
+# Eigensolve of a symmetric matrix with entries at most 8 Ha: 1e-10 covers its rounding.
+assert abs(_exact - SECTOR_GROUND_ENERGY_HA) < 1e-10
+# Closed form of the reference determinant, two electrons of each spin in Hückel orbitals 0 and 1:
+# 2 (eps_0 + eps_1) + U sum_j (phi_0(j)^2 + phi_1(j)^2)^2, eps_k = 2 t cos(pi (k+1)/9).
+_phi = [[_sqrt(2 / 9) * _sin(_pi * (k + 1) * (j + 1) / 9) for k in range(2)] for j in range(_L)]
+_closed = 2 * sum(2 * _t * _cos(_pi * (k + 1) / 9) for k in range(2)) + _U * sum((p0**2 + p1**2)**2 for p0, p1 in _phi)
+assert abs(_closed - REFERENCE_DETERMINANT_ENERGY_HA) < 1e-12
+
+# Each energy is the lowest eigenvalue of H on its own determinants. The projection here applies the Problem's
+# stored ladder strings to determinants by Jordan-Wigner signs, without the QSCI kernels. Both sides are
+# eigensolves of 32 x 32 matrices whose entries carry rounding below 1e-12, within 1e-10. Rayleigh-Ritz puts
+# each at or above the exact energy.
+_table = problem.H.fermion_terms()
+def _projected(labels):
+    index = {label: row for row, label in enumerate(labels)}
+    matrix = np.zeros((len(labels), len(labels)), dtype=complex)
+    for k in range(len(_table)):
+        lo, hi = _table.offsets[k], _table.offsets[k + 1]
+        ops = list(zip(_table.modes[lo:hi].tolist(), _table.actions[lo:hi].tolist()))
+        for column, state in enumerate(labels):
+            sign = 1
+            for mode, create in reversed(ops):
+                bit = 1 << mode
+                if bool(state & bit) == bool(create):
+                    sign = 0
+                    break
+                if bin(state & (bit - 1)).count("1") & 1:
+                    sign = -sign
+                state ^= bit
+            if sign and state in index:
+                matrix[index[state], column] += sign * _table.coefficients[k]
+    return np.linalg.eigvalsh(0.5 * (matrix + matrix.conj().T))[0]
+for _selection in (measured, spin_strings, rehearsed, rehearsed_strings):
+    assert _selection.dimension == 32
+    assert abs(_selection.eigenvalue - _projected(list(_selection.determinants))) < 1e-10
+    assert _selection.eigenvalue >= _exact - 1e-10
+# The recorded counts give the energies that the original analysis of the ibm_boston run reported, from 3 x 2000
+# returned shots, 4896 of them with two electrons of each spin, and neither reanalysis submitted a shot.
+# The same eigensolves on another platform agree within 1e-10.
+assert abs(measured.eigenvalue - -5.300313431619677) < 1e-10
+assert abs(spin_strings.eigenvalue - -5.322749342515924) < 1e-10
+assert device_shots == 6000 and recorded_inside == 4896 and new_shots == 0
+assert [stratum.setting for stratum in counts.strata] == ["setting_0", "setting_1", "setting_2"]
+
+# The Aer rehearsal: three completed jobs of 2000 shots, the same job IDs and counted work after reopening, a
+# Result that reloads with the same energy, and a Run stopped after prepare that reopens with nothing sent.
+assert same_jobs and same_work and len(first_jobs) == 3
+assert first_exposure["completed"]["shots"] == 6000 and first_exposure["uncertain"]["jobs"] == 0
+assert restored.eigenvalue == rehearsed.eigenvalue and restored.determinants == rehearsed.determinants
+assert stopped_sent == 0
+# The guards of the live cells, exercised on Aer folders: a saved Run is refused against another Plan before
+# anything is sent, and a Result folder is accepted again only for the same Plan and Run.
+with nwqlib.load_run(stopped_dir, progress=False) as _stopped:
+    check_saved_plan(_stopped, selected)
+    try:
+        check_saved_plan(_stopped, my_plan)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a saved Run was accepted for another Plan")
+    assert len(_stopped.trace.submissions) == 0
+assert save_result_once(rehearsed, result_dir).startswith("already in")
+try:
+    save_result_once(my_result, result_dir)
+except FileExistsError:
+    pass
+else:
+    raise AssertionError("a Result of another Plan and Run was accepted in place of the saved one")
+# A reanalysis of the same Run with other inference settings has the same Plan and Run but is another Result,
+# so it must not pass as the one already saved.
+from nwqlib.evidence.binary import BinaryInferenceOptions as _Inference
+_other = my_result.analyze(inference=_Inference(method="hoeffding", sampling_model="iid_bernoulli"))
+assert (_other.plan.content_id, _other.data.trace.run_id) == (my_result.plan.content_id, my_result.data.trace.run_id)
+assert _other.content_id != my_result.content_id
+_folder = my_dir.parent / "my-result"
+assert save_result_once(my_result, _folder).startswith("saved") and save_result_once(my_result, _folder).startswith("already")
+try:
+    save_result_once(_other, _folder)
+except FileExistsError:
+    pass
+else:
+    raise AssertionError("a reanalysis of the same Run was reported as the saved Result")
+
+# Two-site energy. H built from Kronecker products of Pauli matrices in Qiskit order (left factor on q1, basis
+# index 2 q1 + q0), independent of NWQLib's Pauli input. Its energy in the trial state equals the closed form
+# -cos(2t)/2 - sin(2t), and the notebook's exact readout agrees, at 0, pi/6, the chosen angle and pi/2. The
+# value at pi/6, -sqrt(3)/2 - 1/4, changes when the site order or a relative sign is wrong. Four-dimensional
+# products and the exact readout carry rounding far below 1e-12.
+_X, _Y, _Z, _I = np.array([[0, 1], [1, 0]]), np.array([[0, -1j], [1j, 0]]), np.diag([1, -1]), np.eye(2)
+_dimer = (np.kron(_X, _X) + np.kron(_Y, _Y)) / 2 + (np.kron(_Z, _I) - np.kron(_I, _Z)) / 4
+for _theta in (0.0, _pi / 6, dimer_theta, _pi / 2):
+    _psi = np.array(dimer_state(_theta))
+    _value = float(np.real(_psi @ _dimer @ _psi))
+    assert abs(_value - (-0.5 * _cos(2 * _theta) - _sin(2 * _theta))) < 1e-12
+    assert abs(exact_energy(_theta) - _value) < 1e-12
+# The chosen angle is the minimum -sqrt(5)/2, the lowest eigenvalue of H, and the best grid angle lies within half
+# a grid step of it. The hopping and on-site parts there are -sin(2t*) = -2/sqrt(5) and -cos(2t*)/2 = -1/(2 sqrt(5)).
+assert abs(exact_energy(dimer_theta) + _sqrt(5) / 2) < 1e-12 and abs(np.linalg.eigvalsh(_dimer)[0] + _sqrt(5) / 2) < 1e-12
+assert abs(grid[np.argmin(grid_energies)] - dimer_theta) <= (grid[1] - grid[0]) / 2
+assert abs(hopping + 2 / _sqrt(5)) < 1e-12 and abs(onsite + 1 / (2 * _sqrt(5))) < 1e-12
+# The paid Plan: one Estimator setting at precision 0.05, with no raw shots counted by NWQLib.
+assert len(dimer_plan.experiments) == 1 and dimer_plan.method.estimate_precision == 0.05
+assert amount(nwqlib.estimate(dimer_plan), "shots") == 0 and dimer_limits.max_total_circuits == 1
+
+# Run All sends nothing to IBM: live mode is off, the IBM SDK was never imported, no Run folder was created,
+# and the committed outputs hold no instance CRN.
+assert LIVE is None and "qiskit_ibm_runtime" not in sys.modules and not RUN_DIR.exists()
+_committed = _json.loads(Path("ibm_hardware_run.ipynb").read_text(encoding="utf-8"))
+assert "crn:" not in _json.dumps([cell.get("outputs", []) for cell in _committed["cells"]])
+
+# live_setup with fictitious values, which builds a connection without contacting IBM: the placeholders and an
+# instance that is no CRN are refused, each choice returns its own Plan, circuit total and options (resilience
+# level for the Estimator only), and the IBM SDK stays unimported.
+_saved_values = (LIVE, DEVICE, INSTANCE, ACCOUNT_NAME)
+LIVE = "sampler"
+for _device, _instance in (("YOUR-IBM-DEVICE", "crn:v1:fictitious"), ("fictitious_device", "fictitious-name")):
+    DEVICE, INSTANCE, ACCOUNT_NAME = _device, _instance, "fictitious-profile"
+    try:
+        live_setup()
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("live_setup accepted a placeholder or an instance that is no CRN")
+DEVICE, INSTANCE = "fictitious_device", "crn:v1:fictitious-instance"
+for LIVE, _plan, _circuits, _estimator in (("sampler", selected, 3, False), ("estimator", dimer_plan, 1, True),
+                                          ("my_plan", my_plan, None, False)):
+    _connection, _live_plan, _live_limits, _live_circuits = live_setup()
+    assert _live_plan is _plan and _live_circuits == _circuits and _connection.instance == INSTANCE
+    assert ("resilience_level" in _json.loads(_connection.options_json)) == _estimator
+LIVE, DEVICE, INSTANCE, ACCOUNT_NAME = _saved_values
+assert "qiskit_ibm_runtime" not in sys.modules
+
+# The recorded reading on ibm_fez keeps the angle its job used, arctan(2)/2, and the exact energy there, which the
+# Kronecker matrix above gives independently. It differs from that energy by the amount the original analysis
+# reported.
+assert recorded_dimer["theta"] == _atan2(2, 1) / 2
+_psi = np.array(dimer_state(recorded_dimer["theta"]))
+assert abs(float(np.real(_psi @ _dimer @ _psi)) - recorded_dimer["exact"]) < 1e-12
+assert abs(recorded_difference - 0.1580339887498949) < 1e-12
+# A reader who sets dimer_theta = 0 and runs the recorded cell again gets the same recorded comparison, while the
+# current exact energy, at the localized state, becomes -1/2.
+_recorded_cell = next("".join(cell["source"]) for cell in _committed["cells"]
+                      if cell["cell_type"] == "code" and "recorded_dimer = dict(" in "".join(cell["source"]))
+_saved_theta, dimer_theta = dimer_theta, 0.0
+exec(_recorded_cell)
+assert abs(recorded_difference - 0.1580339887498949) < 1e-12 and abs(exact_energy(dimer_theta) + 0.5) < 1e-12
+dimer_theta = _saved_theta
+# run_status of a Run whose one attempt returned an Estimator value reports zero shots counted by NWQLib and one
+# attempt whose sampling IBM chose.
+_zero = dict(jobs=0, circuits=0, shots=0, provider_managed_sampling=0)
+_estimator_run = _Stub(trace=_Stub(submissions=()), directory=Path("estimator-run"), result=None,
+                       exposure=dict(completed=dict(_zero, jobs=1, circuits=1, provider_managed_sampling=1),
+                                     reserved=_zero, uncertain=_zero))
+with _redirect(_StringIO()) as _shown:
+    run_status(_estimator_run, planned=1)
+assert "Shots counted by NWQLib: completed 0" in _shown.getvalue()
+assert "IBM chooses, as for the Estimator: completed 1" in _shown.getvalue()
+
+# Template: <Z> from 4000 shots of a binary outcome, within five standard deviations sqrt((1 - m^2)/N) of the
+# exact cos(2 theta).
+assert abs(my_result.value - my_exact) < 5 * _sqrt((1 - my_exact**2) / my_shots)
+
+# A reader who reuses this kernel, edits the angle of the Section 4 template, sets LIVE = "my_plan" and runs the
+# notebook again from Section 4 on sends only the edited Plan. A second edit with the same RUN_DIR is refused
+# before anything is sent, and that Run keeps its one submission. Local Aer stands in for the IBM connection.
+import nwqlib.backends as _backends
+from nwqlib.backends import AerBackend as _Aer
+from tempfile import mkdtemp as _mkdtemp
+_code = ["".join(cell["source"]) for cell in _committed["cells"] if cell["cell_type"] == "code"]
+_first = next(k for k, source in enumerate(_code) if "recorded_dimer = dict(" in source) + 1
+_last = next(k for k, source in enumerate(_code) if "live_run.wait(timeout=WAIT_SECONDS)" in source) + 1
+_angle_line = "my_theta, my_shots = np.pi / 8, 4000"
+assert sum(_angle_line in source for source in _code) == 1
+def _run_from_section_4(theta, run_dir):
+    for source in _code[_first:_last]:
+        exec(source.replace(_angle_line, f"my_theta, my_shots = {theta!r}, 4000"), globals())
+        if any(line.startswith("LIVE = None") for line in source.splitlines()):  # the reader's parameter cell
+            globals().update(LIVE="my_plan", DEVICE="fictitious_device", INSTANCE="crn:v1:fictitious-instance",
+                             ACCOUNT_NAME="fictitious-profile", RUN_DIR=run_dir)
+_before = my_plan.content_id
+_expected = {theta: nwqlib.plan(nwqlib.Expectation(state=[np.cos(theta), np.sin(theta)],
+                                                   observable=[[1.0, 0.0], [0.0, -1.0]]),
+                                method=ExpectationMethod(), shots=4000, seed=7).content_id
+             for theta in (np.pi / 5, np.pi / 3)}
+_edited_dir = Path(_mkdtemp(prefix="nwqlib-edited-plan-")) / "ibm-my_plan"
+_ibm = _backends.IBMRuntimeBackend
+_backends.IBMRuntimeBackend = lambda **options: _Aer()
+try:
+    _run_from_section_4(np.pi / 5, _edited_dir)
+    with nwqlib.load_run(_edited_dir, backend=_Aer(), progress=False) as _sent:
+        assert _sent.plan.content_id == my_plan.content_id == _expected[np.pi / 5] != _before
+        assert len(_sent.trace.submissions) == 1 and _sent.result is not None
+    try:
+        _run_from_section_4(np.pi / 3, _edited_dir)
+    except ValueError as _error:
+        assert "holds a Run of another Plan" in str(_error)
+    else:
+        raise AssertionError("a Run of the earlier Plan was continued after the problem changed")
+    with nwqlib.load_run(_edited_dir, backend=_Aer(), progress=False) as _kept:
+        assert _kept.plan.content_id == _expected[np.pi / 5] and len(_kept.trace.submissions) == 1
+finally:
+    _backends.IBMRuntimeBackend = _ibm
+assert "qiskit_ibm_runtime" not in sys.modules
+""",
+    "qsci_active_space_intro": """
+# The orthogonal Hückel rotation leaves the sector spectrum unchanged. Both lowest eigenvalues come from
+# eigensolves of 225 x 225 matrices with entries below 5 Ha, so 1e-10 covers their rounding. The reference
+# diagonal entry sums a few hundred rounded terms of magnitude at most U = 4 Ha, within 1e-11 of its closed form.
+assert abs(lowest(rotated_matrix) - E_exact) < 1e-10
+assert abs(E_reference - closed_form) < 1e-11
+# Each energy is the lowest eigenvalue of H on its own determinants, the projection that the notebook builds,
+# and lies at or above the exact energy (Rayleigh-Ritz). Both sides are eigensolves of at most 64 x 64 matrices.
+for selected in (measured, spin_strings):
+    assert abs(selected.eigenvalue - projected_energy(selected)) < 1e-10
+    assert selected.eigenvalue >= E_exact - 1e-10
+# Both rules analyzed one sampled acquisition, and the second analysis submitted no shot. Each admitted fewer
+# candidates than the sector holds, so the counts chose the basis. Exact.
+assert recorded_shots(measured) == spin_strings.pools.returned_shots == 6 * SHOTS and recorded_shots(spin_strings) == 0
+assert max(measured.pools.eligible, spin_strings.pools.eligible) < len(labels)
+# Attribution against the raw counts, summed here over the settings. A determinant is labelled measured exactly
+# when some shot returned it, its returned count is that sum, and a spin partner is the alpha-beta exchange of a
+# returned determinant. Mode k is bit k, alpha in the low 6 bits. Exact integers.
+counts = measured.acquisition
+observed = {}
+for index in range(len(counts.strata)):
+    for word, count in zip(*counts.outcomes(index), strict=True):
+        observed[int(word[0])] = observed.get(int(word[0]), 0) + int(count)
+for selected in (measured, spin_strings):
+    for label, code, returned in zip(selected.determinants, selected.membership, selected.returned_counts, strict=True):
+        assert (label in observed) == (code == 0) and returned == observed.get(label, 0)
+        if code == 1:
+            assert (label >> SITES | (label & (1 << SITES) - 1) << SITES) in observed
+# Saved counts reproduce the spin-string analysis exactly.
+assert again.eigenvalue == spin_strings.eigenvalue
+# Template: the four sampled determinants of the two-site chain span its sector, so QSCI gives the closed form
+# (U - sqrt(U**2 + 16 t**2))/2 of a 4 x 4 eigensolve, within rounding.
+assert my_result.dimension == 4 and abs(my_result.eigenvalue - my_exact) < 1e-12
+assert abs(my_imported.eigenvalue - my_exact) < 1e-12
+# Recorded ibm_boston counts of Section 4. Both rules read the one acquisition that read_boston_counts returned and
+# recorded no shot. Counted here from the raw outcomes (mode k is bit k, alpha in the low 8 bits): the shots with two
+# electrons of each spin, the distinct measured determinants and their alpha-beta exchanges that no shot returned,
+# and, for the default spin-string rule, every two-electron alpha or beta half of any outcome with the reference's
+# halves. The measured rule's pool is the measured set, the exchanges and the reference. With spin partners realized,
+# the spin-string rule closes its half sets under the exchange, A = B = A | B, and its pool is |A| |B|. A selected
+# determinant is labelled measured exactly when some shot returned it. Exact integers.
+assert device_measured.acquisition.reference == device_counts.reference == device_strings.acquisition.reference
+assert recorded_shots(device_measured) == recorded_shots(device_strings) == 0
+_low = (1 << device_sites) - 1
+_reference = sum(1 << mode for mode in device_rule.reference)
+_returned, _sector = 0, {}
+_alphas, _betas = {_reference & _low}, {_reference >> device_sites}
+for _index in range(len(device_counts.strata)):
+    for _word, _count in zip(*device_counts.outcomes(_index), strict=True):
+        _label, _returned = int(_word[0]), _returned + int(_count)
+        _alpha, _beta = _label & _low, _label >> device_sites
+        _alphas |= {_alpha} if bin(_alpha).count("1") == 2 else set()
+        _betas |= {_beta} if bin(_beta).count("1") == 2 else set()
+        if bin(_alpha).count("1") == bin(_beta).count("1") == 2:
+            _sector[_label] = _sector.get(_label, 0) + int(_count)
+_partners = {_label >> device_sites | (_label & _low) << device_sites for _label in _sector} - set(_sector)
+assert (_returned, sum(_sector.values()), len(_sector), len(_partners)) == (6000, 4896, 113, 28)
+for _selected in (device_measured, device_strings):
+    assert (_selected.pools.returned_shots, _selected.pools.sector_shots) == (6000, 4896)
+    for _label, _code, _count in zip(_selected.determinants, _selected.membership, _selected.returned_counts,
+                                     strict=True):
+        assert (_label in _sector) == (_code == 0) and _count == _sector.get(_label, 0)
+assert (device_measured.pools.measured_distinct, device_measured.pools.spin_partners) == (113, 28)
+assert device_measured.pools.eligible == len(set(_sector) | _partners | {_reference}) == 141
+assert device_strings.spin_partners.realized == "on"
+assert device_strings.pools.alpha_strings == device_strings.pools.beta_strings == len(_alphas | _betas) == 19
+assert device_strings.pools.eligible == len(_alphas | _betas) ** 2 == 361
+# Both energies equal those of the same analyses in the IBM hardware notebook, whose check confirms them against its
+# own projection of H onto each basis, within that check's 1e-10. Each lies above the exact sector energy.
+assert device_measured.dimension == device_strings.dimension == 32
+assert abs(device_measured.eigenvalue - -5.300313431619677) < 1e-10
+assert abs(device_strings.eigenvalue - -5.322749342515924) < 1e-10
+assert min(device_measured.eigenvalue, device_strings.eigenvalue) > SECTOR_GROUND_ENERGY_HA
+# The six-site names that the later sections read still hold the six-site run.
+assert len(problem.alpha_modes) == SITES == 6 and problem.orbital_basis != device_problem.orbital_basis
 """,
     "qls_linear_system_intro": """
 assert np.linalg.norm(x - reference) / np.linalg.norm(reference) < 2 * EPSILON
@@ -455,6 +795,162 @@ def test_notebook_runs_and_matches_its_references(name):
         pytest.importorskip("openfermion", reason="the molecular Hamiltonian requires the chemistry extra")
 
     document = nbformat.read(EXAMPLES_DIR / f"{name}.ipynb", as_version=4)
+    document.cells.append(nbformat.v4.new_code_cell(CHECKS[name]))
+    execute_in_fresh_kernel(document, nbformat, nbclient)
+
+
+def test_ionq_notebook_key_run_reopen_and_device_choices(tmp_path, monkeypatch):
+    """Exercise the reader's key sources, first submission, rerun, offline reopen and QPU refusal, with Aer for IonQ."""
+    import getpass
+    from unittest.mock import Mock
+    from nwqlib.backends import AerBackend
+    from nwqlib.backends import ionq
+
+    nbformat = pytest.importorskip("nbformat")
+    cells = [cell.source for cell in nbformat.read(EXAMPLES_DIR / "ionq_emulator_run.ipynb", as_version=4).cells
+             if cell.cell_type == "code"]
+    setup = next(cell for cell in cells if "ACTION = None" in cell)
+    action = next(cell for cell in cells if "nwqlib.submit(" in cell)
+    local_backend = Mock(side_effect=lambda **options: AerBackend())
+    monkeypatch.setattr(ionq, "IonQBackend", local_backend)
+    monkeypatch.delenv("NWQLIB_IONQ_API_KEY", raising=False)
+    namespace = {}
+    exec(cells[0], namespace)
+
+    def choose(act, source="environment", device="simulator", state=None):
+        exec(setup.replace("ACTION = None", f"ACTION = {act!r}")
+             .replace("my_state = [0.0, 1.0, 0.0, 0.0]", f"my_state = {state or [0.0, 1.0, 0.0, 0.0]!r}")
+             .replace('KEY_SOURCE = "environment"', f"KEY_SOURCE = {source!r}")
+             .replace('DEVICE, NOISE_MODEL = "simulator"', f"DEVICE, NOISE_MODEL = {device!r}")
+             .replace('Path.home() / "nwqlib-runs" / "ionq-forte-1-energy"', f"Path({str(tmp_path / 'run')!r})"),
+             namespace)
+
+    # Without a key the cell stops before building a connection, and reopening needs a saved Result.
+    choose("run")
+    with pytest.raises(ValueError, match="No IonQ API key found"):
+        exec(action, namespace)
+    choose("reopen")
+    with pytest.raises(FileNotFoundError, match="No saved Result"):
+        exec(action, namespace)
+    assert local_backend.call_count == 0
+
+    # With a key typed at the prompt, a QPU device is refused before any connection is built.
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: "typed-placeholder")
+    choose("run", source="prompt", device="qpu.forte-1")
+    with pytest.raises(ValueError, match="only to IonQ's cloud simulator"):
+        exec(action, namespace)
+    assert local_backend.call_count == 0
+
+    # The first run submits the Plan to the named noise model, and a second run reopens it without submitting.
+    choose("run", source="prompt")
+    exec(action, namespace)
+    assert local_backend.call_args.kwargs["device"] == "simulator"
+    assert local_backend.call_args.kwargs["noise_model"] == "forte-1"
+    first_id = namespace["restored"].content_id
+    with monkeypatch.context() as repeat:
+        repeat.setattr(namespace["nwqlib"], "submit", Mock(side_effect=AssertionError("duplicate submission")))
+        exec(action, namespace)
+    assert namespace["restored"].content_id == first_id
+
+    # Waiting on the current Run timed out while a previous Result directory exists.
+    from nwqlib.execution import Run
+    with monkeypatch.context() as pending:
+        pending.setattr(Run, "wait", Mock(side_effect=TimeoutError))
+        pending.setattr(namespace["nwqlib"], "load_result", Mock(side_effect=AssertionError("read stale result")))
+        exec(action, namespace)
+    assert namespace["restored"] is None
+
+    # Reopening reads the saved Result without a key.
+    monkeypatch.delenv("NWQLIB_IONQ_API_KEY")
+    choose("reopen")
+    calls = local_backend.call_count
+    exec(action, namespace)
+    assert namespace["restored"].content_id == first_id and local_backend.call_count == calls
+
+    choose("reopen", state=[0.0, 0.0, 1.0, 0.0])
+    assert namespace["my_exact"] == 0.5 and namespace["energy"](namespace["recorded_counts"]) == -0.5
+    with pytest.raises(ValueError, match="holds another Result"):
+        exec(action, namespace)
+
+
+def test_nexus_notebook_project_and_submission_choices(tmp_path, monkeypatch):
+    """Exercise the reader's login, project creation, lookup, first submission and replay offline."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from nwqlib.backends import AerBackend
+    from nwqlib.backends import nexus
+
+    nbformat = pytest.importorskip("nbformat")
+    cells = [cell.source for cell in nbformat.read(EXAMPLES_DIR / "quantinuum_nexus_run.ipynb", as_version=4).cells
+             if cell.cell_type == "code"]
+    account = next(cell for cell in cells if "ACCOUNT_ACTION = None" in cell)
+    select = next(cell for cell in cells if "PROJECT_ACTION = None" in cell)
+    submit = next(cell for cell in cells if "RUN_NEXUS = False" in cell)
+    ref = SimpleNamespace(id="example-uuid", annotations=SimpleNamespace(name="example-project"))
+    sdk = Mock()
+    sdk.projects.get_all.return_value = []
+    sdk.projects.create.return_value = sdk.projects.get.return_value = ref
+    monkeypatch.setitem(sys.modules, "qnexus", sdk)
+    local_backend = Mock(side_effect=lambda **options: AerBackend())
+    monkeypatch.setattr(nexus, "NexusBackend", local_backend)
+    namespace = {}
+    exec(cells[0], namespace)
+
+    for action in ("login", "switch"):
+        exec(account.replace("ACCOUNT_ACTION = None", f"ACCOUNT_ACTION = {action!r}"), namespace)
+        sdk.login.assert_called_with(force=action == "switch")
+    create = select.replace("PROJECT_ACTION = None", "PROJECT_ACTION = 'create'").replace(
+        'PROJECT_NAME = ""', f"PROJECT_NAME = {ref.annotations.name!r}")
+    exec(create, namespace)
+    sdk.projects.create.assert_called_once_with(name=ref.annotations.name)
+    sdk.projects.get_all.return_value = [ref]
+    with pytest.raises(ValueError, match="has this name"):
+        exec(create, namespace)
+    for field, lookup in (("PROJECT_NAME", {"name": ref.annotations.name}), ("PROJECT_ID", {"id": ref.id})):
+        existing = select.replace("PROJECT_ACTION = None", "PROJECT_ACTION = 'existing'").replace(
+            f'{field} = ""', f"{field} = {next(iter(lookup.values()))!r}")
+        exec(existing, namespace)
+        sdk.projects.get.assert_called_with(**lookup)
+        assert namespace["project"] is ref
+    assert sdk.projects.create.call_count == 1
+
+    live = submit.replace("RUN_NEXUS = False", "RUN_NEXUS = True").replace(
+        'Path.home() / "nwqlib-runs" / "nexus-qcels"', f"Path({str(tmp_path / 'run')!r})")
+    exec(live, namespace)
+    first_id = namespace["restored"].content_id
+    with monkeypatch.context() as repeat:
+        repeat.setattr(namespace["nwqlib"], "submit", Mock(side_effect=AssertionError("duplicate submission")))
+        exec(live, namespace)
+    assert namespace["restored"].content_id == first_id
+    assert local_backend.call_args.kwargs["project"] == ref.id
+
+
+def test_ibm_notebook_sends_the_readers_plan_from_a_fresh_kernel(tmp_path):
+    """With LIVE = "my_plan", a run from the top in a fresh kernel sends the Plan of Section 4, here to local Aer."""
+    nbformat = pytest.importorskip("nbformat")
+    nbclient = pytest.importorskip("nbclient")
+    pytest.importorskip("matplotlib")
+    document = nbformat.read(EXAMPLES_DIR / "ibm_hardware_run.ipynb", as_version=4)
+    parameters = next(
+        cell for cell in document.cells
+        if cell.cell_type == "code" and any(line.startswith("LIVE = None") for line in cell.source.splitlines())
+    )
+    parameters.source += ('\nLIVE, DEVICE, INSTANCE, ACCOUNT_NAME = "my_plan", "fictitious_device", '
+                          '"crn:v1:fictitious-instance", "fictitious-profile"\n'
+                          f'RUN_DIR = Path({str(tmp_path / "ibm-my_plan")!r})\n')
+    document.cells.insert(0, nbformat.v4.new_code_cell(
+        "import nwqlib.backends\nfrom nwqlib.backends import AerBackend\n"
+        "nwqlib.backends.IBMRuntimeBackend = lambda **options: AerBackend()   # local Aer in place of IBM\n"))
+    document.cells.append(nbformat.v4.new_code_cell(
+        "with nwqlib.load_run(RUN_DIR, backend=AerBackend(), progress=False) as sent:\n"
+        "    assert sent.plan.content_id == my_plan.content_id and len(sent.trace.submissions) == 1\n"
+        "assert nwqlib.load_result(RUN_DIR.with_name('ibm-my_plan-result')).content_id == live_result.content_id\n"
+        "assert 'qiskit_ibm_runtime' not in sys.modules\n"))
+    execute_in_fresh_kernel(document, nbformat, nbclient)
+
+
+def execute_in_fresh_kernel(document, nbformat, nbclient):
+    """Clear the stored outputs and run `document` from the examples folder in a kernel of this interpreter."""
     for cell in document.cells:
         if cell.cell_type == "code":
             cell.outputs = []
@@ -463,7 +959,6 @@ def test_notebook_runs_and_matches_its_references(name):
         "import sys, nwqlib\nfrom pathlib import Path\n"
         f"assert Path(sys.executable).resolve() == Path({sys.executable!r}).resolve()\n"
         f"assert Path(nwqlib.__file__).resolve() == Path({str(REPO_ROOT / 'src/nwqlib/__init__.py')!r}).resolve()\n"))
-    document.cells.append(nbformat.v4.new_code_cell(CHECKS[name]))
     client = nbclient.NotebookClient(document, timeout=NOTEBOOK_TIMEOUT_SECONDS,
                                      resources={"metadata": {"path": str(EXAMPLES_DIR)}})
     manager = client.create_kernel_manager()
@@ -488,12 +983,16 @@ READER_MODULES = {"my_methods": "_hadamard_method", "my_methods_metadata": "_had
 # `backend = ...` template needs a provider, and the fragments act on a Result or Run of the reader's own.
 # Listing them keeps a new NameError or provider call on a page from being skipped silently.
 EXPECTED_SKIPS = {
+    "docs/algorithms/qsci.md": ("import nwqlib\nfrom nwqlib.backends import IBMRuntimeBackend",),
     "docs/backends.md": ("backend = ...",),
     "docs/cli.md": ('result.save("my-result")',),
+    "docs/nexus.md": ("from pathlib import Path\nimport nwqlib",),
     "docs/prepared_execution.md": ("from nwqlib.backends import IBMRuntimeBackend",),
     "docs/profiles.md": ("from nwqlib.backends import align_telemetry",),
     "docs/run_archives.md": ("from nwqlib.backends import IBMRuntimeBackend", "with nwqlib.load_run(snapshot"),
-    "docs/slurm.md": ("import nwqlib\nfrom nwqlib.backends import NWQSimSlurmBackend",),
+    "docs/slurm.md": ("import os\nfrom datetime import datetime, timedelta",
+                      "import json\nimport os\nfrom pathlib import Path",
+                      "import nwqlib\nfrom nwqlib.backends import NWQSimSlurmBackend"),
 }
 
 
@@ -636,6 +1135,34 @@ _sigma_min = _np.linalg.svd(_A, compute_uv=False)[-1]
 assert abs(selected.reconstruction.kappa_be - selected.reconstruction.alpha / _sigma_min) <= 1e-12
 """),
     ),
+    "docs/algorithms/qsci.md": (
+        ("print(result.eigenvalue, result.determinants", """
+# Exact: the reference |both on site 0> couples to no other measured determinant, so the 1x1 projection is H_ff = U = 2.
+assert result.eigenvalue == 2.0 and result.determinants == [5]
+"""),
+        ("product = spin_strings.analyze_counts", """
+from math import sqrt as _sqrt
+# Machine precision: the four products span the sector, whose lowest eigenvalue is (U - sqrt(U**2 + 16 t**2))/2 = 1 - sqrt(5).
+assert abs(product.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and product.determinants == [5, 6, 9, 10]
+# Exact: the circuit prepares (|5> + |10>)/sqrt(2), so only labels 5 and 10 are measured, all 100 shots in the sector.
+# Label 5 is also the reference (1 + 16), and 6 and 9 are products of measured halves only (8).
+assert product.origins.tolist() == [17, 8, 8, 1]
+assert product.returned_counts.tolist()[1:3] == [0, 0] and int(product.returned_counts.sum()) == 100
+"""),
+        ("bank_result = solve(selected)", """
+from math import sqrt as _sqrt
+# Machine precision: the even-parity ground state of the dimer lies in the span of the two closed-shell determinants.
+# The rotated coefficients carry binary64 rounding of order 1e-16 on entries at most 2.
+assert abs(bank_result.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and bank_result.determinants == [5, 10]
+"""),
+        ("forecast = result.plan.reconstruction", """
+# Closed form: K = 6 written strings of H, caps (1, 2, 4) and E = min(sector 4, 2*100 + 1) = 4 give
+# u = (1, 1, 2, 4) and the bound K*(1 + (1 + 2) + (2 + 4)) = 60. Label 10 does not couple to the reference 5,
+# so the analysis applies the strings to the reference once to project it and once to search: 2K = 12.
+assert (forecast.eligible_bound, forecast.max_dimension, forecast.string_applications) == (4, 4, 60)
+assert (result.dimension, result.string_applications) == (1, 12)
+"""),
+    ),
     "docs/algorithms/qfd.md": (
         ("print(result)", """
 import numpy as _np
@@ -767,6 +1294,12 @@ assert abs(result.value - 1) <= 5 * 2 * _sqrt(0.25 / 64)
 # again, and its completed work stays the planned 64 shots.
 assert restored.value == result.value == same_result.value == 1.0
 assert same_result.content_id == result.content_id and completed.exposure["completed"]["shots"] == 64
+"""), ("direct-run", """
+# Exact: every shot of the Z eigenstate gives +1. The Result of the reopened Run uses the directly submitted
+# measurement as its only job, with its original attempt and 64 shots.
+direct = reopened.result
+assert direct.value == 1.0 and direct.data.trace.jobs == 1
+assert [(chunk.attempt, chunk.returned_shots) for chunk in direct.data.observations.chunks] == [(attempt, 64)]
 """),),
     "docs/saved_evidence.md": (("analyze(inference=hoeffding)", """
 from math import log as _log, sqrt as _sqrt

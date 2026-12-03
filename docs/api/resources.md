@@ -34,9 +34,11 @@ exact 2
 unavailable
 ```
 
-The Plan uses at most 3 CX gates and exactly 2 qubits. No exact gate list, registered CX bound (an upper bound on CX gates that NWQLib records for its own blocks) or cost rule (`ResourceLaw`) of its circuit blocks, the subroutines of its circuit such as a state preparation, gives a total operation count in this basis, so that count is unavailable rather than zero, and `operations.fact.reason` says why. `print(workload)` lists every quantity with its label and conditions. A quantity with a value also keeps its evidence in `fact.evidence`, whose kind is the weakest among the sources that determined the value, for example a proof, a numerical estimate, an observation or an assertion.
+The [Plan](../glossary.md#plan) uses at most 3 CX gates and exactly 2 qubits. Its total operation count in this basis is unavailable rather than zero, and `operations.fact.reason` says why. No exact gate list, registered CX bound or cost rule of its circuit blocks gives that count. The circuit blocks of the Plan are the subroutines of its circuit, such as a state preparation. A registered CX bound is an upper bound on CX gates that NWQLib records for its own blocks, and a cost rule is a `ResourceLaw`.
 
-An estimate describes the planned logical circuit. It is not a count of compiled gates, which `Prepared.inspect_resources` gives for a prepared circuit, and it includes no routing, error correction or provider billing.
+`print(workload)` lists every quantity with its label and conditions. A quantity with a value also keeps its evidence in `fact.evidence`. The kind of this evidence is the weakest among the sources that determined the value, for example a proof, a numerical estimate, an observation or an assertion.
+
+An estimate describes the planned logical circuit. It is not a count of compiled gates, which `Prepared.inspect_resources` gives for a prepared circuit. The estimate includes no routing, error correction or provider billing.
 
 ## Estimate a plan
 
@@ -56,7 +58,7 @@ The entry below is `nwqlib.resources.estimate`, the lower-level function that [`
 
 ## Read a quantity
 
-Each [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity] holds its value in `fact.value`: an exact `Rational` (read `numerator` and `denominator`) or a `Float64` (read `value`). Its `interpretation` says how to read that value:
+Each [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity] holds its value in `fact.value`, either an exact `Rational` (read `numerator` and `denominator`) or a `Float64` (read `value`). Its `interpretation` says how to read that value:
 
 | `interpretation` | Meaning |
 | --- | --- |
@@ -68,7 +70,9 @@ Each [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity] holds its v
 
 An exact count or upper bound is only as strong as its evidence, `fact.evidence.kind`, so a count derived from an asserted rule stays an assertion. The conditions of a value are in `fact.assumptions`.
 
-Totals over the declared Program have `location=None`. They count what the Program declares, so work that a Method does outside it, such as an adaptive controller or a classical analysis, is not included. `population` says what each count covers. Widths and memory are peaks at a location, so read them with `quantity(metric, location=...)`:
+Totals over the declared [Program](../glossary.md#program) have `location=None`. They count what the Program declares, so work that a [Method](../glossary.md#method) does outside it, such as the iteration code of an adaptive method or a classical analysis, is not included. `population` says what each count covers.
+
+Widths and memory are peaks at a location, so read them with `quantity(metric, location=...)`:
 
 | Metrics | Value | Unit |
 | --- | --- | --- |
@@ -97,3 +101,9 @@ A circuit block declares its own costs and memory with these records. The estima
 ::: nwqlib.resources.records.Workspace
     options:
       heading_level: 3
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- Ross, N. J., & Selinger, P. (2016). Optimal ancilla-free Clifford+T approximation of z-rotations. Quantum Information and Computation, 16(11–12), 901–953. [arXiv:1403.2975v3](https://arxiv.org/abs/1403.2975v3)

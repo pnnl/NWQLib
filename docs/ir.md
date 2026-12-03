@@ -1,6 +1,6 @@
 # Describe a circuit as a Program
 
-<a id="shared-programs-and-structural-checks"></a>A `Program` from `nwqlib.ir` describes a circuit as named steps, such as allocating a register, calling a block on it and measuring it. A Method's `plan` returns one inside its Plan, and NWQLib checks the Program's structure when you build it, before any circuit exists. [Run your own circuit](own_circuit.md) runs the Program below, and [Compose blocks](blocks.md) describes the blocks a Program calls.
+<a id="shared-programs-and-structural-checks"></a>A `Program` from `nwqlib.ir` describes a circuit as named steps, such as allocating a register, calling a block on it and measuring it. A [Method](glossary.md#method)'s `plan` hook returns one inside its [Plan](glossary.md#plan). NWQLib checks the Program's structure when you build it, before the Qiskit circuit is built. [Run your own circuit](own_circuit.md) runs the Program below, and [Compose blocks](blocks.md) describes the blocks a Program calls.
 
 ## Example: a GHZ Program {#example-a-ghz-program}
 
@@ -61,7 +61,11 @@ c: 3/══════════╩══╩══╩═
                0  1  2
 ```
 
-A wire is the name of a register. `state_input` accepts only a circuit without classical bits, measurements or free parameters, so measurement belongs to the Program's `Measure` node. The Program and its block records are immutable, and their JSON form, `program.model_dump_json()`, reads back with `Program.model_validate_json` to an equal Program.
+A wire is the name of a register.
+
+`state_input` accepts only a circuit without classical bits, measurements or free parameters, so measurement belongs to the Program's `Measure` node.
+
+The Program and its block records are immutable, and their JSON form, `program.model_dump_json()`, reads back with `Program.model_validate_json` to an equal Program.
 
 ## Nodes
 
@@ -70,7 +74,7 @@ Each step of a Program is a node, recorded with its id in a `Definition`. A node
 | Node | What it does | Minimal constructor |
 | --- | --- | --- |
 | `Allocate` | Starts a register in the zero state | `Allocate(wire="q")` |
-| `BlockCall` | Calls a block, mapping each of its ports to a whole register | `BlockCall(signature="body", ports=(PortMap(port="system", wire="q"),))` |
+| `BlockCall` | Calls a block, mapping each of its qubit ports to a whole register | `BlockCall(signature="body", ports=(PortMap(port="system", wire="q"),))` |
 | `Measure` | Measures a register in the computational basis into classical bits, qubit i into bit i. The register stays allocated | `Measure(wire="q", result="c")` |
 | `Sequence` | Runs its children in order | `Sequence(children=("allocate", "body", "measure"))` |
 | `Reset` | Returns an allocated register to zero | `Reset(wire="q")` |
@@ -87,11 +91,17 @@ The Program holds the nodes and the declarations they refer to.
 | `classical` | The classical values that `Measure` and classical stages write | `ClassicalValue(name="c", dtype="bits", width=3)` |
 | `signatures` | The ports and parameters of each block the Program calls | `body.record.signature` of the block `body` |
 
-A Program can also use `MeasurementBatch` for several settings of one body, `Branch`, `ClassicalStage`, `AdaptiveLoop`, `CoherentRegion` and `Parallel`, and parameters and expressions for symbolic widths and counts. [Program checks](development/program_checks.md) states their rules, with a symbolic example.
+A Program can also use these nodes and declarations:
+
+- `MeasurementBatch`, for several settings of one body
+- `Branch`, `ClassicalStage`, `AdaptiveLoop`, `CoherentRegion` and `Parallel`
+- parameters and expressions, for symbolic widths and counts
+
+[Program checks](development/program_checks.md) states their rules, with a symbolic example.
 
 ## Check, bind and save a Program {#check-bind-and-save-a-program}
 
-`Program(...)` and `SelectedConstruction(...)` run the structural check when they are built and raise a `ValueError` for an invalid Program. A requirement that cannot be decided yet, such as a width or `Repeat` count given by an unbound parameter, is not an error. It is reported as a blocker, an open requirement that `check_readiness` lists.
+`Program(...)` and `SelectedConstruction(...)`, which holds a Program and the records of the blocks it calls, run the structural check when they are built and raise a `ValueError` for an invalid Program. A requirement that cannot be decided yet, such as a width or `Repeat` count given by an unbound parameter, is not an error. It is reported as a blocker, an open requirement that `check_readiness` lists.
 
 | Operation | What it does |
 | --- | --- |
@@ -102,16 +112,21 @@ A Program can also use `MeasurementBatch` for several settings of one body, `Bra
 
 The parameters, bindings, widths, port mappings, metadata references, `premises` and `limits` of a Program all enter its content hash, so changing any of them gives a different Program.
 
-The check rejects a Program, or records a blocker, when
+The check rejects a Program, or records a blocker, in these cases:
 
 - a register is used before `Allocate` or after `Release`, or is still allocated when a `ClassicalStage` runs on the host computer, outside the quantum job,
 - a `BlockCall` does not map each port of the block exactly once, maps two ports to the same register, or maps a port to a register of a different known width,
 - a width, count or constraint is unbound, which gives a blocker and is never read as zero or false,
-- a promise that a register is coherent, made before a measurement, is relied on after it, on the measured register or on any register that a joint or undeclared block call may have entangled with it.
+- after a measurement, the Program relies on a promise, made before that measurement, that a register is coherent, when the register is the measured one or one that a joint or undeclared block call may have entangled with the measured register.
 
 ## Limits {#limits}
 
-The structural check limits the depth of references, which is also its recursion depth. The limit is `AdmissionLimits.max_depth`, default and largest value 128, which you pass as `Program(..., limits=AdmissionLimits(max_depth=...))` (`from nwqlib.ir import AdmissionLimits`), and a longer chain raises `ValueError`, "definition depth exceeds admission limit". Every integer that a Program holds or that the check computes must be one that a saved record can hold, `-10**4299 < value < 10**4300`, and any other raises `ValueError`, "integer growth exceeds the integers a saved record can hold". An integer product that must exceed this bound is refused before it is formed. A refusal raised while a Program is built arrives as a Pydantic `ValidationError`, a subclass of `ValueError`.
+The structural check has these limits:
+
+- **Reference depth.** The check limits the depth of references, which is also its recursion depth. The limit is `AdmissionLimits.max_depth`. Its default is 128, which is also the largest allowed value. You pass it as `Program(..., limits=AdmissionLimits(max_depth=...))`, after `from nwqlib.ir import AdmissionLimits`. A longer chain raises `ValueError`, "definition depth exceeds admission limit".
+- **Integer range.** Every integer that a Program holds or that the check computes must be one that a saved record can hold, `-10**4299 < value < 10**4300`. Any other integer raises `ValueError`, "integer growth exceeds the integers a saved record can hold". An integer product that must exceed this bound is refused before it is formed.
+
+A refusal raised while a Program is built arrives as a Pydantic `ValidationError`, a subclass of `ValueError`.
 
 The work of the check and the fields it reads grow linearly with the Program, which is already in memory, and have no limit. `Repeat` counts are not expanded, so binding a `Repeat` count to one trillion costs no more to check than binding it to one.
 

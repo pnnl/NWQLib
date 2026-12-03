@@ -266,22 +266,13 @@ class PauliTerms:
 
     [`pauli_table`][nwqlib.operators.inputs.pauli_table] and
     `OperatorInput.pauli_terms()` return it, and constructing it directly
-    raises `TypeError`. A table built in memory holds copies of its arrays
-    in immutable ``bytes`` objects, and a table loaded from a saved archive
-    holds the archive's read-only memory-mapped arrays without copying them.
-    Each read of ``x``, ``z`` or ``coefficients`` returns a new read-only
-    view with its own dtype and shape, the table keeps its own headers, and
-    no attribute can be assigned. M is the number of rows,
-    `len(table)`, and q is `num_qubits`. Bit b of mask word j refers to
-    qubit 64*j + b, so word j covers qubits 64*j through 64*j+63.
-
-    Raw layout is M*(16*W+16) bytes, W=ceil(q/64). Python object overhead
-    is outside logical byte limits. Product tables keep pair order and
-    duplicates, so a later sum can accumulate all contributions only once.
+    raises `TypeError`. M is the number of rows, `len(table)`, and q is
+    `num_qubits`.
 
     Row ``(x, z)`` denotes the word ``i**popcount(x & z) X**x Z**z``, so a
     qubit with both bits set carries Y itself and the stored coefficient
-    multiplies the canonical I/X/Y/Z label.
+    multiplies the canonical I/X/Y/Z label. Bit b of mask word j refers to
+    qubit `64*j + b`, so word j covers qubits `64*j` through `64*j+63`.
 
     Code that works on packed masks reads these fields and should not call
     ``labels()``. The functions ``pc``, ``product_words``, ``anticommutes``
@@ -289,6 +280,18 @@ class PauliTerms:
     ``x`` and ``z`` and broadcast over leading axes. ``apply_terms`` of the
     same module acts with a single-word table on a state or a block of
     state columns.
+
+    The raw layout is `M*(16*W+16)` bytes, with `W=ceil(q/64)`. Python
+    object overhead is outside logical byte limits. Product tables keep pair
+    order and duplicates, so a later sum can accumulate all contributions
+    only once.
+
+    **Storage.** A table built in memory holds copies of its arrays in
+    immutable ``bytes`` objects, and a table loaded from a saved archive
+    holds the archive's read-only memory-mapped arrays without copying
+    them. Each read of ``x``, ``z`` or ``coefficients`` returns a new
+    read-only view with its own dtype and shape. The table keeps its own
+    headers, and no attribute can be assigned.
 
     Attributes:
         num_qubits: Positive number of qubits, with qubit zero rightmost.
@@ -360,24 +363,34 @@ class PauliTerms:
         return len(self._coefficients)
 
     def labels(self, *, max_bytes=None):
-        """Return the ``(label, coefficient)`` pairs in table order, decoding the labels in tiles of ASCII columns.
+        """Return the ``(label, coefficient)`` pairs in table order.
 
-        In addition to the returned logical payload ``M*(q+16)``, a tile of t
-        rows reserves ``t*(q+25)+q+4`` bytes on a 64-bit machine for the
-        character table, word/code buffers and one transient encoded row.
-        Python object headers are not counted by this byte formula.
+        The code ``x_bit + 2*z_bit`` indexes ``b"IXZY"`` (I, X, Z, Y for
+        0..3), and bits are written from q-1 down to 0, so qubit zero stays
+        the rightmost letter. An empty table returns ``()`` and counts
+        nothing. The returned tuple belongs to the caller and is not cached
+        by the table.
 
-        A tile of ``t = min(M, C)`` rows, with C = 1024, holds one (t, q)
-        uint8 character table, two t-entry uint64 word buffers, one t-entry intp code buffer
-        and one t-entry uint8 output column, ``tq + 16t + 8t + t = t(q+25)``
-        bytes with an eight-byte intp. The alphabet takes four bytes and one
-        row converted to ``bytes`` adds q transient bytes, so the checked total
-        is ``M(q+16) + t(q+25) + q + 4`` for M > 0, checked before the first
-        tile is allocated. An empty table returns ``()`` and counts nothing. The
-        code ``x_bit + 2*z_bit`` indexes ``b"IXZY"`` (I, X, Z, Y for 0..3)
-        and bits are written from q-1 down to 0, so qubit zero stays the
-        rightmost letter. Decoding visits M*(q+1) entries. The returned
-        tuple belongs to the caller and is not cached by the table.
+        The labels are decoded in tiles of ASCII columns. In addition to the
+        returned logical payload ``M*(q+16)``, a tile of t rows sets aside
+        ``t*(q+25)+q+4`` bytes on a 64-bit machine for the character table,
+        word/code buffers and one transient encoded row. Python object
+        headers are not counted by this byte formula. Decoding visits
+        `M*(q+1)` entries.
+
+        **Byte count.** A tile of ``t = min(M, C)`` rows, with C = 1024,
+        holds these arrays, ``tq + 16t + 8t + t = t(q+25)`` bytes with an
+        eight-byte intp:
+
+        - one (t, q) uint8 character table
+        - two t-entry uint64 word buffers
+        - one t-entry intp code buffer
+        - one t-entry uint8 output column
+
+        The alphabet takes four bytes, and one row converted to ``bytes``
+        adds q transient bytes. The checked total is therefore
+        ``M(q+16) + t(q+25) + q + 4`` for M > 0, checked before the first
+        tile is allocated.
 
         Args:
             max_bytes (int | None): Byte limit of the returned labels and
@@ -391,7 +404,7 @@ class PauliTerms:
 
         Raises:
             ValueError: For a nonempty table, if `max_bytes` is neither None
-                nor a positive integer or the checked bytes exceed it.
+                nor a positive integer, or if the checked bytes exceed it.
         """
         m, q = len(self), self.num_qubits
         if m == 0:
@@ -430,23 +443,29 @@ class PauliTerms:
 
         A packed row denotes ``i**popcount(x & z) X**x Z**z``. Ordered
         multiplication XORs the masks and multiplies the coefficients by
-        ``i**e``, where ``e = popcount(xa & za) + popcount(xb & zb) +
-        2*popcount(za & xb) - popcount((xa ^ xb) & (za ^ zb))`` modulo four.
+        ``i**e``, where, modulo four,
+
+            e = popcount(xa & za) + popcount(xb & zb) + 2*popcount(za & xb)
+                - popcount((xa ^ xb) & (za ^ zb))
+
         Popcounts include every packed word (``product_words``).
 
         For a left table P of M rows and a right table Q of K rows, with W
         mask words per row, output row ``i*K+j`` holds left row i times
-        right row j, without combining duplicate products. One row of the
-        shorter table is multiplied by blocks of at most C rows of the
-        longer one, with ``C = min(max(M, K), 1024)``, and the products of a
-        block are written to their rows ``i*K+j``. The N=M*K output terms,
-        their immutable copy and the scratch arrays of one block, in total
-        ``2N(16W+16) + 64CW + 128C`` bytes, are checked against
-        ``max_bytes`` before enumeration, and an empty product reserves no
-        bytes. The work formula N*(W+1) counts
+        right row j, without combining duplicate products. Each coefficient
+        is ``(c_i*c_j)*1j**e`` in that order, as a scalar loop would form
+        it.
+
+        One row of the shorter table is multiplied by blocks of at most C
+        rows of the longer one, with ``C = min(max(M, K), 1024)``, and the
+        products of a block are written to their rows ``i*K+j``.
+
+        The `N=M*K` output terms, their immutable copy and the scratch
+        arrays of one block, in total ``2N(16W+16) + 64CW + 128C`` bytes,
+        are checked against ``max_bytes`` before enumeration. An empty
+        product sets aside no bytes. The work formula `N*(W+1)` counts
         word-pair visits and coefficients (constant arithmetic per visit),
-        not CPU instructions. Each coefficient is ``(c_i*c_j)*1j**e`` in
-        that order, as a scalar loop would form it.
+        not CPU instructions.
 
         Args:
             other (PauliTerms): The right factor Q, with the same
@@ -497,62 +516,75 @@ class PauliTerms:
         """Partition the terms deterministically into first-fit qubit-wise commuting (QWC) or commuting groups.
 
         QWC compares each term with the group's accumulated basis, while
-        general commutation compares it with each group member. For two
-        words with packed X/Z masks (x1, z1) and (x2, z2), they commute
-        exactly when ``popcount(x1 & z2) + popcount(z1 & x2)`` is even
-        (``anticommutes``). A word with masks (x, z) is qubit-wise
-        compatible with a QWC group whose basis masks are (bx, bz) when
+        general commutation compares it with each group member. General
+        groups are algebraic partitions, not QWC measurement settings.
+
+        For two words with packed X/Z masks (x1, z1) and (x2, z2), they
+        commute exactly when ``popcount(x1 & z2) + popcount(z1 & x2)`` is
+        even (``anticommutes``).
+
+        A word with masks (x, z) is qubit-wise compatible with a QWC group
+        whose basis masks are (bx, bz) when
         ``overlap & ((x ^ bx) | (z ^ bz))`` is zero in every word, with
         ``overlap = (x | z) & (bx | bz)`` (``qwc``). On success the basis
-        ``(bx, bz)`` is updated by OR. General groups are algebraic
-        partitions, not QWC measurement settings.
+        ``(bx, bz)`` is updated by OR.
 
-        Let M = L be the number of input terms, W the number of uint64
-        words per mask and t the length of a comparison block. Grouping
-        stores ordered member indices and QWC basis masks, then tests the
-        comparisons in blocks of at most t. For M > 1 its logical buffer
-        reserve is ``M*(16*W+16)+64*t*W+64*t+32*W`` bytes. QWC compares
-        group masks, while general commuting groups compare members.
-        ``comparison_count`` counts every comparison evaluated.
+        **Memory.** Let M = L be the number of input terms, W the number of
+        uint64 words per mask and t the length of a comparison block.
+        Grouping stores ordered member indices and QWC basis masks, then
+        tests the comparisons in blocks of at most t. The block length is
+        ``t = min(M, C)`` with C = 1024, so the memory limit never changes
+        the blocks or the comparison count.
 
-        With an explicit ``max_comparisons``, grouping checks each block of
-        comparisons against it before evaluating the block.
-        ``comparison_count`` counts all comparisons in the evaluated blocks.
-        For L input terms it is at most L(L-1)/2. The next block is
-        evaluated only if ``C_so_far + charge <= max_comparisons``,
-        where ``C_so_far`` is the count already accepted and ``charge`` is
-        the number of comparisons in the next block. The error raised
-        otherwise names the comparisons already counted, the next charge and
+        For M > 1 grouping sets aside ``M*(16*W+16)+64*t*W+64*t+32*W`` bytes
+        of logical buffers. Grouping raises `ValueError` for a table whose
+        buffer bytes exceed ``max_bytes``. These bytes cover:
+
+        - two M-by-W basis arrays and two M-entry membership sequences
+          (``M(16W+16)``)
+        - four t-by-W uint64 arrays of one comparison block, their t-entry
+          reductions and, for commuting groups, the gathered member rows,
+          masks and popcounts (``64tW + 64t``)
+        - the scalar term masks (``32W``)
+
+        **Comparison count.** QWC compares group masks, while general
+        commuting groups compare members. ``comparison_count`` counts every
+        comparison evaluated. It counts all comparisons in the evaluated
+        blocks. For L input terms it is at most L(L-1)/2. General commuting
+        grouping counts the member-pair tests it performs and can reach the
+        quadratic count even with one group. The groups partition the
+        preceding terms, and each member is evaluated at most once for each
+        new term, so the total is at most ``L(L-1)/2``.
+
+        **Comparison limit.** With an explicit ``max_comparisons``, grouping
+        checks each block of comparisons against it before evaluating the
+        block. The next block is evaluated only if
+        ``C_so_far + charge <= max_comparisons``, where ``C_so_far`` is the
+        count already accepted and ``charge`` is the number of comparisons in
+        the next block. The `ValueError` raised otherwise names the
+        comparisons already counted, the comparisons of the next block and
         the limit. Later steps that use the same option check their own
-        counts separately. General commuting grouping counts the member-pair
-        tests it performs and can reach the quadratic count even with one
-        group. The groups partition the preceding terms, and each member is
-        evaluated at most once for each new term, so the total is at most
-        ``L(L-1)/2``.
+        counts separately.
 
-        The reserve covers two M-by-W basis arrays and two M-entry
-        membership sequences (``M(16W+16)``). It also covers four t-by-W
-        uint64 arrays of one comparison block, their t-entry reductions and,
-        for commuting groups, the gathered member rows, masks and popcounts
-        (``64tW + 64t``). The scalar term masks add ``32W``. The block
-        length is ``t = min(M, C)`` with C = 1024, so the memory limit never
-        changes the blocks or the comparison count, and a table whose reserve
-        exceeds ``max_bytes`` is refused. If ``g_i`` is the number of groups present before term
-        i, indexed from zero, ``g_0 = 0`` and a QWC pass costs at most
-        ``sum_i g_i`` comparisons.
-        Forming all G final groups as early as possible maximizes every
-        ``g_i``, giving ``0+1+...+(G-1)+(L-G)G``. For a nonempty table the
-        count is at most ``LG - G(G+1)/2 < LG``. The inequality ``g_i <= i``
-        gives ``L(L-1)/2``. When every term fits one group the count is
-        ``L-1``. An empty table makes no comparisons.
-        A block that contains the first compatible group is still counted
-        in full, so the count can exceed a scalar early-exit count: with
-        ``j_i`` the zero-based first compatible group and t the tile, term i
-        costs ``min(g_i, t*(floor(j_i/t)+1))`` when a compatible group
-        exists and ``g_i`` otherwise. A caller that passes a Method field as
-        ``max_comparisons`` passes that field's name as ``limit_name``, such
-        as ``"FixedGCIM.max_analysis_work"``, and the error message names
-        it.
+        A caller that passes a Method field as ``max_comparisons`` passes
+        that field's name as ``limit_name``, such as
+        ``"FixedGCIM.max_analysis_work"``, and the error message names it.
+
+        **QWC count bound.** If ``g_i`` is the number of groups present
+        before term i, indexed from zero, ``g_0 = 0`` and a QWC pass costs at
+        most ``sum_i g_i`` comparisons. Forming all G final groups as early
+        as possible maximizes every ``g_i``, giving ``0+1+...+(G-1)+(L-G)G``.
+        For a nonempty table the count is at most ``LG - G(G+1)/2 < LG``. The
+        inequality ``g_i <= i`` gives ``L(L-1)/2``. When every term fits one
+        group the count is ``L-1``.
+
+        An empty table makes no comparisons.
+
+        A block that contains the first compatible group is still counted in
+        full, so the count can exceed a scalar early-exit count. With ``j_i``
+        the zero-based first compatible group and t the block length, term i
+        costs ``min(g_i, t*(floor(j_i/t)+1))`` when a compatible group exists
+        and ``g_i`` otherwise.
 
         Args:
             strategy (str): `"qwc"` for qubit-wise commuting groups or

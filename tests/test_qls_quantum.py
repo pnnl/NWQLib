@@ -100,17 +100,31 @@ def _relative_error(actual, expected):
     return np.linalg.norm(actual - expected) / np.linalg.norm(expected)
 
 
-def _relative_error_bound(reconstruction):
-    """Return ``e + k s delta`` of the inverse route.
+def _counted_phase_solves(monkeypatch):
+    """Record each call of the real phase solver, which still runs, and return the list of calls."""
+    from nwqlib.subroutines.qsp import phases
+
+    calls, solver = [], phases.solve_wx_qsp_phases
+
+    def counted(*args, **kwargs):
+        calls.append(len(args[0]))
+        return solver(*args, **kwargs)
+
+    monkeypatch.setattr(phases, "solve_wx_qsp_phases", counted)
+    return calls
+
+
+def _relative_error_bound(result):
+    """Return ``e + k s delta`` of the inverse route of a Result.
 
     Automatic dense selection puts every eigenvalue or singular value of A/alpha in
     the polynomial domain, where the relative error of x is at most
     ``e + k s delta/||y||`` with ``||y|| >= 1`` (``qls.verification._comparisons``):
     e is the polynomial's check value, k the domain parameter, s the rescale and
-    delta the actual phase residual.
+    delta the residual of the phases that the Result's circuits used.
     """
-    rec = reconstruction
-    return rec.polynomial.residual_check_value + rec.polynomial_kappa * rec.polynomial.rescale * rec.phase_error
+    rec = result.plan.reconstruction
+    return rec.polynomial.residual_check_value + rec.polynomial_kappa * rec.polynomial.rescale * result.phase_error
 
 
 @pytest.mark.parametrize("A", [
@@ -124,12 +138,12 @@ def test_quantum_solution_and_scalars_keep_physical_scale_sign_and_phase(A):
     # RHS scaling b -> c b gives x -> c x, including a negative sign and a complex phase.
     for c in (-3.0, 2.5 * np.exp(1j * np.pi / 3), 1e-3j):
         result = nwqlib.solve(LinearSystem(A=A, b=c * b0), method=QLS(), seed=7)
-        assert _relative_error(result.x, np.linalg.solve(A, c * b0)) <= _relative_error_bound(result.plan.reconstruction) + 1e-9
+        assert _relative_error(result.x, np.linalg.solve(A, c * b0)) <= _relative_error_bound(result) + 1e-9
     # Simultaneous scaling (A, b) -> (c A, c b) leaves x unchanged. A negative c keeps a
     # Hermitian A Hermitian, so each instance stays on its route.
     for c in (-2.0, 1e-4, 1e4):
         result = nwqlib.solve(LinearSystem(A=c * A, b=c * b0), method=QLS(), seed=7)
-        assert _relative_error(result.x, np.linalg.solve(A, b0)) <= _relative_error_bound(result.plan.reconstruction) + 1e-9
+        assert _relative_error(result.x, np.linalg.solve(A, b0)) <= _relative_error_bound(result) + 1e-9
     # Physical scalars of x for a complex b. With ||x_hat - x|| <= r ||x||, the
     # quadratic form differs by at most ||O|| (2 r + r**2) ||x||**2, and the
     # normalized expectation by 2 ||O|| r / (1 - r) (docs/mathematics.md,
@@ -146,7 +160,7 @@ def test_quantum_solution_and_scalars_keep_physical_scale_sign_and_phase(A):
     )
     for output, expected, bound in cases:
         result = nwqlib.solve(LinearSystem(A=A, b=b), method=QLS(), output=output, seed=7)
-        assert abs(result.value - expected) <= bound(_relative_error_bound(result.plan.reconstruction)) + 1e-9 * abs(expected)
+        assert abs(result.value - expected) <= bound(_relative_error_bound(result)) + 1e-9 * abs(expected)
 
 
 def test_compared_accuracy_settings_solve_within_their_own_inverse_tolerance():
@@ -163,7 +177,7 @@ def test_compared_accuracy_settings_solve_within_their_own_inverse_tolerance():
         assert result.plan.content_id == row.plan.content_id
         # Method-error-bounded class, as in the scaling test above, for the row's own
         # polynomial and higher-degree phases, which run on Aer.
-        assert _relative_error(result.x, exact) <= _relative_error_bound(result.plan.reconstruction) + 1e-9
+        assert _relative_error(result.x, exact) <= _relative_error_bound(result) + 1e-9
         degrees.append(row.plan.reconstruction.degree)
         cx.append(row.estimate.quantity("cx").fact.value.value)
     # docs/algorithms/qls.md: a smaller epsilon_inv raises the degree and the CX count.
@@ -216,18 +230,342 @@ def test_planned_encoding_archive_keeps_constructor_phases_and_frames(
     monkeypatch.setattr(QLS, "plan", forbidden)
     monkeypatch.setattr(owner, "select_polynomial", forbidden)
     monkeypatch.setattr("nwqlib.subroutines.block_encoding.core.plan_block_encoding", forbidden)
-    monkeypatch.setattr("nwqlib.subroutines.qsp.phases.solve_wx_qsp_phases", forbidden)
     monkeypatch.setattr(np.linalg, "svd", forbidden)
+    solves = _counted_phase_solves(monkeypatch)
     loaded = load_plan(saved, ArchiveFiles(tmp_path, 4_000_000))
-    assert loaded.content_id == selected.content_id
-    assert loaded.method.phase_tol == 1e-6 and loaded.reconstruction.phase_tolerance == 1e-6
+    assert loaded.content_id == selected.content_id and solves == []
+    assert loaded.method.phase_tol == 1e-6 and loaded.reconstruction.phase_recipe.tolerance == 1e-6
     assert loaded._native["encoding"].record == selected._native["encoding"].record
     # The saved Pauli table decodes to the selected labels and coefficients.
     assert loaded._native["encoding"]._payload.decomposition == selected._native["encoding"]._payload.decomposition
-    assert loaded.reconstruction.phase_solution == selected.reconstruction.phase_solution
+    assert loaded.reconstruction.phase_recipe == selected.reconstruction.phase_recipe
+    # The loaded Plan's first preparation makes the one phase synthesis of its Run.
     result = nwqlib.solve(loaded)
+    assert len(solves) == 1 and result.phase_error <= 1e-6
     expected = np.linalg.solve(A, [1.0, 1j])
     np.testing.assert_allclose(result.x, expected, rtol=0.01, atol=0.01)
+
+
+def test_a_run_synthesizes_its_phases_at_its_first_preparation_and_reuses_them_after_reopening(tmp_path, monkeypatch):
+    """Only the first circuit preparation of a Run computes phases, and its circuits and Result name that record.
+
+    Planning, printing, estimating and comparing fix the phase target and
+    compute no phases. The X and Z groups of the observable are two settings.
+    The first preparation synthesizes once, the reopened Run prepares the
+    second setting from the saved record, and both preparation records name
+    it. The Result takes that record's residual, a saved Result keeps it
+    without a synthesis, and an independent Run of the same Plan computes
+    its own record.
+    """
+    from nwqlib.operators import ingest_pauli
+
+    solves = _counted_phase_solves(monkeypatch)
+    problem = LinearSystem(A=np.array([[1.1, 0.1], [0.1, 0.9]]), b=[1.0, 0.25])
+    method = QLS(block_encoding="dense_dilation")
+    output = NormalizedExpectation(observable=ingest_pauli((("X", 0.5), ("Z", 1.0)), num_qubits=1))
+    selected = nwqlib.plan(problem, method=method, output=output, shots=400, seed=7)
+    recipe = selected.reconstruction.phase_recipe
+    assert len(selected.experiments) == 2
+    assert f"{recipe.degree + 1} phases, synthesized once by the first circuit preparation" in str(selected)
+    nwqlib.estimate(selected)
+    nwqlib.compare(problem, methods=[method], output=output, shots=400, seed=7)
+    assert solves == []
+    with nwqlib.prepare(selected, directory=tmp_path / "run", progress=False).run as run:
+        assert len(run.prepared_artifacts) == 1
+    assert len(solves) == 1
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        while run.result is None:
+            run.resume()
+        result = run.result
+        evidence = {artifact.logical.evidence for artifact in run.prepared_artifacts}
+        assert len(run.prepared_artifacts) == 2
+    assert len(solves) == 1
+    (identity,), = evidence
+    record = result.data.method_context["qls_phases"][recipe.content_id]
+    assert result.plan.content_id == selected.content_id
+    assert result.phase_record == record.identity == identity
+    assert result.phase_error == record.residual <= recipe.tolerance
+    result.save(tmp_path / "result")
+    loaded = nwqlib.load_result(tmp_path / "result")
+    assert (loaded.phase_record, loaded.phase_error) == (identity, result.phase_error) and len(solves) == 1
+    assert nwqlib.solve(selected).phase_record != identity and len(solves) == 2
+
+
+def test_instruction_support_is_checked_for_each_block_that_the_phase_pass_calls():
+    """A device profile must support the blocks the circuit executes: the phase pass's children, not the pass.
+
+    A catalogue that lists the RHS preparation and every child of the
+    composite phase pass makes each of their support checks feasible, with
+    no entry for the composite, which has no gate of its own. Removing the
+    entry of the forward query makes exactly the definitions with that
+    implementation, control and adjoint flags infeasible.
+    """
+    from _profile_fixtures import stored_inputs
+    from nwqlib.backends import InstructionSupport, assess
+
+    selected = choose(A=np.array([[1.0, 0.3], [0.3, 0.6]]), b=[0.8, -0.4], epsilon_inv=0.05,
+                      block_encoding="dense_dilation")
+    (phase_pass,) = (record for record in selected.construction.selections if record.calls)
+    built = {record.content_id: record
+             for record in (*(r for r in selected.construction.selections if not r.calls),
+                            *(call.definition for call in phase_pass.calls))}
+    _, _, profile, allocation, context, runtime, at = stored_inputs()
+
+    def key(record):
+        return record.implementation.content_id, record.controlled, record.adjoint
+
+    def statuses(listed):
+        support = tuple({key(r): InstructionSupport(implementation=r.implementation, controlled=r.controlled,
+                                                    adjoint=r.adjoint, max_qubits=selected.reconstruction.width)
+                         for r in listed}.values())
+        configuration = profile.configuration.revise(target=profile.configuration.target.revise(instructions=support))
+        placed = allocation.revise(configuration_id=configuration.content_id)
+        (model,) = profile.models
+        model = model.revise(domain=model.domain.revise(configuration_id=configuration.content_id,
+                                                        allocation_id=placed.content_id))
+        assessed = assess(selected, selected.resolve(selected.experiments[0].name),
+                          profile=profile.revise(configuration=configuration, models=(model,)), allocation=placed,
+                          context=context, runtime=runtime, assessed_at=at)
+        return {item.quantity: item.status for item in assessed.capability.details
+                if item.scope == "selected instruction support"}
+
+    assert statuses(built.values()) == {record.signature.name: "feasible" for record in built.values()}
+    query = next(r for r in built.values() if r.signature.name.startswith("original_A_query"))
+    unsupported = {r.signature.name for r in built.values() if key(r) == key(query)}
+    assert statuses(r for r in built.values() if key(r) != key(query)) == {
+        record.signature.name: "infeasible" if record.signature.name in unsupported else "feasible"
+        for record in built.values()}
+
+
+def _two_setting_plan():
+    """Plan the X and Z settings of a 2 x 2 quadratic form with 8 shots each."""
+    return nwqlib.plan(LinearSystem(A=[[1.1, 0.1], [0.1, 0.9]], b=[1.0, 0.25]), method=QLS(),
+                       output=QuadraticForm(observable=[[1.0, 1.0], [1.0, -1.0]]), shots=8, seed=7)
+
+
+@pytest.mark.parametrize("composites_saved", [True, False], ids=["composites saved", "folder without composites"])
+def test_the_memory_check_charges_the_phase_rotations_of_a_run_once(composites_saved, tmp_path, monkeypatch):
+    """The d + 1 phase rotations are new definitions only for the first circuit of a Run.
+
+    The first setting's check charges each rotation its definition estimate,
+    at least (d + 1) * _PHASE_ROTATION_BYTES beyond its instruction list. The
+    Run is closed and reopened, and its second setting reuses the rotations
+    of the restored frontier, which the held total counts once, so that
+    check charges nothing beyond the second circuit's instruction list.
+    A folder of the same format whose frontier row does not name the
+    composite that built it, as written before the row held that list,
+    restores the same gates, and its second check charges the rotations
+    again, an upper bound.
+    """
+    import json
+    import sqlite3
+    from nwqlib import _prepared_execution as execution
+
+    checks, admit = [], execution._admit_circuit_memory
+
+    def recorded(run, memory, stage, **options):
+        checks.append((stage, execution._held_bytes(run), memory))
+        return admit(run, memory, stage, **options)
+
+    monkeypatch.setattr(execution, "_admit_circuit_memory", recorded)
+    selected = _two_setting_plan()
+    rotations = (selected.reconstruction.phase_recipe.degree + 1) * quantum._PHASE_ROTATION_BYTES
+    with nwqlib.prepare(selected, directory=tmp_path / "run", progress=False).run as run:
+        saved = dict(run._state["specializations"])
+    if not composites_saved:
+        with sqlite3.connect(tmp_path / "run" / "run.sqlite") as connection:
+            query = "SELECT payload FROM records WHERE kind='cache' AND key='frontier'"
+            row = json.loads(connection.execute(query).fetchone()[0])
+            del row["composites"]
+            text = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            connection.execute("UPDATE records SET payload=?, size=? WHERE kind='cache' AND key='frontier'",
+                               (text, len(text.encode("utf-8"))))
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        restored = run._state["specializations"]
+        assert restored.keys() == saved.keys()
+        assert restored.composites == ({block.record.content_id for block in selected.blocks if block._calls}
+                                       if composites_saved else frozenset())
+        while run.result is None:
+            run.resume()
+    (_, first), (held, second) = [(held, memory) for stage, held, memory in checks if stage == "preparing this circuit"]
+    assert first.temporary - first.logical >= rotations and held >= rotations
+    if composites_saved:
+        assert second.temporary == second.logical
+    else:
+        assert second.temporary - second.logical >= rotations
+
+
+def test_a_run_whose_phase_index_was_lost_reads_its_committed_record_again(tmp_path, monkeypatch):
+    """The phase record a Run committed, not its live index, decides the phases of its later circuits.
+
+    After the first of two settings is prepared, the method context loses
+    its index of phase records, while the record stays committed in the
+    Run's folder. Submitting both settings reads that record again, so no
+    synthesis runs, both preparation records name it and the Result takes
+    its residual.
+    """
+    solves = _counted_phase_solves(monkeypatch)
+    selected = _two_setting_plan()
+    recipe = selected.reconstruction.phase_recipe
+    prepared = nwqlib.prepare(selected, directory=tmp_path / "run", progress=False)
+    with prepared.run as run:
+        (identity,) = run.prepared_artifacts[0].logical.evidence
+        record = run._state["method_context"]["qls_phases"][recipe.content_id]
+        run._state["method_context"]["qls_phases"].clear()
+        nwqlib.submit(prepared)
+        result = run.wait()
+        assert len(run.trace.events) == 2
+        assert {artifact.logical.evidence for artifact in run.prepared_artifacts} == {(identity,)}
+    assert len(solves) == 1
+    assert (result.phase_record, result.phase_error) == (identity, record.residual)
+    np.testing.assert_array_equal(result.data.method_context["qls_phases"][recipe.content_id].phases, record.phases)
+
+
+@pytest.mark.parametrize(("loss", "reason"), [("no folder", "the Run has no folder that keeps it"),
+                                              ("file removed", "the Run's folder cannot be read")])
+def test_a_run_that_cannot_read_its_committed_phases_again_refuses_its_next_circuit(tmp_path, monkeypatch, loss,
+                                                                                     reason):
+    """Phases named by a committed preparation record are never replaced by a new synthesis.
+
+    The method context loses its index after the first of two settings is
+    prepared, and the record cannot be read again: the Run keeps no folder,
+    or its phase file was removed. Submitting runs the first setting, whose
+    circuit holds the named phases, and refuses the second setting's
+    preparation, naming the record, before its circuit exists. Nothing is
+    synthesized, and the first setting's submission stays in the Run.
+    """
+    solves = _counted_phase_solves(monkeypatch)
+    folder = None if loss == "no folder" else tmp_path / "run"
+    prepared = nwqlib.prepare(_two_setting_plan(), directory=folder, progress=False)
+    with prepared.run as run:
+        (identity,) = run.prepared_artifacts[0].logical.evidence
+        run._state["method_context"]["qls_phases"].clear()
+        if folder is not None:
+            (path,) = folder.rglob("*qls-phases-*.npy")
+            path.unlink()
+        with pytest.raises(ValueError, match=f"preparation records name the QLS phase record {identity}, and {reason}"):
+            nwqlib.submit(prepared)
+            run.wait()
+        assert len(solves) == 1 and len(run.prepared_artifacts) == 1
+        assert len(run.trace.events) == 1 and run.trace.events[0].prepared_id == run.prepared_artifacts[0].content_id
+
+
+def test_phases_whose_preparation_record_failed_to_commit_are_synthesized_again(tmp_path, monkeypatch):
+    """A phase record is saved only with the first preparation record that names it.
+
+    The commit of the first preparation record fails after its circuit was
+    built, so that preparation saves nothing and withdraws the new phase
+    record with it. The reopened Run holds no phases. It rebuilds the
+    failed setting only when asked, as for any failed preparation, and that
+    preparation synthesizes the phases again, which the Result's
+    preparation records name.
+    """
+    from nwqlib._prepared_execution import PreparationNotRebuilt, Run
+
+    solves = _counted_phase_solves(monkeypatch)
+    write = Run._write
+
+    def interrupted(self, records, **options):
+        if any(kind == "prepared" for kind, *_ in records):
+            raise OSError("the run log could not be written")
+        return write(self, records, **options)
+
+    selected = choose(A=np.array([[1.1, 0.1], [0.1, 0.9]]), b=[1.0, 0.25])
+    monkeypatch.setattr(Run, "_write", interrupted)
+    with pytest.raises(OSError, match="could not be written"):
+        nwqlib.prepare(selected, directory=tmp_path / "run", progress=False)
+    monkeypatch.setattr(Run, "_write", write)
+    assert len(solves) == 1
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert not (run._state["method_context"] or {}).get("qls_phases") and run.prepared_artifacts == ()
+        with pytest.raises(PreparationNotRebuilt):
+            run.resume()
+        assert len(solves) == 1
+        while run.result is None:
+            run.resume(rebuild_preparations=True)
+        (evidence,) = {artifact.logical.evidence for artifact in run.prepared_artifacts}
+        result = run.result
+    assert len(solves) == 2 and evidence == (result.phase_record,) and result.phase_error is not None
+
+
+def test_each_phase_pass_binds_the_phases_of_its_own_recipe(monkeypatch):
+    """Plans whose polynomials share a degree but not their coefficients never share phases.
+
+    A phase record is keyed by its recipe, which names the polynomial. In
+    one shared context the Plan for kappa = 2.4 therefore synthesizes its own
+    phases beside those for kappa = 2.2, both of degree 7, while a Plan with
+    the kappa = 2.2 polynomial and another right-hand side reuses them. The
+    circuit built in the shared context equals the one built alone. Analysis
+    takes the residual only from the record that the circuits name, so data
+    holding only another recipe's record leave it unknown, and verification
+    reports no allowance that would need it.
+    """
+    from dataclasses import replace as replace_data
+    from qiskit.quantum_info import Operator
+    from nwqlib.algorithms.qls.verification import QLSVerification
+    from nwqlib.blocks.lowering import _lower_qiskit
+
+    solves = _counted_phase_solves(monkeypatch)
+    plans = [choose(A=np.diag([1.0, 0.5]), b=b, alpha=1.0, kappa=kappa, epsilon_inv=0.1,
+                    block_encoding="dense_dilation")
+             for kappa, b in ((2.2, [1.0, 1j]), (2.2, [1.0, -1.0]), (2.4, [1.0, 1j]))]
+    recipes = [p.reconstruction.phase_recipe for p in plans]
+    assert recipes[0] == recipes[1] and recipes[0].degree == recipes[2].degree == 7
+    assert plans[0].reconstruction.polynomial.coefficients != plans[2].reconstruction.polynomial.coefficients
+    shared = {}
+    built = [_lower_qiskit(p.construction, blocks=p.blocks, method_context=lambda factory, **options: shared)
+             for p in plans]
+    records = shared["qls_phases"]
+    assert len(solves) == 2 and set(records) == {recipes[0].content_id, recipes[2].content_id}
+    assert [c.evidence for c in built] == [(records[r.content_id].identity,) for r in recipes]
+    alone = _lower_qiskit(plans[2].construction, blocks=plans[2].blocks)
+    np.testing.assert_allclose(Operator(built[2].circuit).data, Operator(alone.circuit).data, rtol=0, atol=1e-12)
+
+    result = nwqlib.solve(plans[2])
+    other = nwqlib.solve(plans[0]).data.method_context
+    data = replace_data(result.data, method_context=other)
+    mismatched = plans[2].method.analyze(plans[2], data, settings={})._attach(plans[2], data)
+    assert mismatched.phase_record == result.phase_record and mismatched.phase_error is None
+    assert f"the record {result.phase_record} of the phases of these circuits is unavailable" in str(mismatched)
+    receipt = mismatched.verify(checks=QLSVerification(comparisons=("inverse_relative_error",)))[0]
+    facts = {f.fact.quantity: f.fact.value for f in receipt.applications[0].facts}
+    assert facts["reference.inverse_relative_error.raw_relative_error"].value > 0
+    assert facts["reference.inverse_relative_error.method_allowance"] is None
+    assert facts["reference.inverse_relative_error"] is None
+
+
+def test_a_refused_phase_synthesis_stops_the_first_preparation_before_any_provider_work(
+    tmp_path, monkeypatch, ibm_runtime_spy
+):
+    """A phase target that no synthesis meets refuses at the first preparation, before compilation or a job.
+
+    The offline IBM device stands in for a paid backend. Its adapter's
+    preparation, which compiles and uploads, and its launch are counted, as
+    are the provider's job requests. The solver's own rule refuses the
+    target 1e-30 (a ``ValueError`` that is not a ``ResourceLimitError``),
+    the Plan keeps its identity, and the saved Run holds no phases and no
+    preparation, so no angles remain to be submitted.
+    """
+    from nwqlib._limits import ResourceLimitError
+    from nwqlib.backends import IBMRuntimeBackend
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError
+
+    entered = []
+    for name in ("prepare", "launch"):
+        monkeypatch.setattr(IBMRuntimeBackend, name, lambda *args, _name=name, **kwargs: entered.append(_name))
+    output = NormalizedExpectation(observable=ingest_pauli((("Z", 1.0),), num_qubits=1))
+    selected = nwqlib.plan(LinearSystem(A=np.array([[1.1, 0.1], [0.1, 0.9]]), b=[1.0, 0.25]), output=output,
+                           method=QLS(phase_tol=1e-30, block_encoding="dense_dilation"), shots=100, seed=7)
+    identity = selected.content_id
+    with pytest.raises(_QSPPhaseConvergenceError, match="phase_tol") as refused:
+        nwqlib.prepare(selected, backend=ibm_runtime_spy.connection, directory=tmp_path / "run", progress=False)
+    assert not isinstance(refused.value, ResourceLimitError) and refused.value.evidence.fft_lengths
+    assert entered == [] and ibm_runtime_spy.api.requests == []
+    assert selected.content_id == identity
+    with nwqlib.load_run(tmp_path / "run", backend=ibm_runtime_spy.connection, progress=False) as run:
+        assert run.prepared_artifacts == () and run.trace.events == ()
+        assert not (run._state["method_context"] or {}).get("qls_phases")
 
 
 def test_phase_target_keeps_the_polynomial_and_an_explicit_value_stands():
@@ -236,32 +574,40 @@ def test_phase_target_keeps_the_polynomial_and_an_explicit_value_stands():
     With k = 10 and s about 1.1, the default ``.1*.01/(k s)``, about 9e-5, is far above the preset 1e-12,
     so normal accuracy stops the solver at a residual the preset would refuse. An explicit target stands
     on either side of the default and of the preset, with the same polynomial. At ``epsilon_inv=1e-12``
-    the preset decides, and the phases are those of the solver's own default. A target no attempt can
-    meet still refuses and names the control. A shortcut keeps the preset unless told otherwise.
+    the preset decides, and the phases are those of the solver's own default. Planning fixes each target
+    and the first preparation meets it. A target no attempt can meet plans, and its first preparation
+    refuses and names the control. A shortcut keeps the preset unless told otherwise.
     """
     from nwqlib.subroutines.qsp.phases import solve_wx_qsp_phases
 
     A, b = np.diag([1.0, 0.1]), [1.0, 1.0]
     fields = dict(alpha=1.0, kappa=10.0)
-    default = choose(A=A, b=b, **fields).reconstruction
+    chosen = choose(A=A, b=b, **fields)
+    default = chosen.reconstruction
     k, s = default.polynomial_kappa, default.polynomial.rescale
     assert default.polynomial.residual_check_value <= .01
-    assert default.phase_tolerance == pytest.approx(.1 * .01 / (k * s), rel=1e-15, abs=0)
-    assert 1e-12 < default.phase_error <= default.phase_tolerance
+    assert default.phase_recipe.tolerance == pytest.approx(.1 * .01 / (k * s), rel=1e-15, abs=0)
+    assert 1e-12 < nwqlib.solve(chosen).phase_error <= default.phase_recipe.tolerance
     for explicit in (1e-3, 1e-13):
-        rec = choose(A=A, b=b, phase_tol=explicit, **fields).reconstruction
-        assert rec.polynomial == default.polynomial
-        assert rec.phase_tolerance == explicit and rec.phase_error <= explicit
-    strict = choose(A=A, b=b, epsilon_inv=1e-12, **fields).reconstruction
-    assert strict.phase_tolerance == 1e-12
+        chosen = choose(A=A, b=b, phase_tol=explicit, **fields)
+        assert chosen.reconstruction.polynomial == default.polynomial
+        assert chosen.reconstruction.phase_recipe.tolerance == explicit
+        assert nwqlib.solve(chosen).phase_error <= explicit
+    chosen = choose(A=A, b=b, epsilon_inv=1e-12, **fields)
+    strict = chosen.reconstruction
+    assert strict.phase_recipe.tolerance == 1e-12
+    result = nwqlib.solve(chosen)
+    record = result.data.method_context["qls_phases"][strict.phase_recipe.content_id]
     preset = solve_wx_qsp_phases(tuple(c / strict.polynomial.rescale for c in strict.polynomial.coefficients))
-    assert strict.phase_solution == preset.phases and strict.phase_fft_lengths == preset.evidence.fft_lengths
+    assert tuple(record.phases) == preset.phases and record.fft_lengths == preset.evidence.fft_lengths
+    assert result.phase_record == record.identity and result.phase_error == preset.residual_sup_bound
+    unreachable = choose(A=A, b=b, phase_tol=1e-30, **fields)
     with pytest.raises(ValueError, match="phase_tol") as refusal:
-        choose(A=A, b=b, phase_tol=1e-30, **fields)
+        nwqlib.solve(unreachable)
     assert refusal.value.evidence.coefficient_residual > 1e-30
     shortcut = dict(A=A, b=b, solver="shortcut_native_svp", output=StateVector(normalization="unit", global_phase="modulo_global_phase"))
-    assert choose(**shortcut, **fields).reconstruction.phase_tolerance == 1e-12
-    assert choose(**shortcut, phase_tol=1e-6, **fields).reconstruction.phase_tolerance == 1e-6
+    assert choose(**shortcut, **fields).reconstruction.phase_recipe.tolerance == 1e-12
+    assert choose(**shortcut, phase_tol=1e-6, **fields).reconstruction.phase_recipe.tolerance == 1e-6
 
 
 @pytest.mark.parametrize("q", [1, 2, 3])
@@ -290,7 +636,7 @@ def test_periodic_stencil_and_product_rhs_solve_like_their_dense_arrays(q):
     for problem in (compact, LinearSystem(A=dense, b=b)):
         result = nwqlib.solve(problem, method=QLS(), seed=7)
         assert result.plan.reconstruction.width <= 11
-        assert _relative_error(result.x, expected) <= _relative_error_bound(result.plan.reconstruction) + 1e-9
+        assert _relative_error(result.x, expected) <= _relative_error_bound(result) + 1e-9
 
 
 def test_two_qubit_pauli_a_solves_like_its_matrix():
@@ -310,7 +656,7 @@ def test_two_qubit_pauli_a_solves_like_its_matrix():
     # the polynomial domain. The added 1e-9 allows for statevector rounding.
     for A in (ingest_pauli(terms, num_qubits=2), SparsePauliOp.from_list(list(terms))):
         result = nwqlib.solve(LinearSystem(A=A, b=b), method=QLS(kappa=kappa), seed=7)
-        assert _relative_error(result.x, expected) <= _relative_error_bound(result.plan.reconstruction) + 1e-9
+        assert _relative_error(result.x, expected) <= _relative_error_bound(result) + 1e-9
 
 
 def test_supplied_complex_global_phase_survives_control_inverse_and_archive(tmp_path, monkeypatch):
@@ -576,7 +922,7 @@ def test_samples_follow_the_solution_distribution_in_original_coordinates():
     # sqrt((3 log 2 + log(1/delta))/(2 n)) except with probability delta = 1e-6. The
     # computed direction is within 2 r of x/||x|| in L2 for r = _relative_error_bound,
     # which bounds the total variation distance between the two outcome distributions by 2 r.
-    radius = sqrt((3 * log(2) + log(1e6)) / (2 * n)) + 2 * _relative_error_bound(result.plan.reconstruction)
+    radius = sqrt((3 * log(2) + log(1e6)) / (2 * n)) + 2 * _relative_error_bound(result)
     assert radius < 0.2
     assert 0.5 * np.abs(empirical - [0.6, 0.3, 0.1]).sum() <= radius
     # The sample arrays are Result data, stored in bytes objects whose memory cannot be made writable.
@@ -615,10 +961,21 @@ def test_run_archive_keeps_already_constructed_queries(tmp_path, monkeypatch):
 def test_actual_query_projector_and_phase_populations_match_independent_counts(
     solver, general, a_queries, a_controls, rhs_queries
 ):
-    """Walk actual query calls and compare solver-specific multiplicities, controls and phase
-    counts with independent expectations.
+    """Compare the planned pass and the built circuit with the query, projector and phase counts of the solvers.
+
+    For degree d the pass has d + 1 projector phases J, each with one RZ, two
+    ancilla-conditioned flips and two pair-controlled conjugations, ceil(d/2)
+    forward and floor(d/2) adjoint queries, two pair H and one global phase
+    (docs/mathematics.md and the circuit of ``quantum._program``). A query of
+    a Hermitian inverse calls A once, of a general inverse twice with one
+    control, U^dagger then U, of the native shortcut once with one control
+    and the RHS preparation twice, and of the dilation shortcut twice that.
+    The planned record states the counts with their fixed arguments, the
+    estimate totals them and the built circuit, whose phases preparation
+    synthesizes, holds one instruction per counted call.
     """
-    from nwqlib.ir import BlockCall, Sequence
+    from nwqlib.blocks.lowering import lower_qiskit
+    from nwqlib.ir.expressions import number
 
     selected = choose(
         A=np.array([[1.0, 0.1], [0.0, 0.5]]) if general else np.diag([1.0, 0.5]),
@@ -627,52 +984,37 @@ def test_actual_query_projector_and_phase_populations_match_independent_counts(
         epsilon_inv=0.1,
         block_encoding="dense_dilation",
     )
-    r = selected.reconstruction
-    program = selected.construction.program
-    definitions = {d.id: d.node for d in program.definitions}
-    expressions = {e.id: e.value.value for e in program.expressions}
-    calls = []
-
-    def walk(name):
-        node = definitions[name]
-        if isinstance(node, Sequence):
-            for child in node.children:
-                walk(child)
-        elif isinstance(node, BlockCall):
-            calls.append(
-                (
-                    node.signature,
-                    {
-                        a.parameter: getattr(
-                            expressions[a.value.expression],
-                            "value",
-                            expressions[a.value.expression],
-                        )
-                        for a in node.arguments
-                    },
-                )
-            )
-
-    walk(program.root)
-    query = next(s for s in selected.construction.selections if s.signature.name.startswith("original_A"))
+    d = selected.reconstruction.phase_recipe.degree
+    assert d == selected.reconstruction.degree >= 4
+    (phase_pass,) = (block for block in selected.blocks if block.record.calls)
+    planned = [(call.definition.signature.name, {b.parameter: number(b.value) for b in call.arguments}, call.count)
+               for call in phase_pass.record.calls]
+    query = next(c.definition for c in phase_pass.record.calls if c.definition.signature.name.startswith("original_A"))
     assert query.semantics.base_semantics == selected._native["encoding"].record.semantics
-    aq = [row for row in calls if row[0].startswith("original_A_query")]
-    rhs = [row for row in calls if row[0].startswith("rhs_query")]
-    assert len(aq) == a_queries * r.degree and all(row[0].endswith(f"_c{a_controls}") for row in aq)
-    assert len(rhs) == rhs_queries * r.degree
-    assert sum(name.startswith("rz_") for name, _ in calls) == r.degree + 1
-    assert sum(name.startswith("global_phase") for name, _ in calls) == 1
+    aq = [row for row in planned if row[0].startswith("original_A_query")]
+    assert sum(n for *_, n in aq) == a_queries * d and all(name.endswith(f"_c{a_controls}") for name, *_ in aq)
+    assert sum(n for name, _, n in planned if name.startswith("rhs_query")) == rhs_queries * d
+    count = {name: sum(n for other, _, n in planned if other == name) for name, *_ in planned}
+    assert count["rz_c0_v0"] == d + 1 and count["global_phase_c0_v0"] == 1 and count["h_c0_v0"] >= 2
+    assert count.get("z_c0_v0", 0) == d % 2
+    adjoint = sum(n * args["adjoint"] for _, args, n in aq)
     if general or solver == "shortcut_dilation":
-        assert sum(args["adjoint"] for _, args in aq) == r.degree
-        assert {args["control_state"] for _, args in aq} == {
-            0,
-            1,
-        }  # outer dilation bit precedes fixed-zero augmentation bit
+        assert adjoint == d * a_queries // 2
+        # The outer dilation bit precedes the fixed-zero augmentation bit.
+        assert {args["control_state"] for _, args, _ in aq} == {0, 1}
     else:
-        assert sum(args["adjoint"] for _, args in aq) == r.degree // 2
+        assert adjoint == d // 2 * a_queries
     report = nwqlib.estimate(selected)
-    count = report.quantity("calls").fact.value
-    assert count.numerator / count.denominator == len(calls)
+    total = report.quantity("calls").fact.value
+    # The pass's calls plus the RHS preparation, which for a shortcut sets one or two basis bits.
+    preparation = 1 if solver != "shortcut_dilation" else 2
+    assert total.numerator / total.denominator == sum(n for *_, n in planned) + preparation
+    circuit = lower_qiskit(selected.construction, blocks=selected.blocks).circuit
+    labels = [item.operation.label for item in circuit.data]
+    assert len(labels) == total.numerator / total.denominator
+    # The preparation's instructions come first, then those of the pass.
+    for name in count:
+        assert labels[preparation:].count(name) == count[name]
 
 
 def _supplied_child(circuit, *, ancillas, alpha, error):
@@ -698,23 +1040,23 @@ def _supplied_child(circuit, *, ancillas, alpha, error):
 
 
 def _lowered_forward_query_block(selected):
-    """Lower only the selected forward query of the actual Program and return its encoded block."""
+    """Build only the forward query calls of the actual phase pass and return their encoded block.
+
+    The calls are those of the pass's ``forward`` part, each child built by
+    its own constructor on the wires the pass gives it.
+    """
+    from qiskit import QuantumCircuit
     from qiskit.quantum_info import Operator
-    from nwqlib.blocks.lowering import lower_qiskit
-    from nwqlib.blocks.records import SelectedConstruction
-    from nwqlib.ir import Definition, Sequence as IRSequence
+    from nwqlib.blocks.lowering import _local_method_context
     from nwqlib.subroutines.block_encoding import block_encoding_top_left
 
-    program = selected.construction.program
-    allocations = tuple(d.id for d in program.definitions if d.id.startswith("allocate_"))
-    root = Definition(
-        id="forward_query_only", node=IRSequence(children=(*allocations, "encoding_forward"))
-    )
-    query = SelectedConstruction(
-        program=program.revise(root=root.id, definitions=program.definitions + (root,)),
-        selections=selected.construction.selections,
-    )
-    unitary = Operator(lower_qiskit(query, blocks=selected.blocks).circuit).data
+    (phase_pass,) = (block for block in selected.blocks if block.record.calls)
+    context = _local_method_context()
+    circuit = QuantumCircuit(selected.reconstruction.width)
+    for index, arguments, qubits in phase_pass._payload.forward:
+        child = phase_pass._calls[index]
+        circuit.append(child._constructor(child, arguments, context).to_gate(), qubits)
+    unitary = Operator(circuit).data
     # Pair, signal, child and shortcut ancillas are the low-order wires below the system.
     return block_encoding_top_left(unitary, num_ancillas=selected.reconstruction.coordinates[0])
 
@@ -769,7 +1111,8 @@ def test_shortcut_queries_keep_child_ancillas_complex_block_and_error_premise():
         assert rec.alpha == 2.0 and rec.encoding_error == 0.02
         premises = {
             (s.semantics.base_semantics.alpha, s.semantics.base_semantics.epsilon)
-            for s in selected.construction.selections
+            for selection in selected.construction.selections
+            for s in (selection, *(call.definition for call in selection.calls))
             if s.signature.name.startswith("original_A_query")
         }
         assert premises == {(2.0, 0.02)}
@@ -979,7 +1322,9 @@ def test_preparation_refuses_a_qls_circuit_before_building_it_and_plans_stay_ava
 
     pauli = nwqlib.plan(nwqlib.LinearSystem(A=ingest_pauli([("I", 2.), ("X", .5j)], num_qubits=1), b=[1., 0.]),
                         method=QLS(kappa=4., epsilon_inv=.05), output=nwqlib.NormSquared(), execution="quantum", seed=7)
-    assert {block.record.signature.name: block._native_bytes for block in pauli.blocks}["original_A_query_c1"] is None
+    native = {child.record.signature.name: child._native_bytes for block in pauli.blocks
+              for child in (block, *block._calls)}
+    assert native["original_A_query_c1"] is None
 
 
 @pytest.mark.parametrize("solver,factor_bytes", (("shortcut_native_svp", lambda a: 128*a*a), ("shortcut_dilation", lambda a: 64*(2*a)**2)))
@@ -1001,3 +1346,47 @@ def test_classical_shortcut_admits_the_lapack_workspace_of_its_factorization(sol
     with pytest.raises(ValueError, match="max_bytes"):
         nwqlib.plan(problem, method=QLS(**options, max_bytes=factor_bytes(2*n)), output=output, execution="classical")
     nwqlib.plan(problem, method=QLS(**options, max_bytes=2*factor_bytes(2*n)), output=output, execution="classical")
+
+
+def test_a_collected_repeat_of_a_measured_setting_stops_qls_before_its_next_setting(tmp_path):
+    """QLS analyzes one measurement per setting, so a collected repeat of a measured setting stops the Run at once.
+
+    group_0 is measured directly and joins its setting when the Run resumes, which max_total_circuits=1 then stops
+    before group_1. A collected second measurement of group_0 would make the analysis refuse after group_1 was paid
+    for, so the reopened Run refuses before any preparation or job, and both measurements stay readable. Left
+    uncollected, the same second measurement is an independent acquisition, and the Run measures group_1 once and
+    completes from the first measurement of each setting.
+    """
+    from nwqlib.execution import ExecutionLimits, Run, prepare_experiment, submit_experiment
+
+    selected = _two_setting_plan()
+    first, second = (experiment.name for experiment in selected.experiments)
+
+    def measure_first(run):
+        return submit_experiment(prepare_experiment(selected.resolve(first), run=run), run=run)
+
+    def spent(run):
+        return run.trace.preparations, run.trace.jobs, sum(event.shots for event in run.trace.events)
+
+    with Run(selected, directory=tmp_path / "run", progress=False,
+             limits=ExecutionLimits(max_total_circuits=1)) as run:
+        owned = measure_first(run)
+        assert run.collect(owned)
+        with pytest.raises(ValueError, match="max_total_circuits=1 cannot admit"):
+            run.resume()
+        run.extend_limits(max_total_circuits=3)
+        repeat = measure_first(run)
+        run.save(tmp_path / "uncollected")
+        assert run.collect(repeat)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        with pytest.raises(RuntimeError, match=rf"setting '{first}' has the collected measurement {repeat.attempt} "
+                                               rf"besides its own measurement {owned.attempt}, and QLS analyzes one "
+                                               "measurement per setting"):
+            run.resume()
+        assert spent(run) == (2, 2, 16)
+        assert [run.completed_observation(chunk.attempt) for chunk in (owned, repeat)] == [owned, repeat]
+    with nwqlib.load_run(tmp_path / "uncollected", progress=False) as run:
+        assert run.wait(timeout=4, poll_interval=0) is not None and spent(run) == (3, 3, 24)
+        collected = {chunk.experiment: chunk.attempt for chunk in run.observations.chunks}
+        assert len(run.observations.chunks) == 2 and collected[first] == owned.attempt and second in collected
+        assert run.completed_observation(repeat.attempt).returned_shots == 8

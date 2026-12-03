@@ -35,14 +35,20 @@ class ErrorFrame(Record):
     """What an error value refers to: quantity, metric, unit, scope, conditions and domain.
 
     Every error bound and check carries one, and the frame of a Result's
-    output is `result.plan.error_model.frame`. A value answers a claim only
-    when the two frames are compatible, which
-    requires `quantity`, `metric`, `conditioning` and `domain` to be equal
-    strings, units to agree in symbol and dimension, and scopes in kind
-    and domain. A value for the projected problem or for a zero input therefore
+    output is `result.plan.error_model.frame`. Build one with keyword
+    arguments to state a value you supply. Every field except `domain` is
+    required.
+
+    A value answers a claim only when the two frames are compatible, which
+    requires all of these:
+
+    - `quantity`, `metric`, `conditioning` and `domain` are equal strings
+    - the units agree in symbol and dimension
+    - the scopes agree in kind and domain
+
+    A value for the projected problem or for a zero input therefore
     cannot answer a claim about the target quantity, and missing context is
-    never read as an absence of conditions. Build one with keyword arguments
-    to state a value you supply. Every field except `domain` is required.
+    never read as an absence of conditions.
 
     Attributes:
         quantity: Required. Name of the quantity the error describes.
@@ -307,15 +313,26 @@ def _rational(value):
 class TargetReference(Record):
     """A reference value of the target that sets the scale of a relative criterion.
 
-    Pass it as `reference=` to `Result.assess(relative_tolerance=...)`. For
-    the criterion `|error| <= r*|target|`, a proved lower bound
-    `L <= |target|` gives the sufficient threshold `r*L`, and an exact
-    nonzero target gives `r*|target|`. An upper bound on the magnitude or an
-    observed estimate gives none, and neither does a reference whose failure
-    probability is unknown or whose evidence is not witnessed proved or
-    certified support. The reference's failure probability joins the union
-    bound of the assessment. Build it with keyword arguments. All three
-    fields are required.
+    Pass it as `reference=` to `Result.assess(relative_tolerance=...)`.
+    Build it with keyword arguments. All three fields are required.
+
+    For the criterion `|error| <= r*|target|`, the reference sets the
+    threshold as follows:
+
+    - A proved lower bound `L <= |target|` gives the sufficient threshold
+      `r*L`.
+    - An exact nonzero target gives `r*|target|`.
+
+    These references give no threshold:
+
+    - an upper bound on the magnitude
+    - an observed estimate
+    - a reference whose failure probability is unknown
+    - a reference whose evidence is not witnessed proved or certified support
+
+    Evidence is witnessed when it names the record of the computation that
+    produced the value (see [`Evidence`][nwqlib.evidence.Evidence]). The
+    reference's failure probability joins the union bound of the assessment.
 
     Attributes:
         relation: Required. `"exact_target"`, `"magnitude_lower_bound"` or
@@ -354,9 +371,9 @@ class TargetReference(Record):
 class ErrorTerm(Record):
     """One error source of an [`ErrorModel`][nwqlib.evidence.error_model.ErrorModel], already propagated into the output's frame.
 
-    Methods build these. `role` is independent of the value's availability
-    and evidence, and `coverage` cannot remove another required source of
-    the model. The fields below are read-only.
+    Methods build these. The `role` does not depend on the availability or
+    the evidence of the value. The `coverage` cannot remove another required
+    source of the model. The fields below are read-only.
 
     Attributes:
         name: Name of the source, equal to `fact.fact.quantity`.
@@ -427,6 +444,9 @@ class ClaimAssessment(Record):
       INCONCLUSIVE, not evidence that the error exceeds the tolerance.
     - `NOT_APPLICABLE`: a `component="sampling"` criterion on an error model
       that lists no sampling source.
+
+    Evidence is witnessed when it names the record of the computation that
+    produced the value (see [`Evidence`][nwqlib.evidence.Evidence]).
 
     The bounds are added by the triangle inequality and their failure
     probabilities by the union bound, with the assumptions stated under
@@ -578,16 +598,27 @@ class ErrorModel(Record):
           `sum_k delta_k <= 1 - c`, and an unknown `delta_k` makes the total
           unknown.
 
-        PASS also requires the sum to be at most the threshold and every
-        covered bound to apply at the assessed point, carry no open
-        assumption and have witnessed `proved_relation` or `certified_bound`
-        evidence for a subject of the context. Numerical estimates,
-        observations and assertions never qualify, however small their
-        value. `component="sampling"` assesses that contribution only, so
-        missing hardware, preparation or model terms cannot give it
-        total-error coverage. A model that lists no sampling source, as QLS
-        and QHD do with exact readout, has no sampling contribution to bound,
-        so that criterion is NOT_APPLICABLE rather than missing.
+        PASS also requires the sum to be at most the threshold, and every
+        covered bound to do all of these:
+
+        - apply at the assessed point
+        - carry no open assumption
+        - have witnessed `proved_relation` or `certified_bound` evidence for
+          a subject of the context
+
+        Evidence is witnessed when it names the record of the computation
+        that produced the value (see [`Evidence`][nwqlib.evidence.Evidence]).
+        Numerical estimates, observations and assertions never qualify,
+        however small their value.
+
+        `component="sampling"` assesses that contribution only, so missing
+        hardware, preparation or model terms cannot give it total-error
+        coverage. A model that lists no sampling source has no sampling
+        contribution to bound, so that criterion is NOT_APPLICABLE rather
+        than missing. With exact readout, which is computed without shot
+        sampling, subject to numerical rounding, the quantum linear-system
+        solver (QLS) and quantum Hamiltonian descent (QHD) list no sampling
+        source.
 
         Args:
             accuracy (Accuracy): The criterion.
@@ -610,11 +641,15 @@ class ErrorModel(Record):
         Raises:
             TypeError: If `accuracy`, `context` or `reference` has another
                 type.
-            ValueError: If the context belongs to another Problem or circuit
-                description, a supplied fact names no source or repeats one,
-                a bound does not apply in its frame or is a negative
-                additive bound, `absolute_fallback` is not positive or
-                lacks a relative criterion.
+            ValueError: If one of these holds:
+
+                - the context belongs to another Problem or circuit
+                  description
+                - a supplied fact names no source or repeats one
+                - a bound does not apply in its frame or is a negative
+                  additive bound
+                - `absolute_fallback` is not positive or lacks a relative
+                  criterion
         """
         if type(accuracy) is not Accuracy or type(context) is not AssessmentContext:
             raise TypeError("assessment requires Accuracy and its actual AssessmentContext")
@@ -873,9 +908,9 @@ class CheckDomain(Record):
         roundoff_tolerance: Default `0.0`, exact comparison. Absolute window
             at each end, in the check's unit. A value outside the range by
             at most this amount is compared at the end, and its raw value
-            stays in the fact. The code that sets a nonzero window must
-            justify its scale, because a number alone does not bound
-            rounding error. The built-in checks of nonnegative errors use
+            stays in the fact. A nonzero window needs a justified scale,
+            because a number alone does not bound rounding error. The
+            built-in checks of nonnegative errors use
             zero.
 
     Raises:
@@ -912,9 +947,9 @@ class CheckSpec(Record):
         frame: The [`ErrorFrame`][nwqlib.evidence.error_model.ErrorFrame] of
             the checked value.
         domain: The [`CheckDomain`][nwqlib.evidence.error_model.CheckDomain]
-            of valid values. The threshold compares a valid value and does
-            not define the domain, and the domain does not depend on how the
-            metric is named.
+            of valid values. The threshold is compared with a valid value.
+            It does not define the domain, and the domain does not
+            depend on how the metric is named.
         source: Versioned `Source` of the routine that computes the value.
         options_id: Content hash of the options record that selected the
             check, or `None` for a check of a supplied value.
@@ -996,9 +1031,11 @@ def assemble_check(check: CheckSpec, *, artifact_id: str, fact: FramedFact | Non
         outcome (CheckAssessment): The status and reason.
 
     Raises:
-        ValueError: If the fact names another quantity or frame, was
-            produced by other options or for another check, lies outside
-            the check's domain.
+        ValueError: If the fact does one of these:
+
+            - names another quantity or frame
+            - was produced by other options or for another check
+            - lies outside the check's domain
     """
     return _assemble_check(check, artifact_id=artifact_id, fact=fact, context=None)
 
@@ -1088,18 +1125,20 @@ class Certificate(Record):
 
     Build it with keyword arguments from an assessment, for example
     `Certificate(plan_id=result.plan_id, result_id=result.content_id,
-    assessment=result.assess(absolute_tolerance=1e-6), checks=())`, then
+    assessment=result.assess(absolute_tolerance=1e-6), checks=())`. Then
     attach the `facts` that `Result.verify` returned with `with_verification`
     (see [Keep an assessment and its checks
     together](evidence.md#keep-an-assessment-and-its-checks-together)). All four fields
-    are required. Checks and the assessment stay separate, so a check that
-    passes its own threshold does not change an INCONCLUSIVE assessment.
+    are required.
+
+    Checks and the assessment stay separate, so a check that passes its own
+    threshold does not change an INCONCLUSIVE assessment.
 
     Attributes:
         plan_id: Required. Content hash of the Result's Plan.
         result_id: Required. Content hash of the Result.
         assessment: Required. The [`ClaimAssessment`][nwqlib.evidence.error_model.ClaimAssessment]
-            of that Result.
+            of the Result that `result_id` names.
         checks: Required. Completed checks as
             [`CheckAssessment`][nwqlib.evidence.error_model.CheckAssessment]
             records, `()` to start.
@@ -1119,11 +1158,14 @@ class Certificate(Record):
 
         Nothing is verified or assessed again. Each fact from a verification
         must come from these same `options`, compared by their complete
-        content hash, and answer the check it records. The hash covers every
-        field and the revision history (`parent_id`), so keep the options
-        object you passed to `Result.verify`, or its saved JSON. Changing any
-        option, even only a threshold, needs a new `Result.verify` call with
-        the new options, because the old `facts` were never produced for it.
+        content hash, and answer the check it records.
+
+        Keep the options object you passed to `Result.verify`, or its saved
+        JSON, because the hash covers every field and the revision history
+        (`parent_id`). Changing any option, even only a threshold, needs a new
+        `Result.verify` call with the new options, because the old `facts`
+        were never produced for it.
+
         An attached check replaces an earlier check of the same `CheckSpec`.
 
         Args:

@@ -9,7 +9,20 @@ from nwqlib.operators.access import _check_bytes
 from nwqlib.operators.inputs import _distinct_pauli_input
 from nwqlib.operators._pauli import pauli_coefficient_masks
 from nwqlib.problems.inputs import ingest_vector, ingest_product, state_input
-from nwqlib.problems.records import Eigenproblem, Eigenvalue
+from nwqlib.problems.records import ActiveSpaceProblem, Eigenproblem, Eigenvalue
+
+
+def other_problem(message, problem):
+    """Return the refusal ``message`` of an eigen Method, naming QSCI when the Problem is an ActiveSpaceProblem."""
+    if type(problem) is ActiveSpaceProblem:
+        message += "; use QSCI for an ActiveSpaceProblem"
+    return ApplicabilityError(message)
+
+
+def require_eigenproblem(problem, output):
+    """Refuse every Problem and output except Eigenproblem and Eigenvalue, before any field of the Problem is read."""
+    if type(problem) is not Eigenproblem or type(output) is not Eigenvalue:
+        raise other_problem("this method requires Eigenproblem and Eigenvalue", problem)
 
 
 # Largest dense dimension converted to Pauli terms without an explicit
@@ -147,8 +160,7 @@ def eigen_operator(
     trace(A)/d equals lambda_min, that is, when A is a multiple of the
     identity.
     """
-    if type(problem) is not Eigenproblem or type(output) is not Eigenvalue:
-        raise ApplicabilityError("this method requires Eigenproblem and Eigenvalue")
+    require_eigenproblem(problem, output)
     operator = problem.A
     if not as_pauli:
         if operator.reference.representation not in ("pauli", "dense", "csr", "csc"):

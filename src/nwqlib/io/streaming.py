@@ -18,18 +18,19 @@ _CHUNK_BYTES = 65536
 class QasmWriteReceipt(Record):
     """The record of a completed OpenQASM 3 file or stream: what was written, its layouts and counts.
 
-    `write_qasm3` and `write_qasm3_file` return it, and
+    `write_qasm3` and `write_qasm3_file` return it.
     [`materialize_qasm3_file`][nwqlib.io.materialization.materialize_qasm3_file]
-    imports its written file. The fields below are read-only. The text describes
-    one circuit template. Writing it runs nothing and collects no observation.
-    The counts are syntactic. They count no shots, gate synthesis or SDK
-    memory, and they are not hardware estimates.
+    imports its written file. The fields below are read-only.
+
+    The text describes one circuit template. Writing it runs nothing and
+    collects no observation. The counts are syntactic. They count no shots,
+    gate synthesis or SDK memory, and they are not hardware estimates.
 
     Attributes:
         construction_id: Content hash (`content_id`) of the written
-            construction. `materialize_qasm3_file` refuses a receipt whose
-            `construction_id` is not the `content_id` of the construction
-            passed with it.
+            construction. The function `materialize_qasm3_file` rejects a
+            receipt whose `construction_id` is not the `content_id` of the
+            construction passed with it.
         subset: `"nwqlib.direct-qasm3.v1"`, the supported subset of OpenQASM 3.0
             with `stdgates.inc`.
         angle_convention: `"binary64-repr"`, meaning that each angle is the
@@ -39,12 +40,14 @@ class QasmWriteReceipt(Record):
         quantum_layout: `(original name, generated name, width)` of each quantum
             register, in declaration order. Qubit index 0 is the least
             significant bit.
-        classical_layout: The same for each classical register.
-        batch_repetitions: Repetitions of the measurement batch, kept here and
-            not written as a loop, or `None`.
+        classical_layout: `(original name, generated name, width)` of each
+            classical register, as for `quantum_layout`.
+        batch_repetitions: Repetitions of the measurement batch
+            ([`MeasurementBatch`][nwqlib.ir.records.MeasurementBatch]), kept
+            here and not written as a loop, or `None`.
         observation_kind: Observation kind of the batch, or `None`.
         setting_label: Label of the one written setting, or `None`.
-        bytes_written: Bytes of text written, punctuation included.
+        bytes_written: Bytes of text written, including punctuation.
         emitted_instructions: Gate, measurement and reset statements written,
             counting a definition body once for each time it appears in the text.
         expanded_operations: Primitive gates plus one per measured or reset bit,
@@ -92,7 +95,7 @@ class QasmWriteError(RuntimeError):
     """Raised when writing OpenQASM 3 text fails after the construction was checked.
 
     `prefix` is the [`QasmPrefix`][nwqlib.io.streaming.QasmPrefix] of the text
-    already delivered, and `__cause__` is the original failure. `secondary`
+    already delivered. `__cause__` is the original failure. `secondary`
     holds the failures of closing or cleaning up, in the order they occurred.
     `temporary` names the temporary file of `write_qasm3_file` that could not be
     removed, or is `None`.
@@ -391,10 +394,12 @@ def write_qasm3(construction, sink, *, cancel=None) -> QasmWriteReceipt:
     measurement and reset, and at most one batch setting. Other constructions,
     such as generic state preparation or Pauli SELECT blocks, are rejected before
     any text is written. The text grows with the construction, not with the
-    count of a `Repeat`, which it writes as one loop. The sink's `write` must
-    return a positive integer no larger than the buffer offered, and a partial
-    write is completed before more text is produced. Cancellation is checked
-    between writes, so a blocking write cannot be interrupted.
+    count of a `Repeat`, which it writes as one loop.
+
+    The sink's `write` must return a positive integer no larger than the
+    buffer offered. A partial write is completed before more text is
+    produced. Cancellation is checked between writes, so a blocking write
+    cannot be interrupted.
 
     Args:
         construction (SelectedConstruction): The
@@ -405,7 +410,7 @@ def write_qasm3(construction, sink, *, cancel=None) -> QasmWriteReceipt:
             result stops the write and raises `QasmWriteError`.
 
     Returns:
-        receipt (QasmWriteReceipt): The receipt, with
+        receipt (QasmWriteReceipt): The write record, with
             `completion="stream"`.
 
     Raises:
@@ -424,10 +429,11 @@ def write_qasm3_file(construction, path, *, cancel=None) -> QasmWriteReceipt:
     """Write a Plan's circuit (`plan.construction`) as an OpenQASM 3 file, replacing the destination only when the write is complete.
 
     It writes the text as [`write_qasm3`][nwqlib.io.streaming.write_qasm3] does,
-    into a temporary file in the destination's directory, and replaces the
-    destination only after the text and its `QasmWriteReceipt` are complete. On failure or
-    cancellation it removes the temporary file and leaves an existing destination
-    unchanged. It calls no `fsync`, so the file may not survive a power loss.
+    into a temporary file in the destination's directory. It replaces the
+    destination only after the text and its `QasmWriteReceipt` are complete.
+    On failure or cancellation it removes the temporary file and leaves an
+    existing destination unchanged. It calls no `fsync`, so the file may not
+    survive a power loss.
 
     Args:
         construction (SelectedConstruction): The
@@ -438,7 +444,7 @@ def write_qasm3_file(construction, path, *, cancel=None) -> QasmWriteReceipt:
             result stops the write and raises `QasmWriteError`.
 
     Returns:
-        receipt (QasmWriteReceipt): The receipt, with
+        receipt (QasmWriteReceipt): The write record, with
             `completion="file"`.
 
     Raises:

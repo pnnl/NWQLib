@@ -5,6 +5,13 @@ that analysis uses. validate_selection checks that they belong to the
 original inputs, lie in their mathematical domains and request consistent
 shot counts. QPESample and QPEAnalysis hold the reduced ancilla means and the
 estimate.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Granade, C., & Wiebe, N. (2022). Using random walks for iterative phase estimation.
+    arXiv:2208.04526v1
 """
 
 
@@ -443,13 +450,15 @@ class QPEReconstruction(Record):
 
 
 class QCELSFit(Record):
-    """Outcome of the QCELS finite search. There is no statistical uncertainty model.
+    """Outcome of the finite search of a QCELS fit.
+
+    There is no statistical uncertainty model.
 
     Attributes:
         objective: Always the amplitude-eliminated complex least squares.
         effective_grid: Grid size `G = max(grid_size, 8*span + 1)` on
-            `[-pi, pi)`, with `grid_size` the requested setting and `span`
-            the largest minus the smallest power.
+            `[-pi, pi)`, with `grid_size` the requested option value and
+            `span` the largest minus the smallest power.
         evaluations: Objective evaluations performed, at most `65*G`: the
             grid points and 64 golden-section evaluations for each local
             minimum of the grid.
@@ -466,9 +475,10 @@ class QCELSFit(Record):
 
 
 class QPEInterval(Record):
-    """Nominal model interval of one estimator, not a composed uncertainty or coverage bound.
+    """Nominal model interval of one estimator.
 
-    Only RWPE produces one, from its Gaussian model.
+    Only RWPE produces one, from its Gaussian model. The interval is not a
+    composed uncertainty or coverage bound.
 
     Attributes:
         low: Lower endpoint in ``frame``.
@@ -769,7 +779,7 @@ class RWPEGaussian(Record):
         mean: Posterior mean of the unwrapped phase in radians.
         standard_deviation: Posterior width in radians,
             `prior_std*((e-1)/e)**(k/2)` after k processed steps (Granade and
-            Wiebe, arXiv:2208.04526v1, Eq. (7b)).
+            Wiebe (2022), Eq. (7b)).
     """
 
     mean: Real
@@ -779,10 +789,13 @@ class RWPEGaussian(Record):
 class QPEExposure(Record):
     """Requested and received shots of one SPE or RFE query measured with counts.
 
+    A query is one planned quadrature of z_p at one power, with the setting
+    that observes it.
+
     Attributes:
         experiment: Query name. Its power and quadrature are those of the
-            Plan's query, and the content hashes of its counts are the
-            `contributions` of its samples.
+            query in the [Plan](../../glossary.md#plan), and the content
+            hashes of its counts are the `contributions` of its samples.
         multiplicity: Number m of random draws of this query's power.
         requested: Requested shots ``plan.shots * m``.
         received: Shots returned, 1 <= received <= requested.
@@ -798,31 +811,51 @@ class QPEAnalysis(Result):
     """Eigenvalue or eigenphase estimate from a QPE method, with the samples behind it.
 
     [`solve`][nwqlib.scientist.solve] returns it for `QCELS`, `SPE`, `RFE`
-    and `RWPE`, and `load_result` reopens a saved one. The answer is
-    `value`: the eigenvalue in the operator's unit for an `Eigenvalue`
-    output, or the eigenphase in turns, in [0, 1), for an `Eigenphase`
-    output. The phase is defined by
+    and `RWPE`, and `load_result` reopens a saved one. The fields below are
+    read-only. The fields of [`Result`][nwqlib.core.analysis.Result] are
+    present too.
+
+    The answer is `value`, which is the eigenvalue in the operator's unit
+    for an `Eigenvalue` output, or the eigenphase in turns, in [0, 1), for
+    an `Eigenphase` output. The phase is defined by
     `U v = exp(2*pi*i*phase) v`, and for a Hamiltonian `U = exp(-i*tau*H)`,
     so the eigenvalue includes the minus sign of that conversion.
     `estimator_value` is None, and `complete` is False, when no estimate was
-    identified. Only RWPE reports an interval, the nominal 95-percent
-    interval of its Gaussian model. The estimate concerns the eigenvalues
-    present in the prepared state and does not identify the ground state.
+    identified.
+
+    Only RWPE reports an interval, the nominal 95-percent interval of its
+    Gaussian model. The estimate concerns the eigenvalues present in the
+    prepared state and does not identify the ground state.
+
     `print(result)` shows the estimate with these limits, and
     `result.analyze(grid_size=...)` reanalyzes QCELS or SPE from the same
-    samples. The fields below are read-only. The fields of
-    [`Result`][nwqlib.core.analysis.Result] are present too. This Result's
-    construction and uncertainty refer to the original Plan, and the
-    preparation records of the contributing observations, the saved records
-    of the circuits or classical routines as they were built, list the
-    points that were run.
+    samples.
+
+    The construction and uncertainty of this Result refer to the original
+    [Plan](../../glossary.md#plan). The
+    [preparation records](../../glossary.md#preparation-record) of the
+    contributing observations, the saved records of the circuits or
+    classical routines as they were built, list the points that were run.
+
+    `rfe_coordinate_variance_upper`. Conditional on the drawn schedule and
+    outcome-independent received counts, the field value A bounds the shot
+    variance of each real and imaginary coordinate of the sampled Fourier
+    coefficients, in units of squared ancilla expectation, under independent
+    stationary shots. The value A excludes the random-draw term and gives no
+    energy confidence interval.
+
+    For SPE, ``4*S**2*A`` bounds the conditional shot variance of its
+    sampled filtered CDF at any fixed evaluation point, where S is the sum of
+    the magnitudes of the positive-frequency filter coefficients.
 
     Attributes:
         estimator: `"qcels"`, `"spe"`, `"rfe"` or `"rwpe"`.
         estimator_value: Estimator output: energy in operator units for a
-            Hamiltonian, or principal eigenphase in radians for a unitary.
-            None when no estimate was identified.
-        phase_turns: Eigenphase of U in turns, in [0, 1).
+            Hamiltonian, or signed eigenangle in radians in [-pi, pi) for
+            a unitary. None when no estimate was identified.
+        phase_turns: Eigenphase of U in [0, 1) turns. For energy E and
+            time step tau it is `(-tau*E/(2*pi)) mod 1`. For a signed
+            unitary angle theta it is `(theta/(2*pi)) mod 1`.
         interval: Nominal model interval, RWPE only.
         samples: Reduced ancilla means, one per measured value.
         missing: Names of planned queries without data. For QCELS, SPE
@@ -851,17 +884,9 @@ class QPEAnalysis(Result):
             ``A = sum_u (m_u/M)**2 max(1/n_uR, 1/n_uI)`` of the received shot
             counts, rounded up to binary64. Here u indexes distinct drawn
             powers, ``m_u`` is a power's draw multiplicity, M is the total
-            number of draws, and ``n_uR`` and
-            ``n_uI`` are its positive received real- and imaginary-query shot counts.
-            Conditional on the drawn schedule and outcome-independent received
-            counts, A bounds the shot variance of each real and imaginary
-            coordinate of the sampled Fourier coefficients, in units of squared
-            ancilla expectation, under independent stationary shots. For SPE,
-            ``4*S**2*A`` bounds the conditional shot variance of its sampled
-            filtered CDF at any fixed evaluation point, where S is the sum of
-            the magnitudes of the positive-frequency filter coefficients.
-            It excludes the random-draw term and gives no energy confidence
-            interval.
+            number of draws, and ``n_uR`` and ``n_uI`` are its positive
+            received real- and imaginary-query shot counts. See
+            `rfe_coordinate_variance_upper` above.
     """
 
     estimator: Literal["qcels", "spe", "rfe", "rwpe"]
@@ -1155,17 +1180,42 @@ class QPEVerification(Record):
     Build it with keyword arguments, for example
     `QPEVerification(tolerance=1e-3)`, and pass it to
     `result.verify(checks=...)`. `tolerance` is the only required argument.
+
     The check computes a nominal reference spectrum of the estimator's
     target Hamiltonian H or unitary U and uses QR to orthonormalize the
     eigenvectors of each numerical spectral cluster. The projector is onto
     the span of those eigenvectors, and its prepared-state weight is compared
     with `minimum_overlap`. SPE compares the lowest spectral cluster, and
     the other estimators compare the cluster with the largest prepared-state
-    weight. It returns `(receipt, facts)`, a record of the check and the facts
-    that compare `component_error` with `tolerance` and
+    weight.
+
+    The check returns `(receipt, facts)`, a record of the check and the
+    [error evidence](../../glossary.md#error-evidence) that compares
+    `component_error` with `tolerance` and
     ``overlap_deficit = max(0, minimum_overlap - weight)`` with zero.
     Numerical grouping does not prove degeneracy. The check runs on
     explicit dense data only, with no automatic Pauli expansion.
+
+    `group_atol`. Its unit and its default depend on the target:
+
+    - For a Hamiltonian target it is in the energy unit of the
+      [Problem](../../glossary.md#problem) and compares eigenvalues of H,
+      and `None` uses `1e-8*(E_max - E_min)`,
+      which scales with the units of H and does not change under `H + cI`.
+      A spectrum with a single value then has tolerance 0 and forms one
+      cluster.
+    - For a unitary target it is in radians and compares the principal
+      differences of eigenphase angles, and `None` uses `1e-8`.
+
+    The tolerance does not follow the output unit, so an `Eigenphase` output
+    of a Hamiltonian still groups by energy. The record reports the
+    tolerance used as the fact `group_tolerance`.
+
+    The fact `estimated_resolved` is 0 when that tolerance is at or below
+    the rounding scale `D*2**-53*max|E|` of the D eigenvalues, where rounding
+    may have split a degenerate eigenspace. This scale is a heuristic and no
+    LAPACK error bound, so 0 does not prove a split and 1 does not prove the
+    clusters right. Pass `group_atol` to choose an absolute tolerance there.
 
     Attributes:
         tolerance: Required, nonnegative. Largest allowed component
@@ -1174,21 +1224,7 @@ class QPEVerification(Record):
             distance for an `Eigenphase` output.
         group_atol: Default `None`, nonnegative. Absolute tolerance for
             numerical spectral clustering, in the unit of the compared
-            eigenvalues. For a Hamiltonian target it is in the Problem's
-            energy unit and compares eigenvalues of H, and `None` uses
-            `1e-8*(E_max - E_min)`, which scales with the units of H and does
-            not change under `H + cI`. A spectrum with a single value then
-            has tolerance 0 and forms one cluster. For a unitary target it is
-            in radians and compares the principal differences of eigenphase
-            angles, and `None` uses `1e-8`. It does not follow the output
-            unit, so an `Eigenphase` output of a Hamiltonian still groups by
-            energy. The record reports the tolerance used as the fact
-            `group_tolerance`. The fact `estimated_resolved` is 0 when that
-            tolerance is at or below the rounding scale `D*2**-53*max|E|` of
-            the D eigenvalues, where rounding may have split a degenerate
-            eigenspace. This scale is a heuristic and no LAPACK error bound,
-            so 0 does not prove a split and 1 does not prove the clusters
-            right. Pass `group_atol` to choose an absolute tolerance there.
+            eigenvalues. See `group_atol` above.
         minimum_overlap: Default `None`, which uses SPE's declared eta, or
             0.9 for the other estimators. Required projector weight, in
             [0, 1].
@@ -1207,7 +1243,8 @@ class QPEVerification(Record):
             of each step: the eigendecomposition, counted only when it is
             computed and not reused, and the QR and projection of all
             clusters at their actual sizes. Each step is compared before it
-            runs. A refusal names the step and the limit it exceeds.
+            runs. A refusal names the step and the limit it exceeds. Work
+            units are defined in the [glossary](../../glossary.md#work-units).
     """
 
     tolerance: Nonnegative

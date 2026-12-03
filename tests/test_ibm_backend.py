@@ -225,7 +225,7 @@ def test_later_pub_failure_preserves_prior_result_and_skips_its_decode_on_resume
             assert (
                 "shot cap" in str(caught.value)
                 if primitive == "sampler"
-                else "finite and nonnegative" in str(caught.value)
+                else "estimate must be finite" in str(caught.value)
             )
         prior = run.completed_observation(receipt.items[1].attempt)
         assert prior.job == receipt.locator.job_id and prior.chunk == "1"
@@ -603,6 +603,86 @@ def test_sampler_decode_admits_the_join_and_pair_array_bound(
         run.close()
 
 
+def test_sampled_qpe_distinguishes_cloud_pubs_but_refuses_a_second_read_as_new_data(tmp_path, runtime_api):
+    """The offline SDK returns an opaque sampling stream, multiple PUBs and a repeated job ID."""
+    from dataclasses import replace
+    from nwqlib.algorithms.qpe import QCELS
+    from nwqlib.problems import Eigenproblem
+
+    runtime_api.backend.configuration().simulator = True
+    backend = runtime_api.connection.revise(initial_layout=(0, 1))
+    choice = nwqlib.plan(Eigenproblem(A=np.diag([0.2, 0.7])),
+                         method=QCELS(initial_state=[1, 0], tau=1, num_times=2, max_time=1),
+                         shots=4, seed=7)
+    path = tmp_path / "sampled-qpe"
+    with Run(choice, backend=backend, directory=path) as run:
+        handles = tuple(prepare(choice.resolve(experiment.name), run=run) for experiment in choice.experiments)
+        assert all(handle.record.counts_sampling.kind == "unknown" for handle in handles)
+        submit_detached(handles, run=run)
+    runtime_api.api.status = "COMPLETED"
+    with load_run(path, backend=backend) as run:
+        for chunk in refresh_submissions(run=run):
+            run.collect(chunk)
+        analysis = run.plan.method.analyze(run.plan, run.data, settings={})
+        assert {s.experiment: (s.zeros, s.ones) for s in analysis.samples} == {
+            exp.name: ((3, 1) if index == 0 else (1, 3)) for index, exp in enumerate(choice.experiments)
+        }
+        assert len(run.trace.submissions) == 1
+        assert "independent" in " ".join(run.plan.assumptions)
+        with pytest.raises(ValueError, match="identified source"):
+            run.plan.method.analyze(run.plan, replace(run.data, receipts=()), settings={})
+
+        # The offline executor returns the original job and PUB 0 again,
+        # even though NWQLib has a new submission, preparation and attempt.
+        repeated = prepare(choice.resolve(choice.experiments[0].name), run=run)
+        submit_detached((repeated,), run=run)
+        for chunk in refresh_submissions(run=run):
+            run.collect(chunk)
+        assert len(run.observations.chunks) == len(handles) + 1
+        with pytest.raises(ValueError, match="one frozen counts source"):
+            run.plan.method.analyze(run.plan, run.data, settings={})
+
+
+def test_cloud_expectation_keeps_marginal_beta_means_for_two_parities_of_one_pub(tmp_path, runtime_api, monkeypatch):
+    """A single measured bit string fixes both parity counts without specifying their joint posterior."""
+    from nwqlib.evidence.binary import BinaryInferenceOptions
+    from test_expectation_inference import make_choice
+    import sys
+
+    runtime_api.backend.configuration().simulator = True
+    runtime_api.api.status = "COMPLETED"
+    monkeypatch.setattr(sys.modules[__name__], "counts_outcomes", lambda *args: np.full(args[-1], 2))
+    backend = runtime_api.connection.revise(initial_layout=(0, 1))
+    selected = make_choice(terms=(("IZ", .25), ("ZI", .75)), q=2, shots=64)
+    with nwqlib.submit(nwqlib.prepare(selected, backend=backend, directory=tmp_path/"run")) as run:
+        original = run.wait(timeout=2, poll_interval=0)
+        assert original.value == -.5 and original.data.receipts[0].counts_sampling.kind == "unknown"
+        saved = original.save(tmp_path/"result")
+    result = nwqlib.load_result(saved)
+    assert result.statistics.fixed_time and result.statistics.variance is None
+    explicit = result.analyze(inference=BinaryInferenceOptions(method="hoeffding", sampling_model="iid_bernoulli"))
+    radius = np.sqrt(2 * np.log(2 / (.05 / 2)) / 64)
+    assert explicit.statistics.fixed_time and explicit.statistics.interval.status == "conditional"
+    assert (explicit.statistics.interval.lower, explicit.statistics.interval.upper) == pytest.approx(
+        (-.5 - .25 * radius, -.5 + .75 * radius), abs=2e-15, rel=0)
+    assert explicit.statistics.variance.value.fact.value.numerator == 0
+    for independent in (False, True):
+        analysis = result.analyze(inference=BinaryInferenceOptions(method="beta", sampling_model="iid_bernoulli",
+                                                                   independent_populations=independent))
+        stats = analysis.statistics
+        assert analysis.value == pytest.approx(-16/33, abs=1e-15, rel=0)
+        assert stats.raw_value == -.5
+        assert [p.point for p in stats.populations] == pytest.approx([64/66, -64/66], abs=1e-15, rel=0)
+        assert stats.variance is None and "joint posterior" in stats.variance_unavailable
+        assert stats.fixed_time and stats.interval.status == "unavailable" and "joint posterior" in stats.interval.reason
+        assert all(p.interval.status == "conditional" for p in stats.populations)
+        positive = stats.populations[0].interval
+        assert (positive.lower, positive.upper) == pytest.approx(
+            (2 * (.05 / 4)**(1 / 65) - 1, 2 * (1 - .05 / 4)**(1 / 65) - 1), abs=2e-15, rel=0)
+        assert not analysis.facts
+    assert len(runtime_api.requests) == runtime_api.api.reads == 1
+
+
 def counts_selection():
     return nwqlib.plan(problem(), method=ExpectationMethod(), shots=4, seed=7)
 
@@ -619,6 +699,8 @@ def estimate_selection(coefficient=1.0, state=None):
     pytest.param('{"resilience_level":2}', 2, False, id="level-2"),
     pytest.param('{"resilience_level":2,"resilience":{"zne_mitigation":true}}', 1, False, id="zne-on"),
     pytest.param('{"resilience_level":1,"resilience":{"zne_mitigation":false}}', None, True, id="zne-off-spread"),
+    pytest.param('{"resilience_level":0,"resilience":{"zne_mitigation":true,'
+                 '"zne":{"noise_factors":[1,3],"extrapolator":"linear"}}}', 3, True, id="zne-two-factor"),
 ])
 def test_estimator_weighted_observable_layout_uncertainty_and_saved_resume(
     tmp_path, monkeypatch, runtime_api, options, reason, spread
@@ -717,10 +799,17 @@ def test_estimator_weighted_observable_layout_uncertainty_and_saved_resume(
         else:
             assert estimate.standard_error is None and estimate.uncertainty_unavailable == _ESTIMATE_REASONS[reason]
             assert view["standard_error"] is None and view["uncertainty_unavailable"] == _ESTIMATE_REASONS[reason]
-        if spread:
+        if spread and reason is None:
             assert estimate.standard_error != sdk["ensemble_standard_error"]
         provider = json.loads(estimate.provider_metadata_json)
-        assert provider["reported_data"]["stds"] == sdk["stds"]
+        if reason == 3:
+            # Two noise factors determine a linear fit, with no degrees of freedom
+            # for the SDK's covariance estimate. Only the intercept is usable.
+            assert np.isfinite(sdk["evs"]) and np.isposinf(sdk["stds"])
+            assert provider["reported_data"]["stds"] == "inf"
+            assert result.assess(component="sampling", absolute_tolerance=0.1, confidence=0.95).status == "INCONCLUSIVE"
+        else:
+            assert provider["reported_data"]["stds"] == sdk["stds"]
         assert provider["primitive"]["options"]["resilience_level"] == level
         assert provider["pub"]["circuit_metadata"]["nwqlib_pub"] == 0
         assert result.data.trace.submissions[0].locator == original

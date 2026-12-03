@@ -15,12 +15,18 @@ class ComparisonRow:
     build the rows, and `Comparison.select(index)` returns one. Pass a row to
     [`solve`][nwqlib.scientist.solve] or [`prepare`][nwqlib.scientist.prepare]
     to run its Plan, together with its device forecast and Allocation when it
-    has them. A Method that cannot handle the Problem gives a row with a
-    `reason` and no Plan, and running that row raises `ApplicabilityError`. A
-    Method whose planning needs more memory or work than a limit allows gives
-    a row with a `reason`, no Plan and `resource_limited=True`, and running
-    that row raises `ResourceLimitError`, a `ValueError`. The fields below are
-    read-only. Reading a row evaluates no model and builds no circuit.
+    has them.
+
+    A row has no Plan in two cases:
+
+    - A Method that cannot handle the Problem gives a row with a `reason`
+      and no Plan. Running that row raises `ApplicabilityError`.
+    - A Method whose planning needs more memory or work than a limit allows
+      gives a row with a `reason`, no Plan and `resource_limited=True`.
+      Running that row raises `ResourceLimitError`, a `ValueError`.
+
+    Reading a row evaluates no model and builds no circuit. The fields below
+    are read-only.
 
     Attributes:
         method: The configured Method. The row's Plan was made by this Method.
@@ -28,10 +34,13 @@ class ComparisonRow:
             Problem or its planning exceeded a limit.
         reason: Why the row has no Plan, or `None` for a row with a Plan. For
             a limit, it states what the planning step needs.
-        estimate: The resource estimate of this Plan: a `WorkloadEstimate`,
-            or a `PlanEstimate` when a device profile or Allocation was given,
-            with device predictions when a profile was given. `None` for a
-            row without a Plan.
+        estimate: The resource estimate of this Plan, or `None` for a row
+            without a Plan. Its type depends on the device arguments given:
+
+            - a `WorkloadEstimate` when neither a device profile nor an
+              Allocation was given
+            - a `PlanEstimate` when a device profile or Allocation was given,
+              with device predictions when a profile was given
         allocation: The Allocation given to `compare` or `scan`, kept with
             the forecast, or `None`.
         facts: Error evidence (`FramedFact` records) supplied for this row.
@@ -44,8 +53,8 @@ class ComparisonRow:
             `compare`. They are kept apart from the work of a later run.
         resource_limited: `True` when planning stopped at a memory or work
             limit, so this Method may plan the Problem under a higher limit.
-            Default `False`, for a row with a Plan and for a Method that
-            cannot handle the Problem.
+            It is `False`, the default, for a row with a Plan and for a Method
+            that cannot handle the Problem.
     """
 
     method: Method
@@ -234,7 +243,7 @@ def plan(
         problem (ProblemRecord): A Problem such as `Eigenproblem`.
         method (Method): Configured Method such as `Lanczos()`. Required.
         output (OutputRecord | None): Requested output, such as `Eigenvalue()`.
-            Omitted, the Problem's default output is used.
+            When it is omitted, the Problem's default output is used.
         accuracy (Accuracy | None): Optional accuracy request. A Method that
             defines `sampling_shots` uses it to choose the shots, and the Plan
             records the request in `selection_accuracy`. Any other Method
@@ -243,10 +252,11 @@ def plan(
         execution (str): `"quantum"` (the default) or `"classical"`, which
             evaluates the Method's numerical model on this computer.
         shots (int | None): Positive number of shots for sampled readout, or
-            `None` (the default) for exact readout.
-        seed (int | None): Nonnegative seed of the random streams. Omitted,
-            NumPy draws fresh entropy, and the Plan records it in
-            `randomness`.
+            `None` (the default) for exact readout, that is, without shot
+            sampling, subject to numerical rounding.
+        seed (int | None): Nonnegative seed of the random streams. When it is
+            omitted, NumPy draws fresh entropy, and the Plan records that
+            entropy in `randomness`.
 
     Returns:
         plan (Plan): The Plan. Its `content_id` identifies it, and every
@@ -352,23 +362,51 @@ def prepare(plan, *, backend=None, limits=None, progress=None, directory=None, s
     Plan and builds its first circuit, or every circuit with `settings="all"`.
     Pass the result to [`submit`][nwqlib.scientist.submit] to run it, or
     inspect the circuits first with `Prepared.circuits` and
-    `Prepared.inspect_resources`. When the Plan's experiments are fixed in
-    advance, rather than chosen from earlier outcomes, every circuit, shot and
-    preparation of the whole Plan is checked against the Run's limits before
-    anything is built. The returned Prepared holds the open Run, which the
-    caller closes, for example with `with prepared.run as run:`. If
-    preparation fails, the Run is closed and the error names its saved
-    folder, if any.
+    `Prepared.inspect_resources`.
+
+    The returned Prepared holds the open Run, which the caller closes, for
+    example with `with prepared.run as run:`. If preparation fails, the Run
+    is closed and the error names its saved folder, if any.
+
+    When the Plan's experiments are fixed in advance, rather than chosen from
+    earlier outcomes, every circuit, shot and preparation of the whole Plan
+    is checked against the Run's limits before anything is built.
+
+    `settings`. With `"first"`, the setting that the Method submits first is
+    the first experiment when the experiments are fixed. `"all"` prepares
+    every setting of fixed experiments in Plan order, with one setting for
+    each point of an experiment's range axes, so that `Prepared.circuits`,
+    `Prepared.setting_names`, inspection and compilation by index cover the
+    whole Plan.
+
+    With `settings="all"`, each setting is prepared and counted once, a Run
+    with a folder saves it, and `submit` uses these preparations. The limit
+    check for fixed experiments already covers them, so `"all"` adds nothing
+    to the limits and prepares nothing that a completed `submit` would not.
+
+    `settings="all"` needs local Aer, local NWQ-Sim or classical execution
+    on this computer. For another backend, `prepare` raises `ValueError`
+    before a Run exists, because its preparation can be a remote compilation
+    that the provider charges for. This restriction lasts until the cost
+    disclosure and the handling of pending remote preparations are decided
+    ([Preparing every setting on remote
+    backends](../ROADMAP.md#preparing-every-setting-on-remote-backends)).
+
+    A Method whose later settings depend on earlier outcomes (RWPE, Lanczos
+    with `SensitivitySampling`, ADAPT) rejects `settings="all"` with a
+    `ValueError` before a Run exists, and its message says what it can
+    prepare instead.
 
     Args:
         plan (Plan | ComparisonRow): A Plan, or a row from `compare` or
             `scan`. A row's device forecast and Allocation stay with the Run
             and its Result.
-        backend (object | None): Backend to run on. Omitted, local Aer runs
-            quantum execution and this computer runs classical execution.
+        backend (object | None): Backend to run on. When it is omitted,
+            local Aer runs quantum execution, and this computer runs
+            classical execution.
         limits (ExecutionLimits | None): Limits on the Run's total
-            preparations, circuits, shots and stored data. Omitted,
-            the defaults of
+            preparations, circuits, shots and stored data. When it is
+            omitted, the defaults of
             [`ExecutionLimits`][nwqlib.execution.ExecutionLimits] apply.
         progress (object | None): Progress callback, called as
             `callback(stage, done, total)`. `False` disables progress
@@ -376,28 +414,13 @@ def prepare(plan, *, backend=None, limits=None, progress=None, directory=None, s
         directory (str | os.PathLike | None): New folder in which the Run
             saves its state as it runs, so that
             [`load_run`][nwqlib.scientist.load_run] can reopen it.
-        settings (str): A setting is one Plan experiment with the parameter
-            values it is prepared with. `"first"` (the default) prepares the
-            setting that the Method submits first, which is the first experiment when the
-            experiments are fixed, and `submit` prepares each later one when
-            it reaches it. `"all"` prepares every setting of fixed
-            experiments now, in Plan order, with one setting for each point
-            of an experiment's range axes, so that `Prepared.circuits`,
-            `Prepared.setting_names`, inspection and compilation by index
-            cover the whole Plan. Each setting is prepared and counted once,
-            a Run with a folder saves it, and `submit` uses these
-            preparations. The limit check above already covers them, so
-            `"all"` adds nothing to the limits and prepares nothing that a
-            completed submit would not. `"all"` needs local Aer, local
-            NWQ-Sim or classical execution on this computer. Another backend is rejected
-            before a Run exists, because its preparation can be a remote
-            compilation that the provider charges for. This restriction lasts
-            until the cost disclosure and the handling of pending remote
-            preparations are decided ([Preparing every setting on remote
-            backends](../ROADMAP.md#preparing-every-setting-on-remote-backends)).
-            A Method whose later settings depend on earlier outcomes (RWPE,
-            Lanczos with `SensitivitySampling`, ADAPT) rejects `"all"` before
-            a Run exists, and its message says what it can prepare instead.
+        settings (str): Which settings to prepare now, `"first"` (the
+            default) or `"all"`. A [setting](../glossary.md#setting) is one
+            Plan experiment with the parameter values it is prepared with.
+            `"first"` prepares the setting that the Method submits first, and
+            `submit` prepares each later one when it reaches it. `"all"`
+            prepares every setting of fixed experiments now. See `settings`
+            above.
 
     Returns:
         prepared (Prepared): The prepared circuits and their open Run
@@ -501,10 +524,13 @@ def submit(prepared):
     The first call starts the Run of `prepared` and returns it when the run
     is complete or the Method has to wait for results from the backend.
     `run.result` holds the Result once the run is complete, and
-    [`Run.wait`][nwqlib._prepared_execution.Run.wait] waits for it. The Run
-    stays the caller's through `prepared.run`, also when `submit` raises, so
-    enter `with prepared.run as run:` before submitting to close it. A
-    second call on the same `prepared` starts a new Run with the same
+    [`Run.wait`][nwqlib._prepared_execution.Run.wait] waits for it.
+
+    Enter `with prepared.run as run:` before submitting, so that the Run is
+    closed. The caller keeps the Run through `prepared.run`, also when
+    `submit` raises.
+
+    A second call on the same `prepared` starts a new Run with the same
     backend, the current limits and the Plan's original random state,
     because the work counted against a started Run cannot be reset. The new
     Run draws the same seeds, so its new `run_id` does not establish that
@@ -520,7 +546,8 @@ def submit(prepared):
     Raises:
         TypeError: If `prepared` is not the return value of `prepare`.
         ValueError: If a circuit that `Run.release_native` released would
-            exceed the Method's memory limit when read back. Nothing is charged.
+            exceed the Method's memory limit when read back. Nothing is
+            counted against any limit.
         RunFailed: If the run fails or an attempt's outcome cannot be
             recovered.
 
@@ -589,11 +616,12 @@ def solve(
     the circuits or the classical model, waits for completion and returns
     the Method's Result. It does not run a reference check of the answer.
     Use `plan`, `prepare` and `submit` to control each step, or to save a
-    run and continue it after an interruption. If preparing or running
-    fails, the Run is closed and the error names its saved folder, if any,
-    which [`load_run`][nwqlib.scientist.load_run] reopens, for example to
-    analyze the counts of IBM jobs that ran before a native-depth limit
-    refused a circuit.
+    run and continue it after an interruption.
+
+    If preparing or running fails, the Run is closed and the error names its
+    saved folder, if any. [`load_run`][nwqlib.scientist.load_run] reopens
+    that folder. For example, it lets you analyze the counts of IBM jobs that
+    ran before a circuit was rejected for exceeding a native-depth limit.
 
     Args:
         problem_or_plan (object): A Problem such as `Eigenproblem`, a `Plan`
@@ -604,13 +632,14 @@ def solve(
         method (Method | None): Configured Method such as `Lanczos()`,
             required with a Problem.
         output (OutputRecord | None): Output requested from a Problem, such as
-            `Eigenvalue()`. Omitted, the Problem's default output is used.
+            `Eigenvalue()`. When it is omitted, the Problem's default output
+            is used.
         accuracy (Accuracy | None): Optional accuracy request. A Method that
             defines `sampling_shots` uses it to choose the shots, and any
             other Method raises `ApplicabilityError`. It does not assert the
             accuracy achieved.
-        backend (object | None): Backend to run on. Omitted, the local
-            default for the execution mode is used.
+        backend (object | None): Backend to run on. When it is omitted, the
+            local default for the execution mode is used.
         execution (str | None): `"quantum"` (the default for a Problem) or
             `"classical"`, which evaluates that Method's numerical model.
         shots (int | None): Positive number of shots for sampled readout, or
@@ -643,12 +672,12 @@ def solve(
             `nwqlib.algorithms.qhd.solve_augmented_lagrangian` instead.
         ValueError: If a Plan or row is given with `method`, `output`,
             `accuracy`, `execution`, `shots` or `seed`. Pass them to a new
-            `plan(...)` instead. With a Problem, also for the invalid values
-            that `plan` lists.
+            `plan(...)` instead. With a Problem, it is also raised for the
+            invalid values that `plan` lists.
         ApplicabilityError: As for `plan`, if the Method cannot compute this
             output of this Problem or `accuracy` is given to a Method without
-            `sampling_shots`, and as for `prepare`, if a row without a Plan
-            is given or the Plan lists unmet requirements.
+            `sampling_shots`. As for `prepare`, if a row without a Plan is
+            given or the Plan lists unmet requirements.
         ResourceLimitError: As for `prepare`, if a row with
             `resource_limited=True` is given. Planning a Problem that exceeds
             a limit raises it too. It is a `ValueError`.
@@ -717,40 +746,49 @@ def estimate(plan, *, context=None, profile=None, allocation=None, assessed_at=N
              facts=(), reference=None):
     """Estimate the resources of a Plan, and optionally its run time on a device, without running it.
 
-    Without a device profile or Allocation, `estimate` adds up the counting
-    formulas of the Plan's construction (qubits, operations, shots and the
-    other metrics) and returns a `WorkloadEstimate`. A metric without a
-    formula is reported as unavailable, never as zero. When the Method
-    returns a reason from
+    What `estimate` computes depends on the device arguments:
+
+    - Without a device profile or Allocation, `estimate` adds up the
+      counting formulas of the Plan's construction (qubits, operations,
+      shots and the other metrics) and returns a `WorkloadEstimate`. A
+      metric without a formula is reported as unavailable, never as zero.
+    - With a profile, it also evaluates the profile's device models at each
+      planned execution whose parameters are already fixed, and returns a
+      `PlanEstimate`.
+    - With an Allocation and no profile, the `PlanEstimate` keeps the
+      Allocation and makes no device prediction.
+
+    Nothing is executed or compiled. The [Estimate resources](../resources.md)
+    and [Check device fit and run time](../profiles.md) guides explain how to
+    read both.
+
+    When the Method returns a reason from
     [`Method.query_catalog_reason`][nwqlib.algorithms.protocol.Method.query_catalog_reason],
     as ADAPT does, the Plan's experiments are templates of queries whose
     parameter values its iteration chooses from earlier outcomes. The
     estimate then reports a count as zero only when no query can contribute
-    to it and reports the widths and byte peaks of the templates. It leaves
-    the other counts unavailable with that reason, except
+    to it, and it reports the widths and byte peaks of the templates.
+
+    For such a Plan, the estimate leaves the other counts unavailable with
+    that reason. The exceptions are
     `root_setting_declarations` and `root_repetitions`, the setting
     declarations and body repetitions of a `MeasurementBatch` at the root of
-    the Program, which keep their values. With a profile, it
-    also evaluates the profile's device models at each planned execution
-    whose parameters are already fixed, and returns a `PlanEstimate`. With
-    an Allocation and no profile, the `PlanEstimate` keeps the Allocation and
-    makes no device prediction. Nothing is executed or compiled. The
-    [Estimate resources](../resources.md) and [Check device fit and run
-    time](../profiles.md) guides explain how to read both.
+    the [Program](../glossary.md#program), which keep their values.
 
     Args:
         plan (Plan): The Plan to estimate.
         context (ResourceContext | None): Counting options, such as the gate
             basis (`ResourceContext(basis="cx")`) and the schedule of
-            independent executions. Omitted, `ResourceContext()` applies.
+            independent executions. When it is omitted, `ResourceContext()`
+            applies.
         profile (DeviceProfile | None): Device models to evaluate. It needs
             an `allocation`.
-        allocation (Allocation | None): The devices granted to the run. Given
-            without a profile, it is kept with the estimate and no device
-            prediction is made.
+        allocation (Allocation | None): The devices granted to the run. When
+            it is given without a profile, it is kept with the estimate, and
+            no device prediction is made.
         assessed_at (datetime | None): Time-zone-aware time at which the
-            device models are evaluated. Omitted, the current time is used.
-            It needs a profile or Allocation.
+            device models are evaluated. When it is omitted, the current time
+            is used. It needs a profile or Allocation.
         facts (tuple[FramedFact, ...]): Error evidence to assess with the
             forecast. It needs a profile, an error model in the Plan and an
             accuracy request in the Plan (`plan(..., accuracy=...)`).
@@ -824,49 +862,60 @@ def compare(
     `compare` returns a [`Comparison`][nwqlib.scientist.Comparison] with one
     row per Method, in the order given. Each row holds the Method's Plan and
     its resource estimate, as [`estimate`][nwqlib.scientist.estimate] gives
-    it. A Method that cannot handle the Problem gives a row with a `reason`
-    and no Plan instead of an error. A Method whose planning stops at a memory
-    or work limit, default or explicit, gives a row with the refusal in
-    `reason`, no Plan and `resource_limited=True`, so a limit decides whether
-    that row has a Plan and never which Methods are compared or what the other
-    rows hold. Such a row does not show that more capacity would plan it or that
-    every remaining premise of the Method holds. An invalid input or option
-    raises from `compare`, and so does a numerical or accuracy failure in
-    planning, which is neither a limit nor a false premise. Nothing is
-    measured, no reference value is computed and the rows are not ranked.
-    Pass a row to
-    [`solve`][nwqlib.scientist.solve] or [`prepare`][nwqlib.scientist.prepare]
-    to run it, or rank the rows with [`scan`][nwqlib.search.scan]. Each Method
-    plans with its own child of one `numpy.random.SeedSequence(seed)`, so no
-    Method's planning draws shift another's, and with an integer `seed` every
-    row is reproducible. A child belongs to a position in `methods`, so a row
-    without a Plan leaves the Plans of the other rows unchanged, and reordering
-    the Methods can change a Method's Plan. The
-    [Plan, compare and solve](../scientist.md) guide
-    shows a comparison.
+    it. Nothing is measured, no reference value is computed and the rows are
+    not ranked. Pass a row to [`solve`][nwqlib.scientist.solve] or
+    [`prepare`][nwqlib.scientist.prepare] to run it, or rank the rows with
+    [`scan`][nwqlib.search.scan].
+
+    A row has no Plan in two cases:
+
+    - A Method that cannot handle the Problem gives a row with a `reason`
+      and no Plan instead of an error.
+    - A Method whose planning stops at a memory or work limit, default or
+      explicit, gives a row with the rejection in `reason`, no Plan and
+      `resource_limited=True`.
+
+    A limit therefore decides whether that row has a Plan, and never which
+    Methods are compared or what the other rows hold. Such a row does not
+    show that more capacity would plan it. It also does not show that every
+    remaining assumption of the Method holds.
+
+    An invalid input or option raises from `compare`. A numerical or
+    accuracy failure in planning also raises from `compare`. Such a failure
+    is neither a limit nor an assumption that does not hold.
+
+    Each Method plans with its own child of one
+    `numpy.random.SeedSequence(seed)`, so no Method's planning draws shift
+    another's. With an integer `seed`, every row is reproducible. A child
+    belongs to a position in `methods`. A row without a Plan therefore
+    leaves the Plans of the other rows unchanged, and reordering the Methods
+    can change a Method's Plan.
+
+    The [Plan, compare and solve](../scientist.md) guide shows a comparison.
 
     Args:
         problem (ProblemRecord): The Problem every Method plans.
         methods (list | tuple): Configured Methods, at least one.
-        output (OutputRecord | None): Requested output. Omitted, the
-            Problem's default output is used.
+        output (OutputRecord | None): Requested output. When it is omitted,
+            the Problem's default output is used.
         accuracy (Accuracy | None): Optional accuracy request, as for
             [`plan`][nwqlib.scientist.plan]. A Method without
             `sampling_shots` then gives a row with a reason.
         execution (str): `"quantum"` (the default) or `"classical"`.
         shots (int | None): Positive number of shots for sampled readout, or
-            `None` (the default) for exact readout.
+            `None` (the default) for exact readout, that is, without shot
+            sampling, subject to numerical rounding.
         seed (int | None): Nonnegative seed shared by the rows, as described
-            above. Omitted, NumPy draws fresh entropy.
+            above. When it is omitted, NumPy draws fresh entropy.
         profile (DeviceProfile | None): Device models to evaluate for every
             row, as for `estimate`. It needs an `allocation`.
         allocation (Allocation | None): The devices granted to a run, kept
             with every row.
         context (ResourceContext | None): Counting options for the resource
-            estimates. Omitted, `ResourceContext()` applies.
+            estimates. When it is omitted, `ResourceContext()` applies.
         assessed_at (datetime | None): Time-zone-aware time of the device
-            forecasts. Omitted, the current time is read once and used for
-            every row. It needs a profile or Allocation.
+            forecasts. When it is omitted, the current time is read once and
+            used for every row. It needs a profile or Allocation.
         facts (tuple[FramedFact, ...]): Error evidence assessed with the
             forecast of every row and kept with it. It needs a profile and
             `accuracy`, and each Plan needs an error model.
@@ -997,10 +1046,12 @@ def load_result(path, *, method=None):
     The loaded Result has the same fields as the saved one, and
     `Result.analyze` can recompute it from the saved data with other
     settings, without new measurements. Loading plans nothing, runs nothing
-    and computes no reference. It checks the saved records, the content hash
-    of the Plan and the header of every saved array, and it reads the array
-    values only when they are used, as read-only memory maps, so keep the
-    folder available while using the Result. The [Save, load and reanalyze
+    and computes no reference.
+
+    Loading checks the saved records, the content hash of the Plan and the
+    header of every saved array. It reads the array values only when they
+    are used, as read-only memory maps. Keep the folder available while
+    using the Result. The [Save, load and reanalyze
     results](../saved_evidence.md) guide describes the saved folder.
 
     Args:
@@ -1038,11 +1089,13 @@ def load_run(path, *, backend=None, method=None, progress=None):
     """Reopen a saved Run to inspect it or continue it.
 
     `load_run` opens the folder of a Run, either the `directory` given to
-    `prepare` or a copy written by `Run.save`, and returns the open Run with
-    its Plan, limits, counted work, random state and the locators of its
+    `prepare` or a copy written by `Run.save`. It returns the open Run with
+    its Plan, limits, counted work, random state and the job locators of its
     pending jobs. Loading plans nothing, contacts no backend and runs
-    nothing. `run.resume()` or `run.wait()` then continues the same work, and
-    a completed Run returns its saved Result. The Run takes an exclusive lock
+    nothing.
+
+    `run.resume()` or `run.wait()` then continues the same work, and a
+    completed Run returns its saved Result. The Run takes an exclusive lock
     on the folder until it is closed. The [Continue an interrupted
     run](../run_archives.md) guide describes saving and reopening.
 
@@ -1052,11 +1105,12 @@ def load_run(path, *, backend=None, method=None, progress=None):
             while the Run is open, because the Run records its progress
             there.
         backend (object | None): Backend with the configuration that the Run
-            was saved with. Omitted or `None`, a classical Run reopens without
-            a backend and a quantum Run reopens on the default `AerBackend()`,
-            as in [`prepare`][nwqlib.scientist.prepare]. A Run saved with any
-            other backend needs that backend. Reopening never submits a
-            replacement for an attempt whose outcome is unknown.
+            was saved with. When it is omitted or `None`, a classical Run
+            reopens without a backend, and a quantum Run reopens on the
+            default `AerBackend()`, as in
+            [`prepare`][nwqlib.scientist.prepare]. A Run saved with any other
+            backend needs that backend. Reopening never submits a replacement
+            for an attempt whose outcome is unknown.
         method (type | Method | None): The Method class, or an instance of
             it, for a Method that is not built into NWQLib. Built-in Methods
             are found from the saved record.
@@ -1110,8 +1164,9 @@ def methods(problem=None):
 
     Args:
         problem (ProblemRecord | None): A Problem such as `LinearSystem(...)`.
-            Given, only the Methods whose `descriptor.problem_families` lists
-            the Problem's `kind` are returned, which can be none. No Method
+            When it is given, only the Methods whose
+            `descriptor.problem_families` lists the Problem's `kind` are
+            returned, which can be none. No Method
             declares `ConstrainedOptimization`, so it gives none, and
             `nwqlib.algorithms.qhd.solve_augmented_lagrangian` solves it.
             Default `None` lists every built-in Method.

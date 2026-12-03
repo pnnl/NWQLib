@@ -29,6 +29,18 @@ class ProjectedDiagnostics:
     decomposition. A value the Result did not save is `None`. The fields
     below are read-only.
 
+    `backward_error`. The pencil (A, S) of its formula depends on the
+    method:
+
+    - Lanczos states it on the normalized pencil (K, S) of its solve, with
+      `K = (H - center S) / alpha` and `x = (E - center) / alpha`.
+    - FixedGCIM and ADAPT state it on the physical pencil (H, S) in the
+      Problem's energy unit, with `x = E`.
+
+    Equal thresholds therefore mean different things for Lanczos and for
+    FixedGCIM and ADAPT ([verification
+    guide](../verification.md#projected-quantities)).
+
     Attributes:
         overlap: The overlap (Gram) matrix S of the trial basis, as rows:
             the raw Chebyshev Gram matrix of Lanczos, with float entries, or
@@ -42,13 +54,7 @@ class ProjectedDiagnostics:
             reported, lowest Ritz pair, or `None`.
         backward_error: The dimensionless backward error
             `||A c - x S c|| / ((||A||_F + |x| ||S||_F) ||c||)` of the lowest
-            Ritz pair (x, c), or `None`. Lanczos states it on the normalized
-            pencil (K, S) of its solve, with `K = (H - center S) / alpha` and
-            `x = (E - center) / alpha`. FixedGCIM and ADAPT state it on the
-            physical pencil (H, S) in the Problem's energy unit, with `x = E`.
-            Equal thresholds therefore mean different things for Lanczos and
-            for FixedGCIM and ADAPT ([verification
-            guide](../verification.md#projected-quantities)).
+            Ritz pair (x, c), or `None`. See `backward_error` above.
     """
 
     overlap: tuple | None
@@ -71,9 +77,11 @@ class ProjectedVerificationOptions(Record):
     comparisons=("gram_psd_deficit",), tolerance=1e-10)`, and pass it to
     `result.verify(checks=...)` or
     [`verify_projected`][nwqlib.evidence.verification.verify_projected].
-    `name`, `comparisons` and `tolerance` are required. Each criterion is a
-    dimensionless value on `[0, inf)`, compared with `tolerance` as an
-    acceptance threshold. Nothing is repaired, and the values are read from
+    `name`, `comparisons` and `tolerance` are required.
+
+    Each criterion is a dimensionless value on `[0, inf)`, compared with
+    `tolerance` as an acceptance threshold. Nothing is repaired, and the
+    values are read from
     what the Result already holds (`result.projected_diagnostics()`), so no
     solve runs again:
 
@@ -255,10 +263,11 @@ def verify_projected(result, *, options: ProjectedVerificationOptions):
         options (ProjectedVerificationOptions): The selected criteria.
 
     Returns:
-        verification (tuple): `(receipt, facts)`: the `VerificationReceipt`
-            of this computation, and one
+        verification (tuple): `(receipt, facts)`: the
+            [`VerificationReceipt`][nwqlib.execution.VerificationReceipt] of
+            this computation, with its raw facts and numerical calls, and one
             [`FramedFact`][nwqlib.evidence.error_model.FramedFact] per
-            criterion that cites it. A criterion whose saved value is
+            criterion that cites the receipt. A criterion whose saved value is
             missing gives an unknown fact.
 
     Raises:

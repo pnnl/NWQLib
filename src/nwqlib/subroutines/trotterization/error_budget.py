@@ -87,6 +87,14 @@ Circuit construction delegates to the ``hamiltonian_evolution`` helpers,
 ``build_sparse_pauli_product_circuit`` over ``build_pauli_evolution_circuit``,
 which apply the summands in the term order that the bounds assume
 (``build_trotter_evolution_circuit``).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Childs, A. M., Su, Y., Tran, M. C., Wiebe, N., & Zhu, S. (2021). Theory of Trotter
+    error with commutator scaling. Physical Review X, 11, 011020.
+    doi:10.1103/PhysRevX.11.011020 arXiv:1912.08854v3
 """
 
 from __future__ import annotations
@@ -202,71 +210,82 @@ class TrotterStepSelection:
     returns it. Its `step_count` field holds the result, and `bound_value` is
     its certified error bound. The fields below are read-only.
 
-    The fields follow the quantities of Childs, Su, Tran, Wiebe and Zhu
-    (doi:10.1103/PhysRevX.11.011020). ``bound_value`` is the certified
-    total additive Trotter error bound ``step_count * bound(evolution_time /
-    step_count)`` at the chosen step count (at most ``error_budget``), and
-    the properties ``bound_formula`` and ``step_formula`` give the
-    per-application bound and the smallest-r arithmetic as text with their
-    sources.
+    The fields follow the quantities of Childs et al. (2021).
+    ``bound_value`` is the certified total additive Trotter error bound
+    ``step_count * bound(evolution_time / step_count)`` at the chosen step
+    count (at most ``error_budget``). The properties ``bound_formula`` and
+    ``step_formula`` give the per-application bound and the smallest-r
+    arithmetic as text with their sources.
 
-    The Pauli-triangle coefficient used for the bound is evaluated with
-    scaled binary64 products and sums rounded upward, followed by exact
-    rational rescaling. ``bound_variant`` identifies the expression that
-    this coefficient bounds.
+    The Pauli-triangle coefficient used for the bound, ``W_up``, is
+    evaluated with scaled binary64 products and sums rounded upward,
+    followed by exact rational rescaling. ``bound_variant`` identifies the
+    expression that this coefficient bounds.
 
-    A common selection, made by ``select_common_step`` for QPE powers on a
-    common time grid, uses one ordered product-formula step throughout
-    the trajectory. At each requested nonnegative integer power ``p``, the
-    target time is ``p*val(common_tau)``, where ``val`` denotes the exact
-    real value of a stored binary64 number. Its circuit prefix consists of
-    the first ``r(p)`` steps, with ``r(p)`` recorded in
-    ``common_prefix_steps``. ``select_common_step`` accepts the selection
-    only after the product-formula, pruning, time-displacement,
-    identity-phase and rotation-angle bounds for every prefix fit that
-    power's allowance, evaluated with the binary64 step and angles that the
-    circuit uses. The ``common_*`` fields are None ("not recorded") on a
-    selection for one evolution time. The maximum target time
-    ``p_max*val(common_tau)``, where ``p_max`` is the largest requested
-    power, and each represented prefix time ``r(p)*val(common_step_time)``
-    are computed from the fields and not recorded. ``select_common_step``
-    sets ``common_g`` to the greatest common divisor g of the positive
-    powers and ``common_m`` to the positive subdivision count m, so that
-    ``r(p) = (p/g)*m``. The all-zero schedule has no g, m or step and no
-    common selection.
+    **Common selection.** A common selection, made by ``select_common_step``
+    for QPE (quantum phase estimation) powers on a common time grid, uses one
+    ordered product-formula step throughout the trajectory
+    ([Common time grid of QPE powers](trotterization.md#common-time-grid-of-qpe-powers)). The
+    ``common_*`` fields are None ("not recorded") on a selection for one
+    evolution time. A common selection has these quantities:
+
+    - At each requested nonnegative integer power ``p``, the target time is
+      ``p*val(common_tau)``, where ``val`` denotes the exact real value of a
+      stored binary64 number.
+    - The circuit prefix of power ``p`` consists of the first ``r(p)``
+      steps, with ``r(p)`` recorded in ``common_prefix_steps``.
+    - ``select_common_step`` sets ``common_g`` to the greatest common divisor
+      g of the positive powers and ``common_m`` to the positive subdivision
+      count m, so that ``r(p) = (p/g)*m``.
+    - The maximum target time ``p_max*val(common_tau)``, where ``p_max`` is
+      the largest requested power, and each represented prefix time
+      ``r(p)*val(common_step_time)`` are computed from the fields and not
+      recorded.
+
+    ``select_common_step`` accepts the selection only after the
+    product-formula, pruning, time-displacement, identity-phase and
+    rotation-angle bounds for every prefix fit that power's allowance,
+    evaluated with the binary64 step and angles that the circuit uses. The
+    all-zero schedule has no g, m or step and no common selection.
+
+    `error_budget`. On a common selection, the effective allowance is
+
+        min_(p>0) (epsilon_p-P_p-T_p-I_p-A_p)*r_max/r_p
+
+    rounded downward to binary64, where, at each positive requested power
+    ``p``:
+
+    - ``epsilon_p`` is its allowance in ``common_power_allowances``.
+    - ``P_p`` is its pruning error bound, ``T_p`` its time-displacement
+      error bound, ``I_p`` its identity-phase error bound and ``A_p`` its
+      rotation-angle error bound.
+    - ``r_p`` is its cumulative step count in ``common_prefix_steps``, and
+      ``r_max`` the largest of those counts.
 
     Attributes:
         formula_order: Lie-Trotter order 1 or symmetric Suzuki order 2.
-            On a common selection: order of the shared ordered
+            On a common selection, it is the order of the shared ordered
             product-formula step. Common QPE trajectories use the symmetric
             second-order Suzuki formula.
         evolution_time: Total evolution time t > 0 of the product formula.
-            On a common selection: binary64 display of the largest
+            On a common selection, it is the binary64 display of the largest
             common-grid target time, whose exact value is defined by the
             maximum power and stored tau.
         error_budget: Requested operator-error allowance for this evolution.
-            On a common selection: effective product-formula allowance for
-            the full common trajectory after the other structural
-            contributions are subtracted at every requested power. At each
-            positive requested power ``p``, let ``epsilon_p`` be its
-            allowance in ``common_power_allowances``, and let ``P_p``,
-            ``T_p``, ``I_p`` and ``A_p`` be its pruning, time-displacement,
-            identity-phase and rotation-angle error bounds, respectively.
-            Let ``r_p`` be its cumulative step count in
-            ``common_prefix_steps`` and ``r_max`` the largest of those
-            counts. The allowance is
-            ``min_(p>0) (epsilon_p-P_p-T_p-I_p-A_p)*r_max/r_p`` rounded
-            downward to binary64.
+            On a common selection, it is the effective product-formula
+            allowance for the full common trajectory after the other
+            structural contributions are subtracted at every requested
+            power. See `error_budget` above.
         bound_value: Upward-rounded total operator-error bound at
             step_count, computed from the supplied upper coefficient and
-            evolution_time. On a common selection: upward-rounded
+            evolution_time. On a common selection, it is the upward-rounded
             product-formula bound ``W_up*r_max*abs(val(h_hat))**3`` for the
             common step that the circuit uses.
         step_count: Smallest positive integer allowed by the supplied upper
-            coefficient and remaining error_budget. On a common selection:
-            number r(p_max) of shared steps through the last requested
-            power. This is a sufficient common-grid count and need not be
-            the independently smallest count for that power.
+            coefficient and remaining error_budget. On a common selection,
+            it is the number `r(p_max)` of shared steps through the last
+            requested power. This is a sufficient common-grid count and need
+            not be the independently smallest count for that power.
         pauli_term_count: Number of nonidentity terms kept, after pruning, in
             this Hamiltonian or in the generator of this LCHS quadrature
             node.
@@ -274,24 +293,24 @@ class TrotterStepSelection:
             this selection performed, zero when the coefficient or the Pauli
             commutation table (its anticommuting pairs) was reused.
         nested_commutation_checks: Number of new nested commutation tests
-            that this selection performed, zero for relaxed_prefix or a
+            that this selection performed, zero for `"relaxed_prefix"` or a
             reused Pauli commutation table.
-        bound_variant: Pauli-triangle expression used, "exact_census" for
+        bound_variant: Pauli-triangle expression used, `"exact_census"` for
             the full expression over the anticommuting pairs and, at second
             order, every later term anticommuting with each pair product, or
-            "relaxed_prefix" for the second-order degree-capped suffix
-            relaxation. Order 1 uses "exact_census".
+            `"relaxed_prefix"` for the second-order degree-capped suffix
+            relaxation. Order 1 uses `"exact_census"`.
         common_tau: Finite positive binary64 time unit. The exact target
             time at integer power p is p times its represented value.
         common_g: Greatest common divisor of the positive requested integer
             powers. It identifies the exact target-time grid.
         common_m: Positive integer subdivisions of g times the represented
-            time unit. The ideal common step is g*val(tau)/m.
-        common_step_time: Binary64 step h_hat that the circuit uses for
+            time unit. The ideal common step is `g*val(tau)/m`.
+        common_step_time: Binary64 step `h_hat` that the circuit uses for
             every shared step. Its represented value can differ from the
             ideal rational step.
-        common_prefix_steps: Integer cumulative counts r(p)=(p/g)*m at each
-            requested power, with r(0)=0, as ``(power, count)`` pairs.
+        common_prefix_steps: Integer cumulative counts `r(p)=(p/g)*m` at each
+            requested power, with `r(0)=0`, as ``(power, count)`` pairs.
             Execution between adjacent points uses the difference of these
             counts.
         common_power_allowances: Per-power structural operator-error
@@ -1286,17 +1305,19 @@ def trotter_bound_coefficient(
 
     ``W_up`` is an outward upper bound on the Pauli-triangle expression
     chosen by ``bound_variant``, which bounds the commutator sum of Childs
-    et al., doi:10.1103/PhysRevX.11.011020, Prop. 9 (``order=1``) or
-    Prop. 10 (``order=2``), so one product-formula
-    application obeys ``bound(t) = W_up * t**(order + 1)`` and the Sec. V B
-    ``r``-step total is ``W_up * t**(order + 1) / r**order``. The function
-    evaluates the coefficient without dense matrices. W_up can exceed the
-    exact triangle coefficient, and it is returned rounded upward to
-    binary64.
-    The census of anticommuting Pauli pairs, and at order 2 of the later
-    terms anticommuting with each pair product, is checked against
-    `max_bytes` before its arrays are formed and, when set, against
-    `max_work` before any nested test.
+    et al. (2021), Prop. 9 (``order=1``) or Prop. 10 (``order=2``). One
+    product-formula application therefore obeys
+    ``bound(t) = W_up * t**(order + 1)``, and the Sec. V B ``r``-step total
+    is ``W_up * t**(order + 1) / r**order``.
+
+    The function evaluates the coefficient without dense matrices. `W_up`
+    can exceed the exact triangle coefficient, and it is returned rounded
+    upward to binary64.
+
+    The Pauli commutation table, which holds the anticommuting Pauli pairs
+    and, at order 2, the later terms anticommuting with each pair product,
+    is checked against `max_bytes` before its arrays are formed and, when
+    set, against `max_work` before any nested test.
 
     Args:
         hamiltonian (SparsePauliOp): `H = sum_j c_j P_j` in the term order of
@@ -1316,15 +1337,16 @@ def trotter_bound_coefficient(
             of label preparation, pair and nested tests and coefficient
             contraction.
         max_bytes (int | None): Default `None`, the physical memory. Limit
-            on the label conversion and the dominant census arrays.
+            on the label conversion and the dominant arrays of the Pauli
+            commutation table.
 
     Returns:
         coefficient (float): `W_up`, rounded upward to binary64.
 
     Raises:
-        ValueError: W_up exceeds the largest binary64 number, a limit is not
-            a positive integer, or the census does not fit ``max_work`` or
-            ``max_bytes``.
+        ValueError: If `W_up` exceeds the largest binary64 number, a limit is
+            not a positive integer, or the Pauli commutation table does not
+            fit ``max_work`` or ``max_bytes``.
     """
 
     coefficient = _upward_float(
@@ -1342,7 +1364,7 @@ def dense_trotter_bound_coefficient(
     *,
     order: int = 1,
 ) -> float:
-    """Return the dense tail-sum coefficient of Props. 9-10 for validation on small instances.
+    """Return the dense tail-sum coefficient of Props. 9-10 of Childs et al. (2021) for validation on small instances.
 
     This evaluates the spectral norms in Eqs. (120)-(121) from dense matrices,
     so its cost is exponential in the qubit count. The other functions of
@@ -1386,15 +1408,16 @@ def evaluate_trotter_bound(
     """Return the error bound `W_up * time**(order + 1) / steps**order` of a product formula with a given step count.
 
     For ``r=steps``, the triangle-inequality composition of Childs et al.
-    (doi:10.1103/PhysRevX.11.011020) gives
+    (2021) gives
     ``r * bound(time / r) = W_up * time**(order + 1) / r**order`` with the
-    outward coefficient W_up of the ``bound_variant`` expression. With the
+    outward coefficient `W_up` of the ``bound_variant`` expression. With the
     step count fixed, the relaxed expression changes only the certified
     bound, which can be larger.
-    The census of anticommuting Pauli pairs, and at order 2 of the later
-    terms anticommuting with each pair product, is checked against
-    `max_bytes` before its arrays are formed and, when set, against
-    `max_work` before any nested test.
+
+    The Pauli commutation table, which holds the anticommuting Pauli pairs
+    and, at order 2, the later terms anticommuting with each pair product,
+    is checked against `max_bytes` before its arrays are formed and, when
+    set, against `max_work` before any nested test.
 
     Args:
         hamiltonian (SparsePauliOp): `H = sum_j c_j P_j` with finite real
@@ -1414,7 +1437,8 @@ def evaluate_trotter_bound(
             of label preparation, pair and nested tests and coefficient
             contraction.
         max_bytes (int | None): Default `None`, the physical memory. Limit
-            on the label conversion and the dominant census arrays.
+            on the label conversion and the dominant arrays of the Pauli
+            commutation table.
 
     Returns:
         bound (float): The total bound, rounded upward to binary64.
@@ -1449,8 +1473,8 @@ def select_trotter_step_count(
 ) -> TrotterStepSelection:
     """Return the smallest Trotter step count whose error bound meets an error budget.
 
-    Applies the rule of Childs et al., doi:10.1103/PhysRevX.11.011020,
-    Sec. V B. With ``r`` steps the total additive
+    This function applies the rule of Childs et al. (2021), Sec. V B. With
+    ``r`` steps, the total additive
     error is at most ``r * bound(time / r)`` (triangle inequality over the
     unitary steps), and the smallest admissible ``r`` follows in closed
     form because ``bound(t) = W_up * t**(order + 1)``:
@@ -1460,19 +1484,26 @@ def select_trotter_step_count(
     - order 2: total ``= W_up * t^3 / r^2``, so
       ``r = max(1, ceil(sqrt(ceil(t^3 * W_up / epsilon))))``.
 
-    W_up is the outward upper bound of the ``bound_variant`` expression
-    (full ``exact_census`` by default, ``relaxed_prefix`` on request), so
-    the count is minimal for W_up, not for the exact triangle coefficient.
+    `W_up` is the outward upper bound of the ``bound_variant`` expression
+    selected for the supplied terms. At order 2, the default ``auto`` chooses
+    between ``exact_census`` and ``relaxed_prefix`` by the work rule below.
+    The count is minimal for `W_up` and can exceed the count obtained with
+    the exact triangle coefficient.
+
     At order 2, let ``W_2`` and ``W_2,rel`` be the full and relaxed
     Pauli-triangle coefficients before outward numerical evaluation, and
     let ``r_exact`` and ``r_rel`` be their smallest positive step counts
     for the same time and positive error allowance. If ``W_2 > 0``, then
-    ``r_exact <= r_rel <= ceil(alpha * r_exact)`` for
-    ``alpha = sqrt(W_2,rel / W_2)`` in exact arithmetic.
-    The census of anticommuting Pauli pairs, and at order 2 of the later
-    terms anticommuting with each pair product, is checked against
-    `max_bytes` before its arrays are formed and, when set, against
-    `max_work` before any nested test.
+    in exact arithmetic
+
+        r_exact <= r_rel <= ceil(alpha * r_exact)
+
+    for ``alpha = sqrt(W_2,rel / W_2)``.
+
+    The Pauli commutation table, which holds the anticommuting Pauli pairs
+    and, at order 2, the later terms anticommuting with each pair product,
+    is checked against `max_bytes` before its arrays are formed and, when
+    set, against `max_work` before any nested test.
 
     Args:
         hamiltonian (SparsePauliOp): `H = sum_j c_j P_j` in the term order of
@@ -1495,7 +1526,8 @@ def select_trotter_step_count(
             of label preparation, pair and nested tests and coefficient
             contraction.
         max_bytes (int | None): Default `None`, the physical memory. Limit
-            on the label conversion and the dominant census arrays.
+            on the label conversion and the dominant arrays of the Pauli
+            commutation table.
 
     Returns:
         selection (TrotterStepSelection): `selection.step_count` is the
@@ -2121,14 +2153,16 @@ def build_trotter_evolution_circuit(
 ) -> QuantumCircuit:
     """Build the product-formula circuit `S_order(time / step_count)**step_count` of a step-count selection.
 
-    Checks that `hamiltonian` has finite real coefficients and no identity
-    term, as `select_trotter_step_count` requires, and builds the circuit
-    with Qiskit's product-formula synthesis (`LieTrotter` or
+    The function checks that `hamiltonian` has finite real coefficients and
+    no identity term, as `select_trotter_step_count` requires. It builds the
+    circuit with Qiskit's product-formula synthesis (`LieTrotter` or
     `SuzukiTrotter`, as `selection.synthesis_method` names) repeated
-    `step_count` times. It does not check that `hamiltonian` is the operator
+    `step_count` times. The summands are applied in term order, matching the
+    ordering the recorded bounds are stated for.
+
+    The function does not check that `hamiltonian` is the operator
     `selection` was computed for, and `selection.bound_value` holds only for
-    that operator in the same term order. The summands are applied in term
-    order, matching the ordering the recorded bounds are stated for.
+    that operator in the same term order.
 
     Args:
         hamiltonian (SparsePauliOp): The Hamiltonian the selection was

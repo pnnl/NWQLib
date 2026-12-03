@@ -22,8 +22,8 @@ class ScalarBoundResult:
 
     Attributes:
         integer: The smallest sufficient positive integer n in the supplied
-            domain, the checked `fixed` value, or `None` when none is
-            established.
+            range from `minimum` to `maximum`, the checked `fixed` value, or
+            `None` when none is established.
         status: Outcome of the bound and its conditions, not of an execution:
             `"resolved"`, `"conditional"` (it rests on assumptions or
             unspecified conditions), `"unresolved"` (a quantity or condition is
@@ -73,25 +73,34 @@ def resolve_scalar_bound(
     """Find the smallest integer n with `e_0 + c/n <= epsilon` (or `c/sqrt(n)`) in a finite range.
 
     The supplied model is `e(n) = e_0 + c/n` or `e(n) = e_0 + c/sqrt(n)`.
-    For `epsilon > e_0` and `c > 0`, `e(n) <= epsilon` holds exactly when
-    `n >= c/(epsilon - e_0)` for `c/n` and when `n >= (c/(epsilon - e_0))**2`
-    for `c/sqrt(n)`, so the smallest permitted integer is an exact rational
-    ceiling, with no search over n. For example, with `e_0 = 1/8`,
-    `epsilon = 3/8` and `c = 1`, the answer is 4 for `c/n` and 16 for
-    `c/sqrt(n)`.
+    For `epsilon > e_0` and `c > 0`, `e(n) <= epsilon` holds exactly in
+    these cases:
+
+    - `n >= c/(epsilon - e_0)` for `c/n`
+    - `n >= (c/(epsilon - e_0))**2` for `c/sqrt(n)`
+
+    The smallest permitted integer is therefore an exact rational ceiling,
+    with no search over n.
+
+    For example, with `e_0 = 1/8`, `epsilon = 3/8` and `c = 1`, the answer is
+    4 for `c/n` and 16 for `c/sqrt(n)`.
 
     All error quantities must share an error frame with an absolute metric.
     For `FramedFact` inputs, `ErrorFrame.compatible` checks agreement in
-    quantity, metric, unit, scope, conditioning and domain. Plain numbers
-    assume that frame, and the absolute interpretation of the metric is a
-    caller assumption.
-    Unknown quantities do not become zero. A false condition prevents a
-    choice, and an unspecified condition makes the result conditional. The
-    supplied bounds
-    need not cover every error of a method, so the result is not a
-    total-accuracy claim. It also sets no Method parameter. Use the answer
-    in a new Method configuration yourself when the model describes that
-    parameter.
+    quantity, metric, unit, scope, conditioning and domain. Plain numbers are
+    assumed to be in that frame, and the absolute interpretation of the
+    metric is then an assumption that you make.
+
+    The inputs affect the result as follows:
+
+    - An unknown quantity does not become zero.
+    - A false condition prevents a choice.
+    - An unspecified condition makes the result conditional.
+
+    The supplied bounds need not cover every error of a method, so the
+    result is not a total-accuracy claim. This function also sets no Method
+    parameter. Use the answer in a new Method configuration yourself when the
+    model describes that parameter.
 
     Args:
         coefficient (number | FramedFact): c, nonnegative.
@@ -116,11 +125,15 @@ def resolve_scalar_bound(
             bound on `e(n)` and the conditions and assumptions it depends on.
 
     Raises:
-        ValueError: If `minimum`, `maximum` or `fixed` is not a positive
-            integer in order, `decay` is another value, a quantity is
-            negative, the framed quantities disagree in frame or parameter
-            point, a condition is not a boolean predicate, or an assumption
-            is not a nonempty string.
+        ValueError: If one of these holds:
+
+            - `minimum`, `maximum` or `fixed` is not a positive integer in
+              order
+            - `decay` is another value
+            - a quantity is negative
+            - the framed quantities disagree in frame or parameter point
+            - a condition is not a boolean predicate
+            - an assumption is not a nonempty string
     """
     for name, value in (("minimum", minimum), ("maximum", maximum), ("fixed", fixed)):
         if name == "fixed" and value is None:

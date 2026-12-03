@@ -24,6 +24,14 @@ idea through subroutines/qsp but builds the generator from separate L and H
 encodings, so the constants of their Lemmas 7-8, which assume one block
 encoding of A, do not apply. CSTWZ Propositions 9 and 10, Eqs. (120)-(121),
 bound the product-formula steps.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary
+    dynamics with near-optimal dependence on all parameters. Communications in
+    Mathematical Physics, 407(1), 19. arXiv:2312.03916v2
 """
 
 from __future__ import annotations
@@ -141,13 +149,15 @@ def cartesian_decomposition(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the Hermitian parts `(L, H)` of `A = L + iH` used by LCHS.
 
-    `L = (A + A^dagger)/2` and `H = (A - A^dagger)/(2i)`, as in An, Childs
-    and Lin, arXiv:2312.03916v2, Eqs. (3)-(4). LCHS needs L positive
-    semidefinite (PSD), which keeps `||exp(-A t)|| <= 1` (same paper,
-    Lemma 21, Eq. (162)). With `eigcheck=True` the function also checks that
-    condition. `eigcheck=False` only decomposes. It does not establish
-    the PSD condition or replace the check of `LCHS`, which tests its own
-    eigenvalue endpoints.
+    `L = (A + A^dagger)/2` and `H = (A - A^dagger)/(2i)`, as in
+    An et al. (2026), Eqs. (3)-(4). LCHS needs L positive semidefinite
+    (PSD), which keeps `||exp(-A t)|| <= 1` (same paper, Lemma 21,
+    Eq. (162)).
+
+    With `eigcheck=True` the function also checks that condition.
+    `eigcheck=False` only decomposes. It does not establish the PSD
+    condition or replace the check of `LCHS`, which tests its own eigenvalue
+    endpoints.
 
     Args:
         matrix (array_like): Finite square matrix A.
@@ -161,11 +171,11 @@ def cartesian_decomposition(
             the known NumPy arrays, not the eigensolver's own LAPACK
             workspace.
         max_spectral_work (int | None): Default `None`, no limit. Upper
-            limit on the eigenvalue check, counted as `d**3` work units,
-            which are not timings, only when L is neither zero nor
-            diagonal. The endpoints of a zero or diagonal L are read from
-            its diagonal, and for an A of real dtype they come from the
-            real symmetric L.
+            limit on the eigenvalue check. The check counts `d**3`
+            [work units](../../glossary.md#work-units), which are not
+            timings, only when L is neither zero nor diagonal. The endpoints
+            of a zero or diagonal L are read from its diagonal, and for an A
+            of real dtype they come from the real symmetric L.
 
     Returns:
         parts (tuple[numpy.ndarray, numpy.ndarray]): L and H as complex

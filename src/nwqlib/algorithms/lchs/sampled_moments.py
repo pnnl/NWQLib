@@ -299,13 +299,12 @@ def ratio_interval(q, radius_q, n, radius_n):
     With |Q - q| <= radius_q and |N - n| <= radius_n holding together, q/n
     over the rectangle is monotone in each coordinate when every n in it is
     positive, so its extremes are at the four corners. When ``n - radius_n``
-    is not positive the normalized expectation is unresolved: the raw
-    estimates and their radii remain, and nothing is clipped or divided.
+    is not positive, the rectangle gives no finite ratio interval.
     """
     if radius_q is None or radius_n is None or not n - radius_n > 0:
         return None
     corners = [(q + sq * radius_q) / (n + sn * radius_n) for sq in (-1.0, 1.0) for sn in (-1.0, 1.0)]
-    return min(corners), max(corners)
+    return (min(corners), max(corners)) if all(isfinite(value) for value in corners) else None
 
 
 def norm_domain_interval(n, radius_n):

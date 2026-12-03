@@ -3,15 +3,29 @@
 A block with generator ``G = sum_j c_j P_j`` and ``time_step`` dt approximates
 ``exp(-i*dt*G)`` by Qiskit's PauliEvolutionGate with the chosen Lie-Trotter or
 Suzuki synthesis, applied in term order. The result is exact when the terms
-commute. Two block kinds have exact special forms. A
-``number_projector`` block applies ``exp(-i*angle*(prod_q n_q - I/2**s))`` on
-its support of s qubits, with ``n_q = (I - Z_q)/2``. A ``kinetic`` block made of
-an XX and a YY term with equal real coefficient c on the same pair applies
-``exp(-i*dt*c*(XX + YY))`` as one XXPlusYYGate, which is exact because XX and
-YY commute. The number-projector MCPhase count follows Qiskit's synthesis for
-the pinned Qiskit version and has no paper source, and the diagonal count is
-Theorem 7 of Shende, Bullock and Markov, quant-ph/0406176v5. Both are checked
-against transpiled circuits in NWQLib's tests.
+commute.
+
+Two block kinds have exact special forms:
+
+- A ``number_projector`` block applies
+  ``exp(-i*angle*(prod_q n_q - I/2**s))`` on its support of s qubits, with
+  ``n_q = (I - Z_q)/2``.
+- A ``kinetic`` block made of an XX and a YY term with equal real
+  coefficient c on the same pair applies ``exp(-i*dt*c*(XX + YY))`` as one
+  XXPlusYYGate, which is exact because XX and YY commute.
+
+The number-projector MCPhase count follows the Qiskit 2.6.0 gate
+decomposition described in this module. The diagonal count is Theorem 7 of
+Shende et al. (2006). Both are checked against transpiled circuits in
+NWQLib's tests.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Shende, V. V., Bullock, S. S., & Markov, I. L. (2006). Synthesis of quantum-logic
+    circuits. IEEE Transactions on Computer-Aided Design of Integrated Circuits and
+    Systems, 25, 1000–1010. arXiv:quant-ph/0406176v5 doi:10.1109/TCAD.2005.855930
 """
 
 from __future__ import annotations
@@ -71,7 +85,7 @@ def _mcphase_cx(support_size: int) -> int:
     Silva and Park, Phys. Rev. A 106, 042602) applies ``2 c - 1``
     controlled phase gates and ``2 (c - 1)**2`` controlled RX gates of two
     CX each, ``4 c**2 - 4 c + 2`` CX. The QHD routing tests compare these
-    counts with transpiled circuits of the pinned Qiskit version.
+    counts with circuits transpiled by the installed Qiskit version.
     """
 
     controls = support_size - 1
@@ -95,7 +109,7 @@ def structured_number_projector_provider(support_size: int) -> dict[str, Any]:
     Shende, Bullock and Markov, quant-ph/0406176v5 (p. 10), whose
     multiplexed Rz with k select bits costs ``2**k`` CX by the count after
     their Theorem 8 (p. 11). The other provider is Qiskit's MCPhase, whose
-    CX count follows the gate's definition in the pinned Qiskit version.
+    CX count follows the Qiskit 2.6.0 gate definition.
     The cheaper one is selected. For support size s = 1, 2 or 3, the
     counts tie and the tie selects MCPhase. The diagonal is cheaper for
     s = 4 to 6 (14 against 20 CX at s = 4), and MCPhase is cheaper from
@@ -144,11 +158,12 @@ def append_number_projector_phase(
     """Append ``exp(-i angle (prod n_q - I/2**s))`` exactly.
 
     The explicit global phase ``angle / 2**s`` removes the identity component
-    ``I/2**s`` of the projector's Pauli expansion. The QHD circuit compiler
-    records the omitted physical identity contribution separately. When the
-    phase-diagonal synthesis is used, an exact-zero angle adds no gate, and
-    QHD omits zero-angle blocks before calling this function or counting
-    their cost.
+    ``I/2**s`` of the projector's Pauli expansion. When the phase-diagonal
+    synthesis is used, an exact-zero angle adds no gate.
+
+    The circuit compiler of QHD (quantum Hamiltonian descent) records the
+    omitted physical identity contribution separately. QHD omits zero-angle
+    blocks before calling this function or counting their cost.
 
     Args:
         circuit (QuantumCircuit): Circuit to append to, in place.
@@ -341,9 +356,12 @@ def append_pauli_evolution_block(
 ) -> None:
     """Append the circuit of one Pauli-evolution block to `circuit`, in place.
 
-    A `"number_projector"` block uses its exact phase circuit, an exact
-    `c (XX + YY)` `"kinetic"` block one `XXPlusYYGate`, and any other block
-    one Qiskit `PauliEvolutionGate` on all qubits of the circuit.
+    The circuit depends on the block kind:
+
+    - A `"number_projector"` block uses its exact phase circuit.
+    - An exact `c (XX + YY)` `"kinetic"` block uses one `XXPlusYYGate`.
+    - Any other block uses one Qiskit `PauliEvolutionGate` on all qubits of
+      the circuit.
 
     Args:
         circuit (QuantumCircuit): Circuit to append to.

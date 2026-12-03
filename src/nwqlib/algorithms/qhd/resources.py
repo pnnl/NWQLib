@@ -48,6 +48,14 @@ of each benchmark circuit (Sec. VI B). The even split is kept as the rule, becau
 it minimizes the logarithmic synthesis cost for a fixed number of rotations
 (``synthesis_projection``). Their numerical budget is a benchmark choice, so
 NWQLib has no default budget and the user states one.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Ross, N. J., & Selinger, P. (2016). Optimal ancilla-free Clifford+T approximation of
+    z-rotations. Quantum Information and Computation, 16(11–12), 901–953.
+    arXiv:1403.2975v3
 """
 
 from collections import Counter
@@ -933,16 +941,19 @@ class QHDSynthesisProjection(Record):
     """Budgeted Clifford replacement and a leading-order T estimate for one QHD circuit.
 
     `circuit_resources(plan, synthesis_epsilon=E)` returns it as `synthesis`. The fields
-    below are read-only. The projection describes an approximated construction. The
-    built circuit is unchanged, and replaced rotations are Cliffords only in the
-    construction whose cost this record estimates. With N arbitrary rotations, every
-    rotation whose distance from the nearest Clifford rotation is at most `q = E/N`
-    becomes that Clifford, and the remaining budget is split evenly over the M rotations
-    left. The T estimate is `T_exact + 3 M log2(1/epsilon_rot)`, the leading term of the
-    typical Ross-Selinger count (arXiv:1403.2975v3) with intercept zero. It treats the
+    below are read-only.
+
+    This record describes an approximated construction and estimates its cost. The
+    built circuit is unchanged, and replaced rotations are Cliffords only in that
+    approximated construction. With N arbitrary rotations, every rotation whose
+    distance from the nearest Clifford rotation is at most `q = E/N` becomes that
+    Clifford, and the remaining budget is split evenly over the M rotations left.
+
+    The T estimate is `T_exact + 3 M log2(1/epsilon_rot)`, the leading term of the
+    typical count of Ross and Selinger (2016) with intercept zero. It treats the
     circuit's angles as typical Ross-Selinger instances. QHD's angles repeat and are
-    structured, so a large rotation count gives the estimate no statistical support, and
-    it carries no error bar. The guide's
+    structured, so a large rotation count gives the estimate no statistical support.
+    The estimate carries no error bar. The guide's
     [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section
     derives the rule.
 
@@ -953,11 +964,11 @@ class QHDSynthesisProjection(Record):
             candidate for Clifford replacement.
         threshold: `q = E/N`, the initial per-rotation allowance, rounded downward, None
             when N is zero.
-        replaced: Number of arbitrary rotations whose distance bound `2 sin(|delta|/4)`,
-            with delta the angle minus the nearest multiple of `pi/2`, is at most q,
-            which are replaced by Cliffords.
-        replacement_error: `E_C`, the exact sum of their distance bounds, rounded
-            upward.
+        replaced: Number of arbitrary rotations replaced by Cliffords, those whose
+            distance bound `2 sin(|delta|/4)` is at most q, with delta the angle minus
+            the nearest multiple of `pi/2`.
+        replacement_error: `E_C`, the exact sum of the distance bounds of the replaced
+            rotations, rounded upward.
         rotations: `M = N - replaced`, the rotations left to synthesize.
         rotation_epsilon: Per-rotation allowance obtained by rounding E minus the
             recorded `replacement_error` downward, dividing that remaining allowance by M
@@ -1118,15 +1129,20 @@ class QHDErrorSource(Record):
 
     `circuit_resources` returns one per source in `error_sources`. The fields below are
     read-only. The `kinetic_model` source instead compares that finite model with the
-    finite-difference one. A `bound` is an upper bound on the operator-norm change that
-    the source causes, or on the state 2-norm change for the preparation. An `estimate`
-    is a value without that guarantee, which `description` explains. A `requested` value
-    is a budget the user asked for, never an achieved error. An `unavailable` source has
-    no value and says why, and `not_applicable` names a source that this construction
-    does not have. The sources add by telescoping only when each compares adjacent
-    stages of one chain, and the record forms no combined total
+    finite-difference one.
+
+    The status of a source is one of these:
+
+    - A `bound` is an upper bound on the operator-norm change that the source causes,
+      or on the state 2-norm change for the preparation.
+    - An `estimate` is a value without that guarantee, which `description` explains.
+    - A `requested` value is a budget the user asked for, never an achieved error.
+    - An `unavailable` source has no value and says why.
+    - `not_applicable` names a source that this construction does not have.
+
+    The sources add by telescoping only when each compares adjacent stages of one chain
     ([`circuit_resources`][nwqlib.algorithms.qhd.resources.circuit_resources] lists the
-    stages).
+    stages). The record forms no combined total.
 
     Attributes:
         name: The source, one of the stages that `circuit_resources` lists.
@@ -1153,26 +1169,26 @@ class QHDCircuitResources(Record):
     """Fault-tolerant resources and error sources of one QHD circuit, from `circuit_resources`.
 
     [`circuit_resources`][nwqlib.algorithms.qhd.resources.circuit_resources] returns it
-    for a quantum QHD Plan. All counts are per circuit execution. Shots and outer rounds
-    multiply them, which
-    [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources] totals. The fields
-    below are read-only.
+    for a quantum QHD [Plan](../../glossary.md#plan). All counts are per circuit
+    execution. Shots and outer rounds multiply them, and
+    [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources] gives these
+    totals. The fields below are read-only.
 
     Attributes:
         plan_id: Content hash of the Plan.
         arbitrary_rotations: Arbitrary rotations of the built circuit, classified
             exactly by angle, from the Plan's blocks for one-hot and from the computed
-            block angles for binary, or None without a synthesis budget, when no
-            angle is classified.
-        exact_t: Exact T and T-inverse occurrences of the built circuit, or None
-            without a synthesis budget.
+            block angles for binary, or None when there is no synthesis budget, in
+            which case no angle is classified.
+        exact_t: Exact T and T-inverse occurrences of the built circuit, or None when
+            there is no synthesis budget.
         rotation_law: The Plan's `arbitrary_rotations` count, a cost rule
             (`ResourceLaw`). It counts the rotation gates before angle
             classification, so Clifford, T and exactly zero angles are included,
             and it is an upper bound on `arbitrary_rotations`.
         synthesis: The budgeted Clifford replacement and T estimate, a
             [`QHDSynthesisProjection`][nwqlib.algorithms.qhd.resources.QHDSynthesisProjection],
-            or None without a synthesis budget.
+            or None when there is no synthesis budget.
         evolution: Splitting and schedule bounds, a
             [`QHDEvolutionBound`][nwqlib.algorithms.qhd.evolution_bounds.QHDEvolutionBound].
         error_sources: The replacement of the finite-difference kinetic operator by the
@@ -1292,76 +1308,91 @@ def _binary_sources(entry, r, method, grid, model):
 def circuit_resources(plan, *, synthesis_epsilon=None):
     """Count the rotations of one QHD circuit, estimate its T gates and list its error sources.
 
-    `circuit_resources(plan, synthesis_epsilon=E)` reads a QHD Plan with
-    `execution="quantum"` and the structured or no initial-state preparation, in either
-    encoding, and builds, transpiles and compiles no circuit. The record holds the
-    arbitrary rotations and exact T gates of the built circuit, the
+    `circuit_resources(plan, synthesis_epsilon=E)` reads a QHD
+    [Plan](../../glossary.md#plan) with `execution="quantum"` and the structured or no
+    initial-state preparation, in either encoding. It builds, transpiles and compiles no
+    circuit.
+
+    The record holds the arbitrary rotations and exact T gates of the built circuit, the
     [`evolution_bound`][nwqlib.algorithms.qhd.evolution_bounds.evolution_bound] of its
     product formula and every error source against the finite model, each with its
-    status. With a synthesis budget E it also replaces by Clifford gates the rotations
-    that the budget pays for and estimates the T count of the rest, the leading term
-    ``T_exact + 3 M log2(1/epsilon_rot)`` of the typical Ross-Selinger count
-    (arXiv:1403.2975v3). Here ``T_exact``, M and ``epsilon_rot`` are the `exact_t`,
-    `rotations` and `rotation_epsilon` fields of
+    status.
+
+    With a synthesis budget E it also replaces by Clifford gates the rotations that the
+    budget pays for and estimates the T count of the rest. The estimate is the leading
+    term ``T_exact + 3 M log2(1/epsilon_rot)`` of the typical count of Ross and
+    Selinger (2016). Here ``T_exact`` is the `exact_t` field, M is the `rotations`
+    field and ``epsilon_rot`` is the `rotation_epsilon` field of
     [`QHDSynthesisProjection`][nwqlib.algorithms.qhd.resources.QHDSynthesisProjection].
+
     The guide's
     [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section
     gives the replacement rule, the budget split and a comparison with a compiled count.
 
-    Error sources, in the order of the stages they compare. The finite model uses the
-    exact schedule functions with the Plan's support tables, objective constant and
-    binary64 grid spacings, and the compiled product uses the step weights stored in
-    the Plan as binary64 numbers. In the list below, a stored angle or weight is such
-    a binary64 value, as opposed to the exact value it approximates.
+    **Error sources.** The list below gives them in the order of the stages they
+    compare. The finite model uses the exact schedule functions with the Plan's
+    [support tables](../../algorithms/qhd.md#terms), objective constant and binary64
+    grid spacings, and the compiled product uses the step weights stored in the Plan as
+    binary64 numbers. In the list below, a stored angle or weight is such a binary64
+    value, as opposed to the exact value it approximates.
 
     - `kinetic_model`: the replacement of the finite-difference stencil by the finite
-      model's kinetic operator. Not applicable to the finite-difference model, which
-      every one-hot circuit applies. Unavailable for the spectral model of a binary
-      circuit, against which every later entry is measured. The two kinetic operators
-      differ by an operator norm that grows as `1/h**2`, so a uniform Duhamel bound on
-      the change of the state can be weak. A sharper bound through the momentum
-      content of the whole trajectory
-      ([Split-step classical evaluation](../../algorithms/qhd.md#split-step-classical-flavor))
-      needs information that the record does not have.
+      model's kinetic operator.
+        - It is not applicable to the finite-difference model, which every one-hot
+          circuit applies.
+        - It is unavailable for the spectral model of a binary circuit, against which
+          every later entry is measured. The two kinetic operators differ by an
+          operator norm that grows as `1/h**2`, so a uniform Duhamel bound on the
+          change of the state can be weak. A sharper bound through the momentum content
+          of the whole trajectory
+          ([Split-step classical evaluation](../../algorithms/qhd.md#split-step-classical-flavor))
+          needs information that the record does not have.
     - `time_ordering`, `midpoint_quadrature` (not applicable under the integrated
       coefficient rule), `coefficient_rounding` and `product_formula`: the stages of
       `evolution_bound`. The coefficient residual is exact except for the quadratic
       (gamma > 0) and cubic kinetic integrals, whose first-order estimate makes it an
       estimate.
-    - `angle_formation`: one-hot, the stored angles of the kept blocks against their
-      intended exponents, the a priori rounding bound `3u/(1 - 6u)` per radian of a
-      hopping angle and `2u/(1 - 4u)` of a projector's traceless part for an angle
-      that the construction reproduces, the exact discrepancy otherwise. Binary, every
-      computed Walsh angle before pruning, the dense phases and the QFT angles formed
-      from binary64 pi against the exact stored-weight split product, under the
-      one-ulp assumption for `math.sin`, `math.cos` and NumPy's `sin`, Walsh
-      coefficients omitted below the normal range included.
-    - `aqft`: not applicable to the one-hot circuit, which applies no Fourier transform,
-      and to a binary circuit with exact QFTs. With a cutoff it is the Plan's
-      `aqft_error_bound`, which bounds the full stored-angle QFTs against their
-      truncation.
-    - `rotation_pruning`: one-hot, the blocks the circuit omits, pruned by
-      `rotation_threshold` or omitted below the normal binary64 range, counted at their
-      exact intended exponents. Binary, the Plan's `pruning_error_bound`, half the
-      dropped `Rz` angles plus the exact contributions of the rotations and dense phase
-      entries omitted below the normal range.
-    - `gate_parameters`: one-hot, the fused hopping gate's own parameter against twice
-      the stored angle, zero since the circuit construction doubles the stored angle's
-      own product, with the projector and chain rotations exact power-of-two scalings
-      of their stored angles, which planning checks to lie in the normal binary64
-      range. Binary, zero,
-      since every angle reaches its gate unchanged or halved exactly.
+    - `angle_formation`:
+        - For one-hot it compares the stored angles of the kept blocks with their
+          intended exponents. It uses the a priori rounding bound `3u/(1 - 6u)` per
+          radian of a hopping angle and `2u/(1 - 4u)` of a projector's traceless part
+          for an angle that the construction reproduces, and the exact discrepancy
+          otherwise.
+        - For binary it compares every computed Walsh angle before pruning, the dense
+          phases and the QFT angles formed from binary64 pi with the exact
+          stored-weight split product, under the one-ulp assumption for `math.sin`,
+          `math.cos` and NumPy's `sin`. The Walsh coefficients omitted below the
+          normal range are included.
+    - `aqft`: with a cutoff, the Plan's `aqft_error_bound`, which bounds the full
+      stored-angle QFTs against their truncation. It is not applicable to the one-hot
+      circuit, which applies no Fourier transform, or to a binary circuit with exact
+      QFTs.
+    - `rotation_pruning`:
+        - For one-hot it counts the blocks the circuit omits, pruned by
+          `rotation_threshold` or omitted below the normal binary64 range, at their
+          exact intended exponents.
+        - For binary it is the Plan's `pruning_error_bound`, half the dropped `Rz`
+          angles plus the exact contributions of the rotations and dense phase entries
+          omitted below the normal range.
+    - `gate_parameters`:
+        - For one-hot it compares the fused hopping gate's own parameter with twice the
+          stored angle. It is zero, since the circuit construction doubles the stored
+          angle's own product, with the projector and chain rotations exact
+          power-of-two scalings of their stored angles, which planning checks to lie in
+          the normal binary64 range.
+        - For binary it is zero, since every angle reaches its gate unchanged or halved
+          exactly.
     - `diagonal_wrap`: the phase wrap `angle(exp(-i a))` of a phase diagonal, the
       one-hot projectors on 4 to 6 qubits or the binary dense diagonals, whose circuit
       construction then forms recursive means and Gray-code angles. NumPy documents no
       uniform error constant for its complex exponential and argument, so it is
       unavailable when the circuit has such a block and not applicable otherwise.
     - `identity_phase`: the circuit's global-phase bookkeeping against the exact
-      identity phase, the identity actions omitted below the normal range included.
-    - `state_preparation`: one-hot, the prepared state against the exact target, a
-      first-order estimate whose chain-cutoff contribution is exact. Binary, zero, since
-      the H layer prepares the uniform state exactly. Not applicable without
-      preparation.
+      identity phase, including the identity actions omitted below the normal range.
+    - `state_preparation`, which is not applicable without preparation:
+        - For one-hot it compares the prepared state with the exact target, as a
+          first-order estimate whose chain-cutoff contribution is exact.
+        - For binary it is zero, since the H layer prepares the uniform state exactly.
     - `clifford_replacement`: `E_C` of the synthesis projection, an outward bound of the
       replaced rotations' distances from their Clifford gates, describing the
       approximated construction, not the built circuit.
@@ -1370,35 +1401,47 @@ def circuit_resources(plan, *, synthesis_epsilon=None):
       significant digits and passes them as decimal strings, all outside the requested
       GridSynth tolerance, so an achieved synthesis error is unavailable
       ([fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources)).
-    - `compiler`: other compiler transformations, unavailable.
+    - `compiler`: other compiler transformations. This source is unavailable.
 
     For a normalized input these add by telescoping to a bound on the final state's
-    2-norm error when every entry is a bound on adjacent stages, against the finite
-    model without `kinetic_model` and against the finite-difference model with it. Each
-    entry compares two adjacent whole evolutions, so the entries add by the triangle
-    inequality through the intermediate evolutions, with no independence assumption.
-    Within an entry, for ideal factors U_j and their implementations U~_j, the identity
-    `U~_L ... U~_1 - U_L ... U_1 = sum_j U~_L ... U~_(j+1) (U~_j - U_j) U_(j-1) ... U_1`
-    bounds the product's error by the sum of the factors' errors, because the unitaries
-    around each difference have norm one. The preparation error adds once, because later
-    unitaries keep its norm. Any common measurement then changes by at most that amount
-    in total variation, capped at 1, because measurement cannot increase the trace
-    distance `sqrt(1 - |<psi|psi~>|**2)` of two pure states, which is at most their
-    phase-aligned 2-norm distance. An entry built from an estimate makes such a sum
-    conditional on it, and an unavailable entry leaves it unavailable, so the record
-    forms no total. Sampling, device noise and the optimization gap are outside these
-    error sources.
+    2-norm error when every entry is a bound on adjacent stages. The bound is against
+    the finite model when the `kinetic_model` entry is left out, and against the
+    finite-difference model when it is included.
 
-    Cost. The one-hot work is one pass over the Plan's blocks with a few binary64
+    Any common measurement then changes by at most that amount in total variation,
+    capped at 1, because measurement cannot increase the trace distance
+    `sqrt(1 - |<psi|psi~>|**2)` of two pure states, which is at most their
+    phase-aligned 2-norm distance.
+
+    An entry built from an estimate makes such a sum conditional on it, and an
+    unavailable entry leaves it unavailable, so the record forms no total. Sampling,
+    device noise and the optimization gap are outside these error sources.
+
+    **Cost.** The one-hot work is one pass over the Plan's blocks with a few binary64
     operations per block, exact rational ones only for a block that the construction
     does not reproduce or a step that omits blocks, and the bound's pass over tables
-    and steps. The binary work reads the Plan's Walsh phase terms, synthesizes each distinct block once for
-    its angles, with the table transforms of planning, adds the `O(n 2**n)` Gray-code
-    angles of each distinct dense-diagonal block on n qubits and two upward reductions
-    per table for the angle formation, and builds no circuit. The bytes of the binary
-    model that forms the angles are checked against the Plan's `QHD.max_bytes`. With a
-    synthesis budget, the work and bytes of classifying the rotations of a binary
-    circuit are first checked against the Plan's `QHD.max_work` and `QHD.max_bytes`.
+    and steps.
+
+    The binary work reads the Plan's Walsh phase terms and synthesizes each distinct
+    block once for its angles, with the table transforms of planning. It adds the
+    `O(n 2**n)` Gray-code angles of each distinct dense-diagonal block on n qubits and
+    two upward reductions per table for the angle formation, and builds no circuit.
+
+    The bytes of the binary model that forms the angles are checked against the Plan's
+    `QHD.max_bytes`. With a synthesis budget, the work and bytes of classifying the
+    rotations of a binary circuit are first checked against the Plan's `QHD.max_work`
+    and `QHD.max_bytes`.
+
+    **Why the entries add.** Each entry compares two adjacent whole evolutions, so the
+    entries add by the triangle inequality through the intermediate evolutions, with no
+    independence assumption. Within an entry, for ideal factors U_j and their
+    implementations U~_j, the identity
+
+        U~_L ... U~_1 - U_L ... U_1 = sum_j U~_L ... U~_(j+1) (U~_j - U_j) U_(j-1) ... U_1
+
+    bounds the product's error by the sum of the factors' errors, because the unitaries
+    around each difference have norm one. The preparation error adds once, because
+    later unitaries keep its norm.
 
     Args:
         plan (Plan): A QHD Plan from `nwqlib.plan(problem, method=QHD(...))` with
@@ -1415,12 +1458,15 @@ def circuit_resources(plan, *, synthesis_epsilon=None):
             evolution bound in `evolution` and the error sources in `error_sources`.
 
     Raises:
-        ValueError: If the Plan is classical, if its state preparation has no rotation
-            count (`"qiskit_state_preparation"`), if the binary model would exceed the
-            Plan's QHD byte limit, if with a budget classifying the rotations of a
-            binary circuit would exceed the Plan's QHD work or byte limit with the
-            model's baseline, or if a budget leaves a per-rotation tolerance that
-            rounds down to zero.
+        ValueError: If any of these holds:
+
+            - the Plan is classical
+            - its state preparation has no rotation count
+              (`"qiskit_state_preparation"`)
+            - the binary model would exceed the Plan's QHD byte limit
+            - with a budget, classifying the rotations of a binary circuit would
+              exceed the Plan's QHD work or byte limit with the model's baseline
+            - a budget leaves a per-rotation tolerance that rounds down to zero
 
     Examples:
         One first-order step of `(x - 1/5)**2` on three interior grid points of
@@ -1536,8 +1582,8 @@ class QHDRunEntry(Record):
             counted once.
         shots: Raw shots set aside by its execution attempts of every status, an upper
             bound on the shots it executed.
-        arbitrary_rotations: The rotation count of its circuit that its resources
-            recorded, which in both encodings counts every rotation gate before angle
+        arbitrary_rotations: The rotation count of its circuit as recorded in its
+            resources, which in both encodings counts every rotation gate before angle
             classification, so it is an upper bound on the arbitrary rotations.
         t_estimate: T estimate of its circuit, as `circuit_resources` forms it.
         unavailable: `(field, reason)` for every per-circuit value that is None.
@@ -1556,35 +1602,42 @@ class QHDRunResources(Record):
     """Rotation and T totals of an augmented-Lagrangian run or a box refinement over its circuits and shots.
 
     [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources] returns it. The
-    fields below are read-only. Two totals are kept apart. The body totals count every
-    compiled circuit once (`circuits` of each entry), which is what a compiler
-    synthesizes. The shot totals weight each circuit by the raw shots set aside for its
-    execution attempts of every status, `sum_e shots_e R_e`, because each executed shot
-    runs the whole circuit, state preparation included, and the shots set aside bound
-    the executed ones from above. Exact readout (`shots=None`, in which the simulator
-    computes the probabilities without shot sampling, subject to numerical rounding)
-    uses no shots, while hardware would need some,
-    so its shot totals are None and `unavailable` says to multiply each entry's
-    per-circuit values by the intended shots. Per circuit the counts are those of
-    `circuit_resources`. Each round and level uses its own tables, spacing and
-    exponents, so its own circuit is counted rather than the first one multiplied. A
-    total is None when an entry with a positive or unknown multiplicity has no
-    per-circuit value, and `unavailable` names it. An entry with zero multiplicity
-    contributes zero. A sum of T estimates is an estimate.
+    fields below are read-only.
+
+    Two totals are kept apart:
+
+    - The body totals count every compiled circuit once (`circuits` of each entry),
+      which is what a compiler synthesizes.
+    - The shot totals weight each circuit by the raw shots set aside for its execution
+      attempts of every status, `sum_e shots_e R_e`, because each executed shot runs
+      the whole circuit, including the state preparation, and the shots set aside
+      bound the executed ones from above.
+
+    Exact readout, `shots=None`, means that the simulator computes the probabilities
+    without shot sampling, subject to numerical rounding. It uses no shots, while
+    hardware would need some, so its shot totals are None. The field `unavailable` then
+    says to multiply each entry's per-circuit values by the intended shots.
+
+    Per circuit the counts are those of `circuit_resources`. Each round and level uses
+    its own tables, spacing and exponents, so its own circuit is counted rather than
+    the first one multiplied. A total is None when an entry with a positive or unknown
+    multiplicity has no per-circuit value, and `unavailable` names it. An entry with
+    zero multiplicity contributes zero. A sum of T estimates is an estimate.
 
     The rotation totals add the recorded rotation counts. In both encodings the count
-    includes every rotation gate before angle classification, Clifford and exact T gates
-    and the omitted zero angles of dense diagonals included, so those totals are upper
-    bounds on the arbitrary rotations. The T estimates use the exact angle classification
-    of `circuit_resources`.
+    includes every rotation gate before angle classification, including Clifford and
+    exact T gates and the omitted zero angles of dense diagonals, so those totals are
+    upper bounds on the arbitrary rotations. The T estimates use the exact angle
+    classification of `circuit_resources`.
 
     Attributes:
         synthesis_epsilon: The per-circuit budget E of the T estimates, or None.
         rotation_interpretation: `"upper_bound"` when the run uses the binary encoding,
             when a Plan that the run result holds records a rotation count, or when a
-            round or level whose inner result the run result does not hold adds a
-            positive recorded count with a positive or unknown multiplicity. `"exact"`
-            otherwise, when no recorded rotation count contributes to the totals.
+            round or level adds a positive recorded count with a positive or unknown
+            multiplicity and the run result does not hold the inner result of that
+            round or level. The value is `"exact"` otherwise, when no recorded rotation
+            count contributes to the totals.
         entries: One [`QHDRunEntry`][nwqlib.algorithms.qhd.resources.QHDRunEntry] per
             started round, or per started level of a refinement, in order.
         arbitrary_rotations: `sum_e circuits_e R_e`, with R_e the entry's arbitrary
@@ -1666,19 +1719,27 @@ def run_resources(result, *, synthesis_epsilon=None):
     [`ConstrainedQHDResult`][nwqlib.algorithms.qhd.constrained.ConstrainedQHDResult],
     with or without box refinement in each round, or a
     [`BoxRefinementResult`][nwqlib.algorithms.qhd.refinement_records.BoxRefinementResult],
-    run with `execution="quantum"`. Each started round, or each started level of a
-    round's refinement, contributes the number of prepared circuits, the shots set
-    aside and the per-circuit rotation count that its resources recorded
-    (`ALResources`, `RefinementResources`), and the T estimate of the Plan of its inner
-    result, which the run result holds. A round or level whose Run raised, and a
-    refinement level that stopped the run, keep their recorded counts but have no inner
-    result, so their T estimate is unknown when they prepared a circuit. A Plan with
-    Qiskit's state preparation has no rotation count, which its resources record as
-    unknown. Nothing is planned, compiled or executed. Without a budget the totals come
-    from the recorded counts alone. With one, the work is one pass over the blocks of
-    each inner Plan, which for the binary encoding synthesizes each distinct block's
-    diagonal once more to read its angles, after the work and bytes of classifying the
-    rotations are checked against that Plan's QHD limits.
+    run with `execution="quantum"`. Nothing is planned, compiled or executed.
+
+    Each started round, or each started level of a round's refinement, contributes:
+
+    - the number of prepared circuits
+    - the shots set aside
+    - the per-circuit rotation count recorded in its resources (`ALResources`,
+      `RefinementResources`)
+    - the T estimate of the [Plan](../../glossary.md#plan) of its inner result, which
+      the run result holds
+
+    A round or level whose [Run](../../glossary.md#run) raised, and a refinement level
+    that stopped the run, keep their recorded counts but have no inner result, so their
+    T estimate is unknown when they prepared a circuit. A Plan with Qiskit's state
+    preparation has no rotation count, which its resources record as unknown.
+
+    **Cost.** Without a budget the totals come from the recorded counts alone. With
+    one, the work is one pass over the blocks of each inner Plan, which for the binary
+    encoding synthesizes each distinct block's diagonal once more to read its angles.
+    Before that, the work and bytes of classifying the rotations are checked against
+    the QHD limits of that Plan.
 
     Args:
         result (ConstrainedQHDResult | BoxRefinementResult): The run with its inner
@@ -1693,9 +1754,9 @@ def run_resources(result, *, synthesis_epsilon=None):
             `shot_t_estimate`, and one entry per started round or level.
 
     Raises:
-        ValueError: If the run used classical execution, which builds no circuit, or if
-            with a budget classifying the rotations of an inner binary Plan would exceed
-            that Plan's QHD work or byte limit.
+        ValueError: If the run used classical execution, which builds no circuit, or if,
+            with a budget, classifying the rotations of an inner binary Plan would
+            exceed that Plan's QHD work or byte limit.
     """
     from .constrained import ConstrainedQHDResult
 

@@ -22,6 +22,7 @@ _METHOD_OWNERS = {
     "RFE": "qpe.method",
     "RWPE": "qpe.method",
     "LCHS": "lchs.method",
+    "QSCI": "qsci.method",
     "ExpectationMethod": "expectation",
 }
 _OWNERS = {**_METHOD_OWNERS, "ApplicabilityError": "protocol", "ResourceLimitError": "protocol"}

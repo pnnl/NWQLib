@@ -1,4 +1,13 @@
-"""Constant-source LCHS numerical routines and explicit remainder bounds."""
+"""Constant-source LCHS numerical routines and explicit remainder bounds.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary
+    dynamics with near-optimal dependence on all parameters. Communications in
+    Mathematical Physics, 407(1), 19. arXiv:2312.03916v2
+"""
 
 from __future__ import annotations
 
@@ -15,15 +24,17 @@ def duhamel_quadrature(final_time: float, node_count: int) -> tuple[np.ndarray, 
     """Return Gauss–Legendre nodes and weights on [0, T] for the source time integral.
 
     One Gauss–Legendre panel on [0, T] discretizes the Duhamel integral of
-    An, Childs and Lin, arXiv:2312.03916v2, Eq. (2), the single-panel case
-    of their Eq. (72). `LCHS` uses `duhamel_nodes` of these nodes for a
-    constant source. The rule is exact for polynomials of degree
-    `2*node_count - 1`. Its remainder bound follows DLMF Eqs. 3.5.19 and
-    3.5.21, and `LCHSRefinement(components=("duhamel",))` evaluates it for
-    a Result. The nodes and weights are SciPy's binary64 Gauss–Legendre
-    values. The remainder bound is for the exact Gauss rule, and the
-    error of these binary64 values belongs to `native_floating_point`, which
-    LCHS reports as unknown.
+    An et al. (2026), Eq. (2), the single-panel case of their Eq. (72). For
+    a constant source, `LCHS` uses this rule with `duhamel_nodes` nodes. The
+    rule is exact for polynomials of degree `2*node_count - 1`.
+
+    Its remainder bound follows DLMF Eqs. 3.5.19 and 3.5.21, and
+    `LCHSRefinement(components=("duhamel",))` evaluates it for a Result.
+
+    The nodes and weights are SciPy's binary64 Gauss–Legendre values. The
+    remainder bound is for the exact Gauss rule. The error of these binary64
+    values is part of the error source `native_floating_point`, which LCHS
+    reports as unknown.
 
     Args:
         final_time (float): Positive, finite elapsed time T.

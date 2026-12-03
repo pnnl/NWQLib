@@ -1,6 +1,10 @@
 # Supply inputs
 
-<a id="supply-operators-and-states"></a>Pass your numerical data directly to a Problem. For example, `LinearSystem(A=[[2, 1], [1, 2]], b=[1, 0])` stores a copy of that matrix and right-hand side, and the Method chooses its circuit construction and any embedding it needs. [Choose a problem and output](problems.md) lists the Problems and their fields, and the [input API](api/inputs.md) documents each function on this page. For a molecule, `build_gcim_chemistry_problem` builds the Hamiltonian from a PySCF geometry and basis and needs the `chemistry` extra ([chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies)).
+<a id="supply-operators-and-states"></a>Pass your numerical data directly to a [Problem](glossary.md#problem). [Choose a problem and output](problems.md) lists the Problems and their fields, and the [input API](api/inputs.md) documents each function on this page.
+
+For example, `LinearSystem(A=[[2, 1], [1, 2]], b=[1, 0])` stores a copy of that matrix and right-hand side, and the [Method](glossary.md#method) chooses its circuit construction and any embedding it needs.
+
+For a molecule, `build_gcim_chemistry_problem` builds the Hamiltonian from a PySCF geometry and basis. It needs the `chemistry` extra ([chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies)).
 
 ## Inputs each Method accepts
 
@@ -8,15 +12,17 @@ A Problem keeps each input in the representation you supply, and not every Metho
 
 | Method | Quantum execution | `execution="classical"` |
 | --- | --- | --- |
-| ExpectationMethod | Finite Pauli, or dense Hermitian observable with dimension ≤16 | Dense, CSR, CSC or Pauli matrix-vector products in the original dimension |
-| QLS | Dense, finite Pauli, supported periodic input, or a supplied `SelectedBlock` encoding bound to the original A | Dense A and an explicit numerical right-hand side |
-| LCHS | Dense A, a finite Pauli sum, Hermitian parts from `ingest_cartesian`, a Hermitian band operator from `ingest_band`, a supplied block encoding from `ingest_block_encoding` ([LCHS inputs](algorithms/lchs.md#inputs)), or a supported `PeriodicStencil` | Dense A |
+| `ExpectationMethod` | Finite Pauli, or dense Hermitian observable with dimension ≤16 | Dense, CSR, CSC or Pauli matrix-vector products in the original dimension |
+| QLS (quantum linear system solver) | Dense, finite Pauli, supported periodic input, or a supplied `SelectedBlock` encoding bound to the original A | Dense A and an explicit numerical right-hand side |
+| LCHS (linear combination of Hamiltonian simulation) | Dense A, a finite Pauli sum, Hermitian parts from `ingest_cartesian`, a Hermitian band operator from `ingest_band`, a supplied block encoding from `ingest_block_encoding` ([LCHS inputs](algorithms/lchs.md#inputs)), or a supported `PeriodicStencil` | Dense A |
 | QPE | Dense Hamiltonian or unitary, or finite Pauli Hamiltonian | Dense spectral input |
-| Lanczos, FixedGCIM, ADAPT | Finite Pauli input is accepted directly, dense matrices of dimension at most 16 are converted automatically, and larger dense matrices or CSR/CSC input require `input_conversion="dense_pauli"`. Every conversion is checked against `max_bytes`. | Original dense, CSR, CSC or Pauli access, with Method-specific preparation rules |
+| Lanczos, `FixedGCIM`, `ADAPT` | Finite Pauli input is accepted directly, dense matrices of dimension at most 16 are converted automatically, and larger dense matrices or CSR/CSC input require `input_conversion="dense_pauli"`. Every conversion is checked against `max_bytes`. | Original dense, CSR, CSC or Pauli access, with Method-specific preparation rules |
 
 The table describes the general case. LCHS at zero elapsed time, or with a zero initial state and no nonzero source, returns the initial condition without evolution and has its own input domain. Algebraic identity shortcuts, such as an identity-only observable that needs no measurement ([Pauli expectation](algorithms/expectation.md)), also have their own input domains.
 
-The explicit dense-Pauli conversion of Lanczos, FixedGCIM and ADAPT accepts CSR and CSC, with its own work and byte limits, and it is not a sparse quantum oracle. The default `input_conversion="auto"` does not select that conversion for sparse input. `execution="classical"` adds no CSR solver to QLS, LCHS or QPE. The algorithm guides, which the [home page](index.md) lists by scientific problem, give each Method's outputs and preparation requirements.
+The explicit dense-Pauli conversion of Lanczos, `FixedGCIM` and `ADAPT` accepts CSR and CSC input, with its own [work](glossary.md#work-units) and byte limits. This conversion is not a sparse quantum oracle. The default `input_conversion="auto"` does not select it for sparse input. `execution="classical"` adds no CSR solver to QLS, LCHS or QPE.
+
+The algorithm guides, which the [home page](index.md) lists by scientific problem, give each Method's outputs and preparation requirements.
 
 ## What NWQLib keeps as given
 
@@ -51,31 +57,72 @@ hermitian 5.0 4j
 True
 ```
 
-`operator_input` accepts numerical ndarrays, lists or tuples, canonical SciPy CSR or CSC arrays or matrices, a Qiskit `SparsePauliOp`, a `PeriodicStencil`, or an existing `OperatorInput`. `state_input` accepts numerical vectors, a Qiskit `Statevector` or `QuantumCircuit`, or an existing `StateInput`. SciPy is imported with the input functions. Qiskit is imported when an input is one of its objects. Other array types, object arrays, iterators without a length, ragged rows, bool values and nonfinite data are rejected.
+The input functions accept these types:
 
-Real and integer data become float64, and complex data become complex128. An existing input object is returned unchanged. Supported arrays are copied, and the copies are immutable, so later changes to your arrays cannot change an input object that already exists. A real or imaginary part equal to `-0.0` is stored as `+0.0`, so inputs that differ only in the sign of a zero have the same content id. All other parts keep their bits.
+- `operator_input` accepts numerical ndarrays, lists or tuples, canonical SciPy CSR or CSC arrays or matrices, a Qiskit `SparsePauliOp`, a `PeriodicStencil`, or an existing `OperatorInput`.
+- `state_input` accepts numerical vectors, a Qiskit `Statevector` or `QuantumCircuit`, or an existing `StateInput`.
 
-Each input operation has a byte limit, `max_bytes`, checked before the conversion or copy. It bounds the operation's peak live arrays, meaning the bytes of the arrays it holds at the same time. It does not bound the memory of the whole Python process or the work done inside SciPy or Qiskit. The default `None` sets the limit to the physical memory of the computer. A 100-qubit product or periodic input uses compact data, so the limit does not cap the number of qubits. A later simulation has its own memory, circuit and data limits, and its memory limit sets the largest width it can simulate.
+SciPy is imported with the input functions. Qiskit is imported when an input is one of its objects. Other array types, object arrays, iterators without a length, ragged rows, bool values and nonfinite data are rejected.
+
+Real and integer data become float64, and complex data become complex128. An existing input object is returned unchanged. Supported arrays are copied, and the copies are immutable, so later changes to your arrays cannot change an input object that already exists. A real or imaginary part equal to `-0.0` is stored as `+0.0`, so inputs that differ only in the sign of a zero have the same [content hash](glossary.md#content-hash). All other parts keep their bits.
+
+Each input operation has a byte limit, `max_bytes`, checked before the conversion or copy. It bounds the operation's peak live arrays, meaning the bytes of the arrays it holds at the same time. It does not bound the memory of the whole Python process or the work done inside SciPy or Qiskit. The default `None` sets the limit to the physical memory of the computer. A 100-qubit product or periodic input uses compact data, so the byte limit does not limit the number of qubits. A later simulation has its own memory, circuit and data limits, and its memory limit sets the largest width it can simulate.
 
 ## Hermitian structure of Pauli sums
 
-For a canonical Pauli sum, exact Hermiticity means that every coefficient is real after the terms with identical labels are summed. `read_xacc` and `parse_xacc` keep the complex coefficients specified by the fermionic input. If the intended eigenproblem uses the Hermitian part of their result, construct it explicitly with `SparsePauliOp(op.paulis, coeffs=op.coeffs.real)` and pass that operator to `Eigenproblem`. This operation implements `(op+op.adjoint())/2` coefficient by coefficient and keeps every Pauli row, including a row whose new coefficient is zero. A default-tolerance `simplify()` call can also remove small nonzero real terms, so it is not part of this projection. The operator-norm change is at most the sum of the absolute imaginary coefficients. Choosing this Hermitian part is a modeling decision.
+For a canonical Pauli sum, exact Hermiticity means that every coefficient is real after the terms with identical labels are summed. `read_xacc` and `parse_xacc` ([XACC Hamiltonian input](api/subroutines/fermionic_pool.md#xacc-hamiltonian-input)) keep the complex coefficients specified by the fermionic input.
+
+If the intended eigenproblem uses the Hermitian part of their result, construct it explicitly with `SparsePauliOp(op.paulis, coeffs=op.coeffs.real)` and pass that operator to `Eigenproblem`. This operation implements `(op+op.adjoint())/2` coefficient by coefficient and keeps every Pauli term, including a term whose new coefficient is zero. A default-tolerance `simplify()` call can also remove small nonzero real terms, so it is not part of this projection.
+
+The operator-norm change is at most the sum of the absolute imaginary coefficients. Choosing this Hermitian part is a modeling decision.
 
 ## Coordinates, scale and phase
 
-Coordinate index increases in computational order, and qubit 0 is rightmost. Pauli label `IX` applies X to qubit 0. Product row j belongs to qubit j, so the physical tensor order is row q-1 through row 0. Occupation strings are q0-first, so `"10"` means qubits `(1,0)`, computational index 1, printed ket `|01>`. No electron count, spin or sector is inferred from the syntax.
+Indices, labels and strings follow these qubit conventions:
 
-Physical amplitudes remain available. For `b=[3,4j]`, the numerical norm is 5 and the preparation direction is `[.6,.8j]`. Division uses a positive norm, so negative or complex scaling keeps its physical phase. A vector is normalized once, when its input object is created. Product inputs normalize each two-amplitude factor without forming a full state. `PhysicalScale` stores a binary mantissa and exponent, so it can represent a product norm outside the float64 range. Its `as_float()` or `squared_as_float()` returns `None` when a nonzero value overflows or underflows float64, instead of reporting zero. These are numerical values, not certified error bounds.
+- Coordinate index increases in computational order, and qubit 0 is rightmost. Pauli label `IX` applies X to qubit 0.
+- In a product input, row j is the two-amplitude factor of qubit j, so the physical tensor order is row q-1 through row 0.
+- Occupation strings list qubit 0 first, so `"10"` means qubits `(1,0)`, which is computational index 1 and the printed ket `|01>`. No electron count, spin or sector is inferred from the syntax.
+
+Physical amplitudes remain available. Division uses a positive norm, so negative or complex scaling keeps its physical phase. A vector is normalized once, when its input object is created. Product inputs normalize each two-amplitude factor without forming a full state.
+
+For example, for `b=[3,4j]` the numerical norm is 5 and the preparation direction is `[.6,.8j]`.
+
+`PhysicalScale` stores a binary mantissa and exponent, so it can represent a product norm outside the float64 range. Its `as_float()` or `squared_as_float()` returns `None` when a nonzero value overflows or underflows float64, instead of reporting zero. The values of `PhysicalScale` are numerical values, not certified error bounds.
 
 Zero data are valid physical inputs but have no normalized quantum state.
 
-`prepare_qiskit(state, max_bytes=...)` explicitly constructs a supported unitary preparation from the normalized direction. It performs no backend run, transpilation or simulation. The direct preparation of a vector on q qubits is one gate, whose circuit of about `4 * 2**q` gates is built when a backend first reads it. A Run checks the direct preparations that a circuit calls against the physical memory before it prepares that circuit, and those of every setting of a `Plan` with fixed settings before the first preparation ([Run on a backend](prepared_execution.md#limits-on-circuits-shots-and-data)). The gate checks its own circuit against the physical memory again when it is built. A supplied `QuantumCircuit` defines the state that its unitary prepares from the all-zero state. `state_input` copies the circuit's data, keeps its global phase and shared gate definitions, rejects unsupported or nonunitary structure and free parameters, and uses only the gate definitions already stored in the circuit, without asking Qiskit to build others. The error for an unsupported gate names the gate, and [Gates to expand first](own_circuit.md#gates-to-expand-first) shows how to expand it and which circuit is then the reference for the result. A subclass of `QuantumCircuit` raises a `TypeError`, and `QuantumCircuit(c.num_qubits).compose(c)` copies it into an ordinary circuit. The unit norm of its state rests on your circuit being unitary. `bind_preparation_circuit` additionally takes an explicit `reference` and a matching `basis` when you identify the circuit's source yourself. That reference is your declaration, not a hash of the circuit.
+### Prepare a vector as a circuit
+
+`prepare_qiskit(state, max_bytes=...)` explicitly constructs a supported unitary preparation from the preparation direction. It performs no backend run, transpilation or simulation.
+
+The direct preparation of a vector on q qubits is one gate. Its circuit of about `4 * 2**q` gates is built when a backend first reads the gate. These checks compare the direct preparations with the physical memory of the computer:
+
+- A [Run](glossary.md#run) checks the direct preparations that a circuit calls before it prepares that circuit. For a [`Plan`](glossary.md#plan) with fixed [settings](glossary.md#setting), it checks those of every setting before the first preparation ([Run on a backend](prepared_execution.md#limits-on-circuits-shots-and-data)).
+- The gate checks its own circuit again when it is built.
+
+### Supply a circuit as the state
+
+A supplied `QuantumCircuit` defines the state that its unitary prepares from the all-zero state. The unit norm of its state rests on your circuit being unitary.
+
+`state_input` copies the circuit's data, keeps its global phase and shared gate definitions, and uses only the gate definitions already stored in the circuit, without asking Qiskit to build others. It rejects unsupported or nonunitary structure and free parameters. The error for an unsupported gate names the gate, and [Gates to expand first](own_circuit.md#gates-to-expand-first) shows how to expand it and which circuit is then the reference for the result.
+
+A subclass of `QuantumCircuit` raises a `TypeError`. `QuantumCircuit(c.num_qubits).compose(c)` copies it into an ordinary circuit.
+
+`bind_preparation_circuit` additionally takes an explicit `reference` and a matching `basis` when you identify the circuit's source yourself. That reference is your declaration, not a hash of the circuit.
 
 ## Explicit classical operations
 
 `OperatorInput.dense_array()`, `entry(...)`, `pauli_terms()` and `sparse_entries(max_bytes=...)` read the data that the input object holds and provide no quantum access. `matvec(vector, max_bytes=..., max_products=...)` computes the matrix-vector product classically, with no product limit by default. Its count of scalar products is derived from the representation, not from measured CPU time.
 
-Pauli label and mask inputs combine only exactly identical words and drop a term only when its combined coefficient is exactly zero. The combined coefficients are formed by stable summation, so a small nonzero residue of a cancellation is kept. For a `PauliTerms` table `table`, which `pauli_table` and `OperatorInput.pauli_terms()` return, `table.product(other, max_bytes=...)` returns every pairwise product in order without combining identical Pauli words. A later sum, such as the final step of `FactorizedOperatorProduct.expand`, combines them. `table.group(strategy="qwc" or "commuting", max_comparisons=1_000_000, max_bytes=...)` places each term in the first compatible group and, before testing a block of comparisons with the existing groups, checks the block against what remains of `max_comparisons`. General commuting groups are algebraic partitions, not automatically single measurement settings.
+Pauli label and mask inputs combine only exactly identical words and drop a term only when its combined coefficient is exactly zero. The combined coefficients are formed by stable summation, so a small nonzero residue of a cancellation is kept.
+
+`pauli_table` and `OperatorInput.pauli_terms()` return a `PauliTerms` table. For such a table `table`, products and groups are formed as follows:
+
+- `table.product(other, max_bytes=...)` returns every pairwise product in order without combining identical Pauli words. A later sum, such as the final step of `FactorizedOperatorProduct.expand`, combines them.
+- `table.group(strategy="qwc" or "commuting", max_comparisons=1_000_000, max_bytes=...)` places each term in the first compatible group. Before it tests a block of comparisons with the existing groups, it checks the block against what remains of `max_comparisons`.
+
+General commuting groups are algebraic partitions, not automatically single measurement settings.
 
 `fermion_table` and `ingest_fermion` keep ordered `(mode, action)` strings. Action 0 annihilates and 1 creates, with the rightmost operator acting first. `to_pauli(mapping="jw", max_bytes=...)` maps them to qubits with the Jordan–Wigner parity string on the lower modes. `mapping="z_free"` maps each ladder operator to a qubit raising or lowering operator without that parity string. No normal ordering is applied, and no full state vector is formed.
 
@@ -88,15 +135,31 @@ B_l = V_l diag(w_l) V_l^T
 H   = E0 I + dΓ(T) + (1/2) sum_l dΓ(B_l)^2
 ```
 
-T must be exactly symmetric. Signed or zero weights and nonorthogonal V columns are allowed. `to_pauli(max_bytes=..., max_products=...)` performs the contractions and the Jordan–Wigner conversion of the ordered fermionic strings. It checks the size of the complete quartic output before building it. It returns the Pauli `operator`, a `receipt` that records this conversion and its row counts, and `work_fact`, the work of the conversion in NWQLib's work units, a count of scalar operations derived from the sizes by a stated formula rather than a measured time. Its numerical error remains unknown.
+Here `dΓ(A) = sum_{p,q,σ} A[p,q] a†(p,σ) a(q,σ)`. For an electronic Hamiltonian with one-body integrals `h` and chemists'-notation two-body integrals `g[p,q,r,s] = sum_l B_l[p,q] B_l[r,s]`, T is the shifted matrix `T[p,s] = h[p,s] - (1/2) sum_q g[p,q,q,s]`.
 
-Here `dΓ(A) = sum_{p,q,σ} A[p,q] a†(p,σ) a(q,σ)`. For an electronic Hamiltonian with one-body integrals `h` and chemists'-notation two-body integrals `g[p,q,r,s] = sum_l B_l[p,q] B_l[r,s]`, T is the shifted matrix `T[p,s] = h[p,s] - (1/2) sum_q g[p,q,q,s]`. The conversion normal-orders each square as `dΓ(B)²/2 = dΓ(B²)/2 + (1/2) sum B[p,q] B[r,s] a†(p,σ) a†(r,τ) a(s,τ) a(q,σ)` and places spin orbital `(p, σ)` on mode `2p+σ`.
+T must be exactly symmetric. Signed or zero weights and nonorthogonal V columns are allowed.
 
-`refine_operator_facts(..., refinements=(...))` computes Pauli L1 or Hermitian sparse Gershgorin bounds on request, using exact fractions of the binary64 values that the input object holds. With empty `refinements`, the call reads none of the operator's entries or terms and uses only metadata and the values held in any `previous` report. Each new pass over the entries or terms is recorded in the report's `receipts`, and values taken from a previous report are never recorded as a new pass of zero cost. These bounds describe the operator as held in binary64, not the total error of a physical output.
+`to_pauli(max_bytes=..., max_products=...)` performs the contractions and the Jordan–Wigner conversion of the ordered fermionic strings. It checks the size of the complete quartic output before building it. It returns a record with three fields:
+
+- `operator`, the Pauli operator.
+- `receipt`, a record of this conversion and its row counts.
+- `work_fact`, the work of the conversion in NWQLib's [work units](glossary.md#work-units), a count of scalar operations derived from the sizes by a stated formula rather than a measured time.
+
+The conversion normal-orders each square as follows:
+
+```text
+dΓ(B)²/2 = dΓ(B²)/2 + (1/2) sum B[p,q] B[r,s] a†(p,σ) a†(r,τ) a(s,τ) a(q,σ)
+```
+
+The conversion places spin orbital `(p, σ)` on mode `2p+σ`. Its numerical error remains unknown.
+
+`refine_operator_facts(..., refinements=(...))` computes Pauli L1 or Hermitian sparse Gershgorin bounds on request, using exact fractions of the binary64 values that the input object holds. These bounds describe the operator as held in binary64, not the total error of a physical output.
+
+With empty `refinements`, the call reads none of the operator's entries or terms and uses only metadata and the values held in any `previous` report. Each new pass over the entries or terms is recorded in the report's `receipts`. Values taken from a previous report are never recorded as a new pass of zero cost.
 
 ## Conventions and derivations
 
-The relations below are standard identities or NWQLib conventions. Each is written out in the docstring or comment of the code that implements it, and the [code tour](CODE_TOUR.md#code-locations-for-inputs-and-search) lists that code. [Conventions](conventions.md) gives the qubit, phase, unit and normalization conventions of the whole library.
+The relations in this table are standard identities or NWQLib conventions. Each is written out in the docstring or comment of the code that implements it. The [code tour](CODE_TOUR.md#code-locations-for-inputs-and-search) lists that code. [Conventions](conventions.md) gives the qubit, phase, unit and normalization conventions of the whole library.
 
 | Relation | Justification |
 | --- | --- |
@@ -115,6 +178,6 @@ The relations below are standard identities or NWQLib conventions. Each is writt
 
 ## Metadata and saved data
 
-Input objects have `.basis`, `.reference` and `.to_record()`. `.to_record()` returns a description of the input object with its structure and preparation metadata, without copying or hashing the numerical data. `.from_record(record)` creates an input object that holds only this metadata, so every method that reads data raises an error, even when the original description lists that access. Saved Results and Runs save the numerical data and the Qiskit or SciPy objects themselves ([Save, load and reanalyze results](saved_evidence.md)). A description alone cannot recreate them.
+Input objects have `.basis`, `.reference` and `.to_record()`. `.to_record()` returns a description of the input object with its structure and preparation metadata, without copying or hashing the numerical data. `.from_record(record)` creates an input object that holds only this metadata, so every function of that object that reads data raises an error, even when the original description lists that access. Saved Results and Runs save the numerical data and the Qiskit or SciPy objects themselves ([Save, load and reanalyze results](saved_evidence.md)). A description alone cannot recreate them.
 
 [Input cost controls](development/input_contracts.md) gives the size formulas and the limits of explicit expansions.

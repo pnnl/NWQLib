@@ -65,7 +65,8 @@ class FermionTerms:
         num_modes: Number of fermionic modes, nonnegative.
         offsets: int64 array of length M+1. String k uses entries
             `offsets[k]` to `offsets[k+1] - 1` of `modes` and `actions`.
-        modes: int64 array of length P, the mode of each ladder operator.
+        modes: int64 array of length P, the mode of each ladder operator,
+            where P is the total number of ladder operators in the table.
         actions: uint8 array of length P. 0 annihilates and 1 creates.
         coefficients: complex128 array of length M.
     """
@@ -96,9 +97,10 @@ class FermionTerms:
         """Return the ordered product table, every string of this table times every string of `other`.
 
         String `(i, j)` is string i of this table followed by string j of
-        `other`, with coefficient `c_i * d_j`. With M and K strings and
-        `P_left` and `P_right` ladder entries, the product has `M*K` strings
-        and `K*P_left + M*P_right` entries. No term is combined or dropped.
+        `other`, with coefficient `c_i * d_j`. When this table has M strings
+        with `P_left` ladder entries and `other` has K strings with `P_right`
+        ladder entries, the product has `M*K` strings and
+        `K*P_left + M*P_right` entries. No term is combined or dropped.
 
         Args:
             other (FermionTerms): Table with the same `num_modes`.
@@ -144,15 +146,20 @@ class FermionTerms:
         """Map the strings to qubits and return the Pauli operator as an OperatorInput.
 
         Mode j goes to qubit j, with `|1>` meaning occupied. With
-        `mapping="jw"` (Jordan–Wigner, with the parity of the lower modes),
-        `a_j† = (prod_{k<j} Z_k) (X_j - i Y_j)/2` and
-        `a_j = (prod_{k<j} Z_k) (X_j + i Y_j)/2`. With `mapping="z_free"` the
-        parity string is omitted, which gives qubit ladder operators. Every
-        product term is kept until the final sum, which adds identical Pauli
-        words and removes only exact zeros. No coefficient is pruned, and no
-        state is formed. The mapping cost is checked against `max_bytes`
-        before the first product (see [Input cost
-        controls](../development/input_contracts.md)).
+        `mapping="jw"` (Jordan–Wigner, with the parity of the lower modes):
+
+            a_j† = (prod_{k<j} Z_k) (X_j - i Y_j)/2
+            a_j = (prod_{k<j} Z_k) (X_j + i Y_j)/2
+
+        With `mapping="z_free"` the parity string is omitted, which gives
+        qubit ladder operators.
+
+        Every product term is kept until the final sum, which adds identical
+        Pauli words and removes only exact zeros. No coefficient is pruned,
+        and no state is formed.
+
+        The mapping cost is checked against `max_bytes` before the first
+        product (see [Input cost controls](../development/input_contracts.md)).
 
         Args:
             mapping (str): `"jw"` or `"z_free"`.
@@ -208,11 +215,12 @@ def fermion_table(terms, *, num_modes, max_bytes=None):
     pairs with the left factor first. Action 0 annihilates and 1 creates,
     and the rightmost operator acts first. No normal ordering is applied.
     Use [`ingest_fermion`][nwqlib.operators._fermion.ingest_fermion] for an
-    operator with identical strings summed. The table size is checked
-    against `max_bytes` before data is stored (see [Input cost
-    controls](../development/input_contracts.md)). An iterator is read at
-    most one item past the limit, and an over-limit item is rejected before
-    it is stored.
+    operator with identical strings summed.
+
+    The table size is checked against `max_bytes` before data is stored
+    (see [Input cost controls](../development/input_contracts.md)). An
+    iterator is read at most one item past the limit, and an over-limit item
+    is rejected before it is stored.
 
     Args:
         terms (Iterable[tuple[complex, Iterable[tuple[int, int]]]]): Rows of

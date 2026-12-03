@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from nwqlib._prepared_execution import Run
-from nwqlib.algorithms.gcim.adapt_records import screen_labels
 
 
 def test_tiny_actual_adapt_consumer_keeps_native_generator_basis_and_sampled_provenance():
@@ -29,7 +28,7 @@ def test_tiny_actual_adapt_consumer_keeps_native_generator_basis_and_sampled_pro
         # the disjoint Y setting remains, independent of the pool size three.
         # Only a sampled Plan forms readout groups, as indices into the
         # sorted commutator labels.
-        assert screen_labels(plan.reconstruction.pool, {}) == ("X", "Y")
+        assert plan._native["inputs"].commutators.labels() == ("X", "Y")
         assert plan.reconstruction.groups == (((0,), (1,)) if shots else ())
         gradients = dict(result.history[0].gradients)
         assert gradients[0] == gradients[1] == pytest.approx(2, rel=0, abs=1e-12)

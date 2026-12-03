@@ -110,13 +110,16 @@ def _chunks(plan,data,*,partial=False):
     that one-point data collection. An experiment's setting and observation
     are resolved once, since its axis points share them, and each point's
     Realization is formed from its values (`Plan._point_realization`)
-    without building its Program again. The points are counted from the
-    axis bounds (`Plan._point_count`) and generated one at a time. With
-    ``partial`` the data may lack points: each chunk is matched to the point
+    without building its Program again. Each chunk is matched to the point
     its experiment and axis bindings name (`Plan._static_point`), so only
-    the points of the data are formed, and checked the same way, and a
-    second chunk of one point or a chunk of an unplanned point is still
-    refused.
+    the points of the data are formed, and the data may list its chunks in
+    any collection order. A second chunk of one point or a chunk of an
+    unplanned point is refused. Without ``partial`` the data holds as many
+    chunks as the Plan has points, counted from the axis bounds
+    (`Plan._point_count`), so every point has exactly one chunk. With
+    ``partial`` the data may lack points. The returned mapping follows the
+    data's order, and each consumer reduces the points in its own order
+    (`_pair_rows` by increasing row).
     """
     from nwqlib.execution import ObservationView
     total = plan._point_count()
@@ -126,10 +129,8 @@ def _chunks(plan,data,*,partial=False):
     chunks,readouts = {},{}
     completed = {(event.attempt,event.prepared_id,event.observation_id) for event in data.trace.events if event.status=='completed'}
     receipts = {receipt.content_id:receipt for receipt in data.receipts}
-    pairs = (((plan._static_point(chunk.experiment,{item.parameter:item.value for item in chunk.bindings}),chunk)
-              for chunk in data.observations.chunks) if partial
-             else zip(plan._static_points(),data.observations.chunks,strict=True))
-    for point,chunk in pairs:
+    for chunk in data.observations.chunks:
+        point = plan._static_point(chunk.experiment,{item.parameter:item.value for item in chunk.bindings})
         if point is None:
             raise ValueError("LCHS contribution differs from its completed selected acquisition")
         if point.key in chunks:
@@ -309,7 +310,7 @@ def _sampling_fact(frame,value,failure,*,assumption=_PAIR_SAMPLING,
 
 
 _COUNTS_SAMPLING = ("Hoeffding bound for each counts setting's independent shots, summed over settings with the "
-                    "failure probability split equally (M7.13-M7.14); a statistical radius of the finite circuit's "
+                    "failure probability split equally; a statistical radius of the finite circuit's "
                     "moment, not its bias against the physical solution")
 
 
@@ -322,11 +323,10 @@ def _counts_radius(rec,output,groups,value,failure,*,returned=None):
     the others of that group, so the per-shot score of group g is
     ``Y_g = Gamma**2 1_good sum_(l in g) o_l s_l`` with ``|Y_g| <= Gamma**2
     A_g``, ``A_g = sum_(l in g) |o_l|``, the identity coefficient counted once
-    in the first unconditional group (M7.13 of the M7 mathematics handoff;
-    ``_sampled``). With ``N_g`` independent returned shots and failure share
+    in the first unconditional group (``_sampled``). With ``N_g`` independent returned shots and failure share
     ``delta_g`` Hoeffding's Theorem 2 (doi:10.1080/01621459.1963.10500830)
     bounds the group mean within ``Gamma**2 A_g sqrt(2 log(2/delta_g)/N_g)``,
-    and a union bound over the settings gives M7.14,
+    and a union bound over the settings gives
     ``R = sum_g Gamma**2 A_g sqrt(2 log(2/delta_g)/N_g)``,
     ``delta_g = delta/G``. NormSquared uses the indicator in ``[0, Gamma**2]``,
     ``Gamma**2 sqrt(log(2/delta)/(2 N))``. An unpadded normalized output uses
@@ -381,7 +381,7 @@ def score_ranges(terms,groups):
     (`_coalesced`), the unconditional score of group g is
     ``Y_g = Gamma**2 1_good sum_(l in g) o_l s_l``, plus the identity
     coefficient once in the first group, so ``|Y_g| <= Gamma**2 A_g``
-    (M7.13 of the M7 mathematics handoff, the range `_counts_radius` uses).
+    (the range `_counts_radius` uses).
     Each ``A_g`` is the exact rational sum of those binary64 weights,
     converted to binary64 and raised by one step when the conversion rounded
     down, so it bounds the actual range.
@@ -402,8 +402,7 @@ def score_ranges(terms,groups):
 def sufficient_counts(recovery,*,kind,ranges,tolerance,confidence):
     r"""Return the shots per counts setting that make the coherent sampling radius at most ``tolerance``, or None when a saved Plan cannot hold that count.
 
-    The inversions of the radius laws of `_counts_radius` (ACCURACY_HOOK_POLICY
-    AH1/AH2, from M7.13-M7.14 and Hoeffding's Theorem 2,
+    The inversions of the radius laws of `_counts_radius` (Hoeffding's Theorem 2,
     doi:10.1080/01621459.1963.10500830). With ``Gamma`` the physical
     recovery, ``delta = 1 - confidence`` and the same N on each of the G
     settings, the failure probability split equally (``delta_g = delta/G``,
@@ -413,10 +412,10 @@ def sufficient_counts(recovery,*,kind,ranges,tolerance,confidence):
           =\Gamma^2A\sqrt{2\log(2G/\delta)/N},\qquad A=\sum_gA_g,\]
 
     so ``R_Q(N) <= epsilon`` exactly when
-    ``N >= 2 Gamma**4 A**2 log(2G/delta)/epsilon**2`` (AH1). The norm
+    ``N >= 2 Gamma**4 A**2 log(2G/delta)/epsilon**2``. The norm
     squared is the one indicator in ``[0, Gamma**2]`` with
     ``R_N(N) = Gamma**2 sqrt(log(2/delta)/(2N))``, so
-    ``N >= Gamma**4 log(2/delta)/(2 epsilon**2)`` (AH2). The count is the
+    ``N >= Gamma**4 log(2/delta)/(2 epsilon**2)``. The count is the
     ceiling, at least 1. These bound the statistical error of the finite
     circuit's moment, given independent stationary shots within each
     setting; they do not bound its bias against the physical solution.
@@ -480,7 +479,7 @@ def sufficient_counts(recovery,*,kind,ranges,tolerance,confidence):
 
 
 def _pair_rows(plan,chunks):
-    """Return the moments, indices and score sums of the rows whose chunks are present with all m shots, and the returned shots.
+    """Reduce complete rows to moments and shortened rows to their individual observed means.
 
     Each point ``pairs[row=i]`` of the Plan's one experiment is row i. The
     present data collections, each matched to its planned point by
@@ -491,8 +490,10 @@ def _pair_rows(plan,chunks):
     with fewer returned shots is incomplete and adds nothing to the
     completed-row Hoeffding population, while its returned shots and attempt
     still count as exposure. Its attempt is final, so continuing the Run does
-    not measure it again. A missing value is neither zero nor a completed
-    sample. Rows without a chunk are skipped, which
+    not measure it again. A row that returned no shot, whether its counts
+    list no outcome or only outcomes of count zero, has no observed mean. A
+    missing value is neither zero nor a completed sample. Rows without a
+    chunk are skipped, which
     only `sampled_pair_progress` passes. A product-formula recipe
     multiplies each row's magnitude by its saved factor, |gamma| of its
     member or mu_x*mu_y of its PTSC branches, and the score ranges by the
@@ -518,44 +519,59 @@ def _pair_rows(plan,chunks):
     if bank is not None:
         magnitudes = magnitudes*bank.row_factors()
     done,scores,ids,returned = [],[],[],0
+    short_means = []
     present = sorted((({item.parameter:item.value for item in chunk.bindings}["row"],chunk) for chunk in chunks.values()),
                      key=lambda pair:pair[0])
     for index,chunk in present:
         validate_readout_layout(chunk,observed=tuple(range(q+1+flags)),classical=classical)
         histogram = chunk.histogram()
         returned += chunk.returned_shots
-        if chunk.returned_shots!=rows.repeats or not histogram.entries:
+        if chunk.returned_shots == 0:
             continue
         term = int(rows.term.array[index])
         label = rec.terms[term][0] if term>=0 else "I"*q
         parity = sum(1<<(1+j) for j,axis in enumerate(reversed(label)) if axis!="I")
-        scores.append(row_scores(histogram.indices(),histogram.weights,branch_mask=1,parity_mask=parity,
-            magnitude=float(magnitudes[index]),signed_range=float(rows.signed_range.array[index]),good_mask=good))
+        score = row_scores(histogram.indices(),histogram.weights,branch_mask=1,parity_mask=parity,
+            magnitude=float(magnitudes[index]),signed_range=float(rows.signed_range.array[index]),good_mask=good)
+        if chunk.returned_shots < rows.repeats:
+            short_means.append((score[0]/chunk.returned_shots, score[1]/chunk.returned_shots))
+            continue
+        if chunk.returned_shots != rows.repeats:
+            raise ValueError("sampled pair row exceeds its requested shots")
+        scores.append(score)
         done.append(index)
         ids.append(chunk.content_id)
     factor = recipe.score_factor if recipe is not None else bank.score_factor if bank is not None else 1.
-    return add_rows(empty_pair_moments(rows,factor),done,scores,ids),done,scores,returned
+    return add_rows(empty_pair_moments(rows,factor),done,scores,ids),done,scores,returned,short_means
 
 
 def sampled_pair_progress(run):
     """Return the raw sums of the measured rows of a sampled-pair LCHS Run, without any confidence statement.
 
-    Use it on a Run of a Plan with `LCHS(estimator="sampled_pairs")`
-    that stopped before every row was measured, for example one reopened with
-    `load_run`. It reads the Run's saved data, checks every present row's data
-    collection as the complete analysis does, and returns which rows are
-    completed and missing with the signed sums of their scores. It changes no
-    Run state and saves nothing. It gives no estimate, confidence radius or
-    normalized value, because those need every predeclared row, and rows lost
-    to failed or outcome-dependent acquisitions are not a random sample of the
-    rows. Continuing the Run (`run.wait()` or `run.resume()`) measures only the
-    rows without a finished attempt, and its Result is then the only publisher
-    of confidence. The estimator's sample unit is a complete row of `repeats`
-    shots. A row whose finished attempt returned fewer shots is incomplete and
-    is listed as missing. It adds nothing to the completed-row Hoeffding
-    population, and its returned shots and attempt still count as exposure. Its
-    attempt is final, so continuing does not measure it again, and that Run
-    publishes no value. A missing value is neither zero nor a completed sample.
+    Use it on a [Run](../../glossary.md#run) of a Plan with
+    `LCHS(estimator="sampled_pairs")` that stopped before every row was
+    measured, for example one reopened with `load_run`. Each row draws two
+    branches and one observable term. The function reads the Run's saved
+    data, checks every present row's data collection as the complete analysis
+    does, and returns which rows are completed and missing with the signed
+    sums of their scores. It changes no Run state and saves nothing.
+
+    This progress view gives the sums of fully measured rows. The final
+    Result also gives descriptive means using shots from shortened rows.
+    Missing or outcome-dependent data do not support the fixed-design interval.
+    Continuing the Run (`run.wait()` or `run.resume()`) measures only the
+    rows without a finished attempt. Only the Result of the continued Run
+    then gives a confidence statement.
+
+    The estimator's sample unit is a complete row of `repeats` shots. A row
+    whose finished attempt returned fewer shots is incomplete and is listed
+    as missing. Such a row adds nothing to the completed rows that the
+    Hoeffding radius averages. Its returned shots and attempt still count in
+    the Run's [exposure](../../glossary.md#exposure).
+
+    The attempt of an incomplete row is final. Its returned shots enter
+    the Result's descriptive estimate. The completed-row moments and the
+    fixed-design confidence calculation require every shot in the row.
 
     Args:
         run (Run): A `Run` of a sampled-pair LCHS Plan.
@@ -576,7 +592,7 @@ def sampled_pair_progress(run):
     plan,data = run.plan,run.data
     if plan.method.descriptor.method!="lchs" or getattr(plan.reconstruction,"pair_rows",None) is None:
         raise ValueError("sampled_pair_progress needs a Run of a sampled-pair LCHS Plan")
-    moments,done,scores,returned = _pair_rows(plan,_chunks(plan,data,partial=True))
+    moments,done,scores,returned,_ = _pair_rows(plan,_chunks(plan,data,partial=True))
     rows = plan.reconstruction.pair_rows
     missing = np.setdiff1d(np.arange(rows.clusters,dtype=np.int64),np.asarray(done,dtype=np.int64))
     return LCHSPairProgress(plan_id=plan.content_id,run_id=data.trace.run_id,clusters=rows.clusters,
@@ -592,9 +608,9 @@ def _pair_analysis(plan,data,chunks):
     requested quantity is its Hoeffding radius plus the deterministic bias
     of `LCHSPairBias.norm_bias` (times the observable bound for the
     quadratic form), for the failure share
-    SampledPairs.fail_prob/len(quantities). A normalized value is
-    published only when N_hat - e_N > 0, so that every N in the covering
-    interval is positive, with the conservative error
+    SampledPairs.fail_prob/len(quantities). The observed ratio requires
+    N_hat > 0. When N_hat - e_N > 0 every N in the covering
+    interval is positive, giving the conservative error
     ``|Q_hat/N_hat - Q/N| <= (e_Q + C_O*e_N)/N_hat``, which follows from
     ``Q/N - Q_hat/N_hat = (Q - Q_hat)/N_hat + (Q/N)*(N_hat - N)/N_hat`` and
     |Q/N| <= ||O|| <= C_O. Its sampling and bias parts are the same
@@ -608,7 +624,7 @@ def _pair_analysis(plan,data,chunks):
     from .sampled_moments import norm_domain_interval
     rec,output,method = plan.reconstruction,plan.output,plan.method
     rows,bias = rec.pair_rows,rec.pair_bias
-    moments,_,_,returned = _pair_rows(plan,chunks)
+    moments,_,_,returned,short_means = _pair_rows(plan,chunks)
     quantities = ("n",) if isinstance(output,NormSquared) else ("q",) if isinstance(output,QuadraticForm) else ("q","n")
     bias_n = bias.norm_bias()
     bias_q = None if bias_n is None else bias.observable_bound*bias_n
@@ -619,8 +635,12 @@ def _pair_analysis(plan,data,chunks):
     scale = rows.scale
     def physical(value):
         return None if value is None else physical_moment(value,scale)
-    q_hat,n_hat = (None,None) if moments.completed==0 else (moments.cluster_q/moments.completed,
-                                                           moments.cluster_n/moments.completed)
+    observed = moments.completed + len(short_means)
+    q_hat = n_hat = None
+    if observed:
+        # Each drawn pair has equal weight even when the backend returns different shot totals.
+        q_hat = fsum((moments.cluster_q, *(q for q, _ in short_means))) / observed
+        n_hat = fsum((moments.cluster_n, *(n for _, n in short_means))) / observed
     estimate = dict(quadratic_form=physical(q_hat) if rec.terms else None,norm_squared=physical(n_hat))
     radii,samples = {},{}
     if confidence is not None:
@@ -646,7 +666,12 @@ def _pair_analysis(plan,data,chunks):
     if rec.pair_recipe is not None:
         notes.append(rec.pair_recipe.qualification)
     if confidence is None:
-        notes.append("no covering radius before every planned row is completed")
+        notes.append(f"raw means use {observed} nonempty rows with equal weights and their actual shot counts. "
+                     "Interpreting shortened rows as planned requires outcome-independent returns. "
+                     "The fixed-design covering radius is unavailable")
+    if isinstance(output,NormalizedExpectation) and estimate.get("ratio_interval") is None:
+        notes.append("no covering interval for the normalized expectation. A positive sampled norm estimate "
+                     "alone does not establish a positive physical norm")
     if rec.psd_premise == "user_assertion":
         notes.append(ASSERTED_L_BOUNDS)
     notes.extend(bias.reasons)
@@ -654,25 +679,27 @@ def _pair_analysis(plan,data,chunks):
     frame = plan.error_model.frame
     value = unavailable = numerator = None
     sampling = algorithmic = None
-    if confidence is None:
-        unavailable = "sampled pairs publish a value only for the complete planned row table"
+    if observed != rows.clusters:
+        unavailable = "some planned rows have no measurements. The raw means describe only the observed rows"
     elif isinstance(output,NormalizedExpectation):
-        if radii["q"] is None or radii["n"] is None:
-            unavailable = ("the normalized expectation needs known deterministic biases of the quadratic form and "
-                           "the norm squared")
-        elif not n_hat-radii["n"]>0:
-            unavailable = "the covering interval of the norm squared is not strictly positive, so the ratio is unresolved"
+        if n_hat <= 0:
+            unavailable = "the measured norm squared is not strictly positive, so the empirical ratio is undefined"
         else:
-            value = numerator = q_hat/n_hat
-            c = bias.observable_bound
-            sampling = (samples["q"]+c*samples["n"])/n_hat
-            algorithmic = (bias_q+c*bias_n)/n_hat
+            ratio = q_hat/n_hat
+            if isfinite(ratio):
+                value = numerator = ratio
+                if estimate.get("ratio_interval") is not None:
+                    c = bias.observable_bound
+                    sampling = (samples["q"]+c*samples["n"])/n_hat
+                    algorithmic = (bias_q+c*bias_n)/n_hat
+            else:
+                unavailable = "the empirical ratio is not representable in binary64"
     else:
         name = "n" if isinstance(output,NormSquared) else "q"
         value = estimate["norm_squared" if name=="n" else "quadratic_form"]
         numerator = value if name=="q" else None
-        sampling = estimate[f"sampling_radius_{name}"]
-        algorithmic = estimate[f"bias_{name}"]
+        sampling = estimate.get(f"sampling_radius_{name}")
+        algorithmic = estimate.get(f"bias_{name}")
         if value is None:
             unavailable = "the raw sampled estimate is not representable in binary64"
     facts = (fact("algorithmic_approximation",frame,algorithmic,premise=rec.psd_premise,
@@ -680,7 +707,7 @@ def _pair_analysis(plan,data,chunks):
              _sampling_fact(frame,sampling if value is not None else None,failure))
     return LCHSAnalysis(**result_fields(plan,data),value=value,unavailable=unavailable,numerator=numerator,
         numerator_frame='unit' if isinstance(output,NormalizedExpectation) else 'physical' if isinstance(output,QuadraticForm) else None,
-        submitted_shots=rows.clusters*rows.repeats,returned_shots=returned,selected_shots=moments.shots,
+        submitted_shots=rows.clusters*rows.repeats,returned_shots=returned,selected_shots=returned,
         pair_moments=moments,pair_estimate=pair_estimate,facts=facts)
 
 

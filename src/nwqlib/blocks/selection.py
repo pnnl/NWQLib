@@ -5,6 +5,29 @@ built-in `select_*` functions bind input objects from ingestion, whose data are
 immutable copies, or data derived from them. `SelectedBlock.bind` keeps a
 custom payload as supplied, without copying it, so the author of a custom block
 must keep that payload unchanged.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary
+    dynamics with near-optimal dependence on all parameters. Communications in
+    Mathematical Physics, 407(1), 19. arXiv:2312.03916v2
+
+    Bergholm, V., Vartiainen, J. J., Möttönen, M., & Salomaa, M. M. (2005). Quantum
+    circuits with uniformly controlled one-qubit gates. Physical Review A, 71, 052330.
+    arXiv:quant-ph/0410066v2
+
+    Kirby, W., Motta, M., & Mezzacapo, A. (2023). Exact and efficient Lanczos method on
+    a quantum computer. Quantum, 7, 1018. arXiv:2208.00567v4
+    doi:10.22331/q-2023-05-23-1018
+
+    Shende, V. V., & Markov, I. L. (2009). On the CNOT-cost of TOFFOLI gates. Quantum
+    Information and Computation, 9, 461–486. arXiv:0803.2316v1
+
+    Shende, V. V., Bullock, S. S., & Markov, I. L. (2006). Synthesis of quantum-logic
+    circuits. IEEE Transactions on Computer-Aided Design of Integrated Circuits and
+    Systems, 25, 1000–1010. arXiv:quant-ph/0406176v5 doi:10.1109/TCAD.2005.855930
 """
 
 from dataclasses import dataclass, field
@@ -76,11 +99,12 @@ def _source(name):
     """Versioned Source of a builtin block implementation or law.
 
     Every field, including the fixed domain text, is part of the content
-    hash of each selection and of the registered cost functions that
-    ``resources.fold`` recognizes, so changing it would change every saved
-    selection.
+    hash of each selection, and ``resources.fold`` applies a registered cost
+    function only to a record whose sources equal these. Changing a field
+    therefore gives new selections other content ids and leaves a record
+    saved with the earlier values without its registered bound.
     """
-    return Source(name=name, version="1", domain="M1 logical blocks", reference="nwqlib.blocks versioned selected kernels")
+    return Source(name=name, version="1", domain="logical blocks", reference="nwqlib.blocks versioned selected kernels")
 
 
 def signed_pauli_cx_bound(index_qubits: int, system_qubits: int, *, controlled=False) -> int:
@@ -94,33 +118,38 @@ def signed_pauli_cx_bound(index_qubits: int, system_qubits: int, *, controlled=F
       with a controls. Qiskit's exact `UCGate` construction
       (`up_to_diagonal=False`) uses L one-qubit core gates and `L-1` CX, followed
       by an exact completion diagonal on `a+1` qubits. This core is the
-      decomposition of Bergholm, Vartiainen, Mottonen and Salomaa,
-      arXiv:quant-ph/0410066v2, Sec. III, pp. 3-4, drawn in Fig. 6(a), p. 5,
-      which implements a UCG with k controls by `2**k` one-qubit gates and
-      `2**k - 1` CNOTs up to one diagonal `(k+1)`-qubit gate. In Qiskit 2.6.0,
-      the lower bound of the declared dependency, a random UCGate with
-      `a = 1, ..., 4` transpiles to exactly `3(L-1)` CX at optimization level 0,
-      matching the per-UCG total below.
+      decomposition of Bergholm et al. (2005), Sec. III, pp. 3-4, drawn in
+      Fig. 6(a), p. 5, which implements a UCG with k controls by `2**k`
+      one-qubit gates and `2**k - 1` CNOTs up to one diagonal `(k+1)`-qubit
+      gate.
     - A diagonal on m qubits costs `2**m - 2` CX and `2**m - 1` Rz rotations.
-      Shende, Bullock and Markov, arXiv:quant-ph/0406176v5, Theorem 7 (p. 10)
-      splits a diagonal into a multiplexed Rz with `m-1` select bits and a
-      diagonal on the remaining `m-1` qubits. Their Theorem 8 (p. 11) gives
-      `2**k` CX for a multiplexed rotation with k select bits. Summing over
-      `k = 1, ..., m-1` gives the count. The completion diagonal (`m = a+1`)
-      therefore adds `2L-2` CX, so each UCG costs `3(L-1)` CX.
+      Shende et al. (2006), Theorem 7 (p. 10), splits a diagonal into a
+      multiplexed Rz with `m-1` select bits and a diagonal on the remaining
+      `m-1` qubits. Their Theorem 8 (p. 11) gives `2**k` CX for a multiplexed
+      rotation with k select bits. Summing over `k = 1, ..., m-1` gives the
+      count. The completion diagonal (`m = a+1`) therefore adds `2L-2` CX, so
+      each UCG costs `3(L-1)` CX.
     - The coefficient sign diagonal on the index register (`m = a`) adds at most
       `L-2` CX and `L-1` rotations.
 
-    The uncontrolled total is `3q(L-1) + max(0, L-2)`. With one control, each CX
-    becomes a Toffoli of 6 CX and one-qubit gates, and each of the
-    `q(3L-1) + L-1` one-qubit operations becomes a controlled one-qubit gate of
-    at most 2 CX (the two-CX circuit of Shende, Bullock and Markov,
-    arXiv:quant-ph/0406176v5, Sec. 3.1, p. 9). The six-CX Toffoli is the
-    textbook circuit reproduced by Shende and Markov, arXiv:0803.2316v1, Fig. 1,
-    p. 3. Their Theorem 1 shows that no Toffoli circuit of CX and one-qubit
-    gates uses fewer CX. A global phase becomes a one-qubit phase under control,
-    which costs zero CX but is not zero work. Removing exact dependencies can
-    lower these counts, and hardware cost is unknown.
+    In Qiskit 2.6.0, the lower bound of the declared dependency, a random
+    UCGate with `a = 1, ..., 4` transpiles to exactly `3(L-1)` CX at
+    optimization level 0, matching the per-UCG total in the list above.
+
+    The uncontrolled total is `3q(L-1) + max(0, L-2)`.
+
+    With one control, each CX becomes a Toffoli of 6 CX and one-qubit gates.
+    Each of the `q(3L-1) + L-1` one-qubit operations becomes a controlled
+    one-qubit gate of at most 2 CX, the two-CX circuit of Shende et al.
+    (2006), Sec. 3.1, p. 9. A global phase becomes a one-qubit phase under
+    control, which costs zero CX but is not zero work.
+
+    The six-CX Toffoli is the textbook circuit reproduced by Shende and
+    Markov (2009), Fig. 1, p. 3. Their Theorem 1 shows that no Toffoli circuit
+    of CX and one-qubit gates uses fewer CX.
+
+    Removing exact dependencies can lower these counts. The hardware cost is
+    unknown.
 
     Args:
         index_qubits (int): Nonnegative width a of the label register.
@@ -128,8 +157,8 @@ def signed_pauli_cx_bound(index_qubits: int, system_qubits: int, *, controlled=F
         controlled (bool): Count one added coherent control.
 
     Returns:
-        bound (int): The bound `3q(L-1) + max(0, L-2)`, or with `controlled=True`
-            `6 (3q(L-1) + max(0, L-2)) + 2 (q(3L-1) + L-1)`.
+        bound (int): The bound `3q(L-1) + max(0, L-2)`, or, with
+            `controlled=True`, `6 (3q(L-1) + max(0, L-2)) + 2 (q(3L-1) + L-1)`.
 
     Raises:
         ValueError: If a width is negative or not an integer, or `controlled` is
@@ -145,11 +174,13 @@ def signed_pauli_cx_bound(index_qubits: int, system_qubits: int, *, controlled=F
 def pauli_readout_cx_bound(index_qubits: int, system_qubits: int, *, controlled=False) -> int:
     """Return an upper bound on the CX gates of a Pauli label readout block, optionally with one control.
 
-    The readout uses the same UCG core and completion diagonal per system qubit
-    as [`signed_pauli_cx_bound`][nwqlib.blocks.selection.signed_pauli_cx_bound],
-    without the coefficient sign diagonal. With `L = 2**a`, the bound is that
-    function's value minus `max(0, L-2)` uncontrolled, or minus
-    `6 max(0, L-2) + 2 (L-1)` with one control.
+    The readout block of
+    [`select_pauli_readout`][nwqlib.blocks.selection.select_pauli_readout] uses
+    the same UCG core and completion diagonal per system qubit as
+    [`signed_pauli_cx_bound`][nwqlib.blocks.selection.signed_pauli_cx_bound],
+    without the coefficient sign diagonal. With `L = 2**a`, the bound is the
+    value of `signed_pauli_cx_bound` minus `max(0, L-2)` without a control, or
+    minus `6 max(0, L-2) + 2 (L-1)` with one control.
 
     Args:
         index_qubits (int): Nonnegative width a of the label register.
@@ -263,17 +294,21 @@ def _readout_circuit(block, arguments, method_context):
 
 @dataclass(frozen=True, eq=False, init=False, slots=True)
 class SelectedBlock:
-    """A selected block: its saved record and the trusted code that builds its circuit.
+    """A circuit block of a Program: its saved record and the trusted code that builds its circuit.
 
     The `select_*` functions and `transform_block` return it, and
     [`SelectedBlock.bind`][nwqlib.blocks.selection.SelectedBlock.bind] builds one
-    for a new kind of block. A Plan binds the blocks its Program calls, and
-    [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit] accepts a block only when
-    its record is exactly the selected definition the Program names, so a record
-    loaded from JSON or an equal-looking input cannot attach a different circuit.
-    A controlled or adjoint block keeps its live base block instead of its own
+    for a new kind of block. Direct construction raises `TypeError`.
+
+    A [Plan](../glossary.md#plan) binds the blocks its Program calls.
+    [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit] accepts a block only
+    when its record is exactly the selected definition the Program names, so a
+    record loaded from JSON or an equal-looking input cannot attach a different
+    circuit.
+
+    A controlled or adjoint block keeps its base block object instead of its own
     constructor, so the base's gates and global phase remain the single source of
-    the transformed action. Direct construction raises `TypeError`.
+    the transformed action.
 
     Attributes:
         record: The [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition].
@@ -285,37 +320,65 @@ class SelectedBlock:
     _constructor: object = field(repr=False)
     _native_bytes: int | None = field(repr=False)
     _definition_bytes: int | None = field(repr=False)
+    _calls: tuple = field(repr=False)
 
     def __init__(self, *args, **kwargs):
         raise TypeError("use selected block factories or SelectedBlock.bind")
 
     @classmethod
-    def bind(cls, record, *, payload=None, base=None, constructor=None, native_bytes=None, definition_bytes=None):
+    def bind(cls, record, *, payload=None, base=None, constructor=None, native_bytes=None, definition_bytes=None,
+             calls=()):
         """Bind trusted code to a selected definition and its inputs, for a new kind of block.
 
-        A leaf block gets a constructor that receives `(block, arguments,
-        method_context)` and returns a Qiskit circuit, after the common checks of
-        `lower_qiskit`. `method_context(factory)` returns the context object of
-        the Run, or of a standalone `lower_qiskit` call, which `factory()`
-        creates on first use. The constructor must implement the record's promised action and work
-        rule, and must not keep `method_context` or the Run. A controlled or
-        adjoint block gets its base instead of a constructor. Loading a
-        `SelectedDefinition` from a file never recreates this binding, so code
-        that restores a block passes the same estimates again.
+        Loading a `SelectedDefinition` from a file never recreates this
+        binding, so code that restores a block passes the same memory
+        estimates (`native_bytes`, `definition_bytes`) again.
 
-        A Run compares `native_bytes` and `definition_bytes` with the Method's
-        `max_bytes`, or the physical memory when that is `None`, before it
-        builds a circuit. They are rough estimates of how much memory the circuit
-        keeps, not limits on it, and they stay outside the saved record, so they
-        change neither the content hash nor a resource estimate. Calls and
-        definitions without an estimate count nothing, and a refusal names how
-        many were left out. One value stands for every argument value of the block,
-        a mean over its calls when they differ. Without an explicit value, an
-        adjoint takes the values of its base, a controlled block has none because
-        control changes the gate count by gate type, and a block with a stored
-        gate list counts `NATIVE_POSITION_BYTES` for each gate that takes a
-        position, a global phase taking none, as a product state preparation does
-        for its two gates per qubit.
+        **Leaf blocks.** A leaf block gets a constructor that receives
+        `(block, arguments, method_context)` and returns a Qiskit circuit,
+        after the common checks of `lower_qiskit`. The constructor must
+        implement the record's declared action and work rule, and must not keep
+        `method_context` or the Run. `method_context(factory)` returns the
+        context object of the Run, or of a standalone `lower_qiskit` call.
+        `factory()` creates that object on first use. A controlled or adjoint
+        block gets its base instead of a constructor.
+
+        **Composite blocks.** A composite block, whose record lists the calls of
+        its children in `record.calls`, gets its bound child blocks in `calls`,
+        in the same order. Its constructor receives the same arguments and
+        returns the calls of the children in circuit order instead of a
+        circuit, as `(index, arguments, qubits)` tuples:
+
+        - `index`: the position of the child in `calls`
+        - `arguments`: its `(name, value)` arguments in signature order
+        - `qubits`: the qubit positions of the composite that the ports of the
+          child take, in order
+
+        Circuit building builds each child with its own checks and rejects
+        calls that differ from the record's fixed arguments or multiplicities.
+        Within one Run, the constructor must return the same calls every time,
+        because the memory check of a Run counts the child gates that its
+        previous circuit built for the same composite as already held.
+
+        **Memory estimates.** `native_bytes` and `definition_bytes` are rough
+        estimates of how much memory the circuit keeps, not limits on it. A Run
+        compares them with the Method's `max_bytes`, or the physical memory
+        when that is `None`, before it builds a circuit. They stay outside the
+        saved record, so they change neither the content hash nor a resource
+        estimate.
+
+        Calls and definitions without an estimate count nothing, and a
+        rejection names how many were left out. One value stands for every
+        argument value of the block, a mean over its calls when they differ.
+
+        Without an explicit value:
+
+        - An adjoint takes the values of its base.
+        - A controlled block has none, because control changes the gate count
+          by gate type.
+        - A block with a stored gate list counts `NATIVE_POSITION_BYTES` for
+          each gate that takes a position, a global phase taking none, as a
+          product state preparation does for its two gates per qubit.
 
         Args:
             record (SelectedDefinition): The selected definition.
@@ -336,6 +399,10 @@ class SelectedBlock:
                 keeps once per block, or once per argument values for a block
                 with parameters, however often the circuit calls it. Default
                 `None`, not estimated, apart from the rules above.
+            calls (tuple[SelectedBlock, ...]): Default `()`. The bound
+                children of a composite block, one per entry of
+                `record.calls` and with that entry's definition as record.
+                A composite's memory is that of its children's calls.
 
         Returns:
             block (SelectedBlock): The bound block.
@@ -343,13 +410,21 @@ class SelectedBlock:
         Raises:
             TypeError: If `record` is not a `SelectedDefinition` or `constructor` is
                 not callable.
-            ValueError: If the base and constructor do not match the record, or
-                an estimate is negative or not an integer.
+            ValueError: If the base and constructor do not match the record,
+                the children do not match `record.calls`, or an estimate is
+                negative or not an integer.
         """
         if type(record) is not SelectedDefinition:
             raise TypeError("native binding requires a SelectedDefinition")
         if constructor is not None and not callable(constructor):
             raise TypeError("native constructor must be callable")
+        calls = tuple(calls)
+        if (len(calls) != len(record.calls) or any(
+                not isinstance(child, SelectedBlock) or child.record != call.definition
+                for child, call in zip(calls, record.calls))):
+            raise ValueError("a composite binding requires one bound child per call of its record, in order")
+        if calls and (base is not None or native_bytes is not None or definition_bytes is not None):
+            raise ValueError("a composite block has no base and no memory estimate of its own")
         if base is not None:
             if (not isinstance(base, SelectedBlock) or constructor is not None
                     or record.base_selection_id != base.record.content_id):
@@ -377,6 +452,7 @@ class SelectedBlock:
         object.__setattr__(instance, "_constructor", constructor)
         object.__setattr__(instance, "_native_bytes", native_bytes)
         object.__setattr__(instance, "_definition_bytes", definition_bytes)
+        object.__setattr__(instance, "_calls", calls)
         return instance
 
 
@@ -385,18 +461,25 @@ def select_preparation(name: str, state: StateInput, *,
     """Build the state preparation block of a state input, `U|0> = state`, with the cheapest exact recipe its form allows.
 
     Pass a [`StateInput`](inputs.md) from `state_input` or the `ingest_*`
-    functions. Selection reads only the stored representation. It never
-    normalizes, hashes the data again, synthesizes or simulates. An occupation,
-    basis or uniform state gets an exact gate recipe, with the physical global
-    phase as a phase gate. A prefix-uniform, general or product state uses the
-    direct preparation and its CX upper bound, and a product state is counted as
-    q one-qubit preparations, not one q-qubit vector. A supplied Qiskit circuit
-    becomes its own block with unknown synthesis cost and error, because its
-    content cannot be recognized. The block promises only `U|0>`, the normalized
-    state, with the physical global phase kept, including under control.
+    functions. The block declares only `U|0>`, the normalized state, with the
+    physical global phase kept, including under control.
+
+    The recipe depends on the form of the state:
+
+    - An occupation, basis or uniform state gets an exact gate recipe, with
+      the physical global phase as a phase gate.
+    - A prefix-uniform, general or product state uses the direct preparation
+      and its CX upper bound. A product state is counted as q one-qubit
+      preparations, not one q-qubit vector.
+    - A supplied Qiskit circuit becomes its own block with unknown synthesis
+      cost and error, because its content cannot be recognized.
+
     `choice="hzh"` prepares each occupied site of an occupation input with
     H, Z, H instead of X. The two recipes are equal as full operators and are
     different choices, with different content hashes and gate counts.
+
+    This function reads only the stored representation. It never normalizes,
+    hashes the data again, synthesizes or simulates.
 
     Args:
         name (str): Signature name of the block.
@@ -558,38 +641,50 @@ def signed_pauli_coefficients(operator):
 def select_signed_pauli(name: str, operator: OperatorInput, *, max_bytes=None) -> SelectedBlock:
     """Build the signed Pauli SELECT block of a Hermitian Pauli operator, the core of its LCU block encoding.
 
-    For `A = sum_j c_j P_j` with real `c_j`, `alpha = sum_j |c_j|` and
-    `|G> = PREP|0> = sum_j sqrt(|c_j| / alpha) |j>`, SELECT applies
-    `sign(c_j) P_j` on label j. Then
-    `(<G| tensor I) SELECT (|G> tensor I) = A / alpha`, written with the label
-    register first as the papers do. The block places the label register on the
-    low-order qubits, so a Qiskit dense matrix of it, whose qubit 0 is the least
-    significant index, reads `(I tensor <G|) SELECT (I tensor |G>)`. The recorded
-    relation string keeps the paper order. This is the LCU relation of An,
-    Childs and Lin, arXiv:2312.03916v2, Appendix A.3, Lemma 24, Eq. (178), with
-    each coefficient's sign moved from the two preparation oracles into SELECT.
-    Both oracles then coincide, so the unpreparation is the exact adjoint of PREP
-    and a single real preparation serves both sides. Kirby, Motta and
-    Mezzacapo, arXiv:2208.00567v4, Eqs. (2)-(4), p. 3, use the same form, with
+    For `A = sum_j c_j P_j` with real `c_j`, define
+
+        alpha = sum_j |c_j|
+        |G> = PREP|0> = sum_j sqrt(|c_j| / alpha) |j>
+
+    SELECT applies `sign(c_j) P_j` on label j. Then
+
+        (<G| tensor I) SELECT (|G> tensor I) = A / alpha
+
+    This is the LCU relation of An et al. (2026), Appendix A.3, Lemma 24,
+    Eq. (178), with each coefficient's sign moved from the two preparation
+    oracles into SELECT. Both oracles then coincide, so the unpreparation is
+    the exact adjoint of PREP and a single real preparation serves both sides.
+
+    Kirby et al. (2023), Eqs. (2)-(4), p. 3, use the same form, with
     nonnegative weights and each Pauli carrying its sign. Their weights have
-    unit L1 norm, so their `alpha_i`, `P_i` and H are `|c_j|/alpha`,
-    `sign(c_j) P_j` and `A/alpha` here. Every branch `sign(c_j) P_j` is
+    unit L1 norm, so here their `alpha_i` is `|c_j|/alpha`, their `P_i` is
+    `sign(c_j) P_j` and their H is `A/alpha`. Every branch `sign(c_j) P_j` is
     Hermitian and unitary, so SELECT squares to the identity. That is their
     Eq. (5), p. 4, the assumption of the Chebyshev walk in their Lemma 1.
+
+    **Qubit order.** The relation above is written with the label register
+    first, as An et al. (2026) and Kirby et al. (2023) write it. The block
+    places the label register on the low-order qubits, so a Qiskit dense
+    matrix of it, whose qubit 0 is the least significant index, reads
+    `(I tensor <G|) SELECT (I tensor |G>)`. The recorded relation string keeps
+    the label-register-first order.
 
     Identity terms are included, and no centering or coefficient threshold is
     applied. Padding labels apply the identity and get PREP amplitude zero. One
     term gives `a = 0` and `P = 1`. The zero operator, and an empty or zero-alpha
-    input, has no positive-alpha encoding and is rejected. The coefficients are
-    the real parts of the stored complex128 coefficients, copied bit for bit,
-    alpha is `fsum(abs(c))` over them and each amplitude keeps the operand order
-    `sqrt(abs(c_j)) / sqrt(alpha)`. A saved block derives them again from the
-    restored operator in the same way, so alpha, the coefficients and the PREP
-    amplitudes are equal before saving and after loading. Selection does
-    `O(M*q + 2**a)` work.
+    input, has no positive-alpha encoding and is rejected.
 
-    `max_bytes` limits the `m*(q+16) + 32P` bytes, with `m = M` terms and
-    `P = 2**a >= m`, of the label strings with their 16-byte coefficients and of the selection arrays.
+    The coefficients are the real parts of the stored complex128
+    coefficients, copied bit for bit. Alpha is `fsum(abs(c))` over them, and
+    each amplitude keeps the operand order `sqrt(abs(c_j)) / sqrt(alpha)`. A
+    saved block derives them again from the restored operator in the same way,
+    so alpha, the coefficients and the PREP amplitudes are equal before saving
+    and after loading.
+
+    This function does `O(M*q + 2**a)` work. `max_bytes` limits the bytes of
+    the label strings with their 16-byte coefficients and of the arrays this
+    function builds: `m*(q+16) + 32P` bytes, with `m = M` terms and
+    `P = 2**a >= m`.
 
     Args:
         name (str): Signature name of the SELECT block in the Program.
@@ -664,8 +759,10 @@ def select_pauli_preparation(name: str, select: SelectedBlock, *, max_bytes=None
     SELECT and the pair encodes `A/alpha` as
     [`select_signed_pauli`][nwqlib.blocks.selection.select_signed_pauli] states.
     The PREP's input is the coefficient vector, while the SELECT keeps the
-    physical operator A. Use the PREP, the SELECT and the adjoint of the PREP
-    (from [`transform_block`][nwqlib.blocks.selection.transform_block]) in that
+    physical operator A.
+
+    Use the PREP, the SELECT and the adjoint of the PREP (from
+    [`transform_block`][nwqlib.blocks.selection.transform_block]) in that
     order on the label register. A single-term SELECT has no label register and
     needs no PREP.
 
@@ -698,13 +795,17 @@ def select_pauli_readout(name: str, select: SelectedBlock) -> SelectedBlock:
     Controlled on the label register, the block V applies H for X, `H S^dagger`
     for Y, and the identity for Z, I and padding labels on each system qubit.
     A computational measurement after V is read with the diagonal value D:
-    the coefficient sign times the parity of the non-identity system qubits
-    for a used label, and zero for a padding label. Then
-    `V^dagger D V = Pi_used SELECT Pi_used`, the SELECT restricted to the used
-    labels, not the full identity-padded SELECT. No postselection is needed. The label register
-    is kept and may remain entangled. The block reuses the SELECT's data and
-    reads no input again. Its gate tables are built when the circuit is
-    built, and its CX count is bounded by
+
+    - for a used label, the coefficient sign times the parity of the
+      non-identity system qubits
+    - for a padding label, zero
+
+    Then `V^dagger D V = Pi_used SELECT Pi_used`, the SELECT restricted to the
+    used labels, not the full identity-padded SELECT. No postselection is
+    needed. The label register is kept and may remain entangled.
+
+    The block reuses the SELECT's data and reads no input again. Its gate
+    tables are built when the circuit is built. Its CX count is bounded by
     [`pauli_readout_cx_bound`][nwqlib.blocks.selection.pauli_readout_cx_bound].
 
     Args:
@@ -740,17 +841,20 @@ def select_zero_reflection(name: str, num_qubits: int) -> SelectedBlock:
     """Build the reflection `2|0><0| - I` on q qubits, the sign step of the Lanczos Chebyshev walk.
 
     Conjugated by the coefficient PREP G, this block is the reflection
-    `R = (2|G><G| - I) (x) I` of Kirby, Motta and Mezzacapo, arXiv:2208.00567v4,
-    Lemma 1, Eq. (6), p. 4, with the label register written first as in
-    [`select_signed_pauli`][nwqlib.blocks.selection.select_signed_pauli]. With the
-    self-inverse signed SELECT U of an operator A, their Eq. (7) gives
+    `R = (2|G><G| - I) (x) I` of Kirby et al. (2023), Lemma 1, Eq. (6), p. 4,
+    with the label register written first as in
+    [`select_signed_pauli`][nwqlib.blocks.selection.select_signed_pauli].
+
+    With the self-inverse signed SELECT U of an operator A, Eq. (7) of Kirby
+    et al. (2023) gives
     `(<G| (x) I)(R U)**k (|G> (x) I) = T_k(A/alpha)`. Their H has coefficients of
     unit L1 norm, which is `A/alpha` here. The Lanczos method reads expectations
-    of these Chebyshev polynomials. The sign convention matters under control,
-    because control makes the global phase relative. The recipe applies X on
-    every qubit, a multi-controlled Z, X again and a global phase pi, so `|0>`
-    gets +1 and every other basis state -1. It uses no extra qubits, and zero
-    width gives the identity.
+    of these Chebyshev polynomials.
+
+    The recipe applies X on every qubit, a multi-controlled Z, X again and a
+    global phase pi, so `|0>` gets +1 and every other basis state -1. The sign
+    convention matters under control, because control makes the global phase
+    relative. The block uses no extra qubits. Zero width gives the identity.
 
     Args:
         name (str): Signature name of the block.
@@ -794,27 +898,34 @@ def select_zero_reflection(name: str, num_qubits: int) -> SelectedBlock:
 
 
 def transform_block(name: str, block: SelectedBlock, *, control=False, adjoint=False) -> SelectedBlock:
-    """Build the controlled version, the adjoint, or both, of a selected block, keeping its global phase.
+    """Build the controlled version, the adjoint, or both, of a block, keeping its global phase.
 
-    A block's promise usually fixes only part of the operator, for a
-    preparation only `U|0>`. Control and inversion act on the whole selected
-    circuit, including its global phase, which control makes observable. The new
-    block therefore keeps the base block's promise as its `base_semantics` and
-    declares its own error unknown, because a state or projected-block error of
-    the base does not bound the transformed operator. A transformed block cannot
-    be transformed again, so every transform refers to one concrete base. Adding
-    a control adds the construction work of the controlled base, counted by a
-    fixed formula for each kind of base, and a direct preparation's CX count
-    switches to its controlled form.
-    The Pauli SELECT and readout counts read the `controlled` flag instead. A
-    dense-dilation encoding adds the work of the exact synthesis of its unitary
-    and of Qiskit's control of the synthesized gates, and a supplied preparation
-    or encoding adds the same for each dense unitary in its circuit. When that
-    circuit holds a gate whose Qiskit definition is not yet built, such as a
-    `StatePreparation`, this count is not possible without building it, so the
-    construction work is `None` and `cost_context` names the gate. In a Run,
-    `ExecutionTrace.synthesis_work` also counts these syntheses once they
-    are made.
+    A block's declared action usually fixes only part of the operator, for a
+    preparation only `U|0>`. Control and inversion act on the whole circuit
+    of the block, including its global phase, which control makes observable.
+    The new block therefore keeps the base block's declared action as its
+    `base_semantics` and declares its own error unknown, because a state or
+    projected-block error of the base does not bound the transformed operator.
+
+    A transformed block cannot be transformed again, so every transform refers
+    to one concrete base.
+
+    Under a control, a direct preparation's CX count switches to its
+    controlled form. The Pauli SELECT and readout counts read the `controlled`
+    flag instead.
+
+    Adding a control adds the construction work of the controlled base,
+    counted by a fixed formula for each kind of base. A dense-dilation
+    encoding adds the work of the exact synthesis of its unitary and of
+    Qiskit's control of the synthesized gates. A supplied preparation or
+    encoding adds the same for each dense unitary in its circuit.
+
+    When the circuit of a supplied preparation or encoding holds a gate whose
+    Qiskit definition is not yet built, such as a `StatePreparation`, this
+    count is not possible without building it. The construction work is then
+    `None`, and `cost_context` names the gate. In a Run,
+    `ExecutionTrace.synthesis_work` also counts these syntheses once they are
+    made.
 
     Args:
         name (str): Signature name of the new block.
@@ -828,8 +939,8 @@ def transform_block(name: str, block: SelectedBlock, *, control=False, adjoint=F
 
     Raises:
         ValueError: If neither `control` nor `adjoint` is set, `block` is already
-            transformed or has parameters, or its promise does not allow the
-            transformation.
+            transformed or has parameters, or its declared action does not
+            allow the transformation.
     """
     if type(control) is not bool or type(adjoint) is not bool or not (control or adjoint):
         raise ValueError("select at least one boolean control/adjoint transformation")

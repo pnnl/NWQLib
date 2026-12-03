@@ -70,6 +70,13 @@ counts for its optimized circuits and lists the index-dependent fermionic-sign
 ladders separately. These counts
 do not directly give the gate counts of NWQLib's synthesis or of its
 outer-controlled circuits.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Magoulas, I., & Evangelista, F. A. (2026). Spin-Adapted Fermionic Unitaries: From
+    Lie Algebras to Compact Quantum Circuits. arXiv:2511.13485v2
 """
 
 from __future__ import annotations
@@ -174,43 +181,47 @@ def build_generator_circuit(
 ) -> QuantumCircuit:
     """Build an exact circuit of `exp(theta*A)` for one pool generator `A`, optionally controlled or inverted.
 
-    Inversion evaluates the complete parameter map at ``-theta``, including
-    the even angle functions such as ``alpha_5`` of Magoulas and
-    Evangelista, arXiv:2511.13485v2, Eq. (27), because
-    ``exp(theta*A)^dagger = exp(-theta*A)`` for anti-Hermitian ``A``. The
-    multi-controlled gates are therefore never passed through a generic
-    circuit inverse, and NWQLib's tests check this. Custom commuting Pauli
-    sums are supported. A noncommuting custom operator has no exact compact
-    decomposition here and is rejected. Construction never forms a state
-    vector.
+    Custom commuting Pauli sums are supported. A noncommuting custom operator
+    has no exact compact decomposition here, and this function raises
+    `ValueError` for it. The construction never forms a state vector.
 
-    For the commuting route ``A = sum_k i c_k P_k`` with real ``c_k``, so
-    ``exp(theta*A) = prod_k exp(i theta c_k P_k)``.
+    For the commuting construction, ``A = sum_k i c_k P_k`` with real
+    ``c_k``, so ``exp(theta*A) = prod_k exp(i theta c_k P_k)``.
     ``apply_pauli_rotation(P, phi)`` implements ``exp(-i phi P / 2)``, hence
     ``phi = -2 theta c_k``. An identity term gives the phase
     ``exp(i theta c_k)``. It is a global phase without control and a phase
     gate on the control qubit under control, where the phase is physical.
+
+    Inversion evaluates the complete parameter map at ``-theta``, including
+    the even angle functions such as ``alpha_5`` of Magoulas and Evangelista
+    (2026), Eq. (27), because ``exp(theta*A)^dagger = exp(-theta*A)`` for
+    anti-Hermitian ``A``. The multi-controlled gates are therefore never
+    passed through a generic circuit inverse. NWQLib's tests check this.
+
+    `theta`. For a noncommuting default double-excitation generator whose
+    creation and annihilation orbital pairs share an index, the
+    ``shared_index`` construction groups connected occupation-basis states of
+    the active modes into matrix blocks ``B`` of the generator. Each matrix
+    ``theta * B`` must have induced 1-norm
+    ``max_j sum_i abs(theta * B[i, j]) <= 2**37``, the implementation's limit
+    before calling the matrix exponential.
 
     Args:
         generator (FermionicGenerator): Anti-Hermitian pool generator of a
             supported family, or a custom commuting Pauli sum.
         theta (float): Finite rotation angle in radians. For a noncommuting
             default double-excitation generator whose creation and annihilation
-            orbital pairs share an index, the ``shared_index`` construction
-            groups connected occupation-basis states of the active modes
-            into matrix blocks ``B`` of the generator. Each matrix
-            ``theta * B`` must have induced 1-norm
-            ``max_j sum_i abs(theta * B[i, j]) <= 2**37``, the implementation's
-            limit before calling the matrix exponential.
+            orbital pairs share an index, `theta` must satisfy a norm limit.
+            See `theta` above.
         controlled (bool): Default `False`. Add one control qubit. The
             control is qubit 0 and system qubit ``j`` becomes qubit ``j + 1``.
         inverse (bool): Default `False`. Build ``exp(-theta*A)``.
-        _plan: Default `None`. Construction plan that ADAPT's planning
-            computes once for this generator and supplies for every angle.
-            A caller leaves it at its default.
+        _plan: Default `None`. A caller leaves it at its default. It is the
+            construction plan that the planning of ADAPT-GCiM computes once
+            for this generator and supplies for every angle.
         max_bytes (int | None): Default `None`, the physical memory of this
-            computer. Byte limit for choosing the construction, which maps
-            the Pauli terms of a default double.
+            computer. Byte limit for choosing the construction, a step that
+            maps the Pauli terms of a default double-excitation generator.
 
     Returns:
         circuit (QuantumCircuit): Circuit on

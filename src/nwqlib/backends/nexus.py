@@ -13,6 +13,7 @@ gives the stage table, and docs/nexus.md the qualification scope.
 
 from dataclasses import dataclass, replace
 from importlib.metadata import version
+from inspect import signature
 from itertools import islice
 import json
 from numbers import Integral
@@ -36,6 +37,39 @@ def _download_bytes(shots, bits):
 def _decode_bytes(shots, width):
     """Untuned allowance, per requested shot, of 4 bytes per bit plus 8 for the outcome tuples and count labels of `_decode`."""
     return shots * (4 * width + 8)
+
+
+def _same_association(stored, expected):
+    """Match either exact JSON spelling of this job's program, shots and target."""
+    if stored == expected:
+        return True
+    if not isinstance(stored, str) or len(stored) == len(expected):
+        return False
+    # Schema 7.8.2 (qnexus 0.49) serialized these disabled options immediately
+    # before the indicated H2 fields. Schema 8.1.1 (0.52) omits them. Rebuild
+    # the alternate spelling from the locally bounded, trusted association.
+    old_members = {
+        "noisy_simulation": ("postprocess", False),
+        "max_batch_cost": ("user_group", None),
+        "error_params": ("max_cost", None),
+    }
+    association = json.loads(expected)
+    config = association["backend_config"]
+    if len(stored) > len(expected):
+        if not old_members.keys() <= config.keys() or any(key in config for key, _ in old_members.values()):
+            return False
+        alternate = {}
+        for key, value in config.items():
+            if key in old_members:
+                old_key, default = old_members[key]
+                alternate[old_key] = default
+            alternate[key] = value
+        association["backend_config"] = alternate
+    else:
+        for key, default in old_members.values():
+            if key not in config or config.pop(key) is not default:
+                return False
+    return stored == json.dumps(association, ensure_ascii=False, separators=(",", ":"))
 
 
 class NexusPreparationData(BaseModel):
@@ -82,17 +116,20 @@ class NexusBackend(Record):
     `NexusBackend(project="<project UUID>", device="H2-1", max_input_bytes=1_000_000)`,
     and pass it as `backend=` to [`prepare`][nwqlib.scientist.prepare].
     `project`, `device` and `max_input_bytes` are required. It needs the `nexus`
-    extra. Construction imports no SDK and does not log in. Authentication uses the
-    user's existing qnexus configuration.
+    extra. Authentication uses the user's existing qnexus configuration.
+    Construction imports no SDK and does not log in.
 
     Preparation uploads and compiles each circuit as separate remote steps, and
-    execution sends one job per batch. The Run bounds the data it saves, not HTTP
-    buffering, billing or SDK memory. `Run.resume` does not wait in the
-    provider queue, but qnexus 0.49 has no public per-request timeout, so one
-    HTTP request can still block indefinitely. NWQLib has tested this backend only
-    offline, with SDK and converter checks, and has not tested live compilation
-    or execution. The [Nexus guide](../nexus.md) gives the upload and
-    compilation steps, costs and the qnexus dependency conflict.
+    execution sends one job per batch. The Run bounds the data it saves. It
+    does not bound HTTP buffering, billing or SDK memory.
+
+    `Run.resume` does not wait in the provider queue. qnexus 0.49 has no public
+    per-request timeout, however, so one HTTP request can still block
+    indefinitely.
+
+    Small problems have run through the Nexus-hosted H2-1LE emulator.
+    The [Nexus guide](../nexus.md) describes the tested workflows, account
+    setup and usage quotas.
 
     Attributes:
         kind: Fixed `"nexus"`, the backend type.
@@ -101,8 +138,8 @@ class NexusBackend(Record):
             the emulators. Helios devices take HUGR or QIR programs, which this
             backend does not submit.
         target_region: Default `"us"`. Execution region, `"us"` or `"sg"`.
-        credential_name: Default `None`. Name of a Nexus-linked credential, never
-            a secret.
+        credential_name: Default `None`, the account used by qnexus. Older SDK
+            releases also accept a named Nexus-linked credential.
         optimization_level: Default `1`. Nexus compile level, 0 to 3. A level
             other than 1 adds the
             [roundoff exclusion](../glossary.md#roundoff-exclusion)
@@ -111,9 +148,9 @@ class NexusBackend(Record):
             target has no derived roundoff constant, so
             [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
             gives no bound at any level.
-        max_cost_hqc: Default `None`, no cap. Nonnegative. Cost cap per submitted
-            program, in Hardware Quantum Credits.
-        max_input_bytes: Required. Positive. Limit in bytes on the JSON encoding
+        max_cost_hqc: Default `None`, no limit. Nonnegative upper limit on the
+            cost of each submitted program, in Hardware Quantum Credits.
+        max_input_bytes: Required. Positive limit in bytes on the JSON encoding
             of each prepared pytket circuit.
 
     Raises:
@@ -121,10 +158,7 @@ class NexusBackend(Record):
     """
 
     qualification_notice: ClassVar[str] = (
-        "Nexus H2 has offline SDK/converter qualification only; live compilation and execution are unqualified. "
-        "qnexus 0.49 has no public per-request deadline, so one refresh can wait indefinitely. "
-        "The qualified pandas 3.0.5 environment conflicts with qnexus' declared pandas<3 cap; "
-        "bounded offline checks found no runtime failure. See docs/nexus.md before installing or running.")
+        "The qnexus HTTP client has no per-request timeout. One refresh can wait indefinitely.")
     requires_prepared_payload: ClassVar[bool] = False
     kind: Literal["nexus"] = "nexus"
     supports_synchronous: ClassVar[bool] = False
@@ -163,6 +197,21 @@ class NexusBackend(Record):
             raise ValueError("Nexus local authentication is unavailable; configure qnexus authentication before requesting remote work")
         return sdk
 
+    def _job_credentials(self):
+        """Use the default Nexus account unless the SDK supports the requested named credential."""
+        if self.credential_name is None:
+            return {}
+        sdk = self._sdk()
+        if any("credential_name" not in signature(start).parameters
+               for start in (sdk.start_compile_job, sdk.start_execute_job)):
+            raise ValueError("This qnexus version cannot submit with credential_name. "
+                             "Use the default Nexus account or a qnexus version supporting named credentials.")
+        return {"credential_name": self.credential_name}
+
+    def admit_preparation_request(self):
+        """Check that this SDK can launch work for the requested account, including after a Run is reopened."""
+        self._job_credentials()
+
     def target_for(self, observation):
         """The H2 counts target. Every other readout is rejected before any SDK import."""
         if observation.kind == "trajectory":
@@ -194,12 +243,12 @@ class NexusBackend(Record):
 
         Leakage detection would add a qubit and a classical bit that the
         decoder does not expect, and post-processing would move end-of-circuit
-        operations into classical processing of the returned results. All four
-        optional flags are set explicitly, so ``_check_job`` can compare a
-        retrieved job's configuration with this exact value.
+        operations into classical processing of the returned results. The H2
+        schema used by qnexus 0.49 defaults post-processing to false. The
+        schema used by 0.52 has removed that option.
         """
         return self._sdk().models.QuantinuumConfig(device_name=self.device,
-            postprocess=False, leakage_detection=False, simplify_initial=False,
+            leakage_detection=False, simplify_initial=False,
             attempt_batching=False)
 
     def _association(self, programs, shots, run):
@@ -251,6 +300,7 @@ class NexusBackend(Record):
         # and a shot count outside the per-program range before the optional
         # pytket import, so a refusal does not depend on the nexus extra.
         self.target_for(observation)
+        self._job_credentials()
         from qiskit import transpile
         from pytket.extensions.qiskit import qiskit_to_tk
         # Public universal-basis lowering supplies the converter's documented
@@ -330,7 +380,7 @@ class NexusBackend(Record):
         job = self._remote_sdk().start_compile_job(programs=[ref], project=ref.project,
             backend_config=self._config(), name=self._name("compile", preparation_id),
             description=association,
-            optimisation_level=self.optimization_level, credential_name=self.credential_name,
+            optimisation_level=self.optimization_level, **self._job_credentials(),
             skip_intermediate_circuits=True)
         locator = self._locator(job)
         acknowledge(locator)
@@ -338,8 +388,14 @@ class NexusBackend(Record):
 
     def _check_job(self, job, kind):
         """Reject a job from another project, of another type, or with another target configuration."""
-        if (str(job.project.id) != self.project or job.job_type != kind
-                or job.backend_config != self._config()):
+        if str(job.project.id) != self.project or job.job_type != kind:
+            raise ValueError("Nexus job differs from the original project/type/target configuration")
+        actual = job.backend_config  # This public SDK property can fetch the remote configuration.
+        expected = self._config()
+        # Nexus can return zero for an unset batch cap on an unbatched H2 job.
+        if getattr(actual, "max_batch_cost", None) == 0:
+            expected = expected.model_copy(update={"max_batch_cost": 0.0})
+        if actual != expected:
             raise ValueError("Nexus job differs from the original project/type/target configuration")
 
     def _job(self, locator, kind):
@@ -382,7 +438,7 @@ class NexusBackend(Record):
         else:
             # JobRef.backend_config may fetch once.
             self._check_job(ref, stage)
-            if ref.annotations.description != association:
+            if not _same_association(ref.annotations.description, association):
                 raise ValueError("Nexus correlation differs from the original submitted program/shot association")
         return ref
 
@@ -425,7 +481,7 @@ class NexusBackend(Record):
             raise ValueError("Nexus completed compilation omits its original item")
         result = results[0]
         source = self._program(input_ref_json, run)
-        if job.annotations.description != self._association([str(source.id)], [], run):
+        if not _same_association(job.annotations.description, self._association([str(source.id)], [], run)):
             raise ValueError("Nexus compile job differs from original program association")
         actual = result.get_input()
         self._check_program(actual)
@@ -474,6 +530,7 @@ class NexusBackend(Record):
 
     def admit_submission(self, natives, *, run):
         """Check the saved program references and the job description against the Run's data limit, before its submission is saved."""
+        self._job_credentials()
         for native in natives:
             run.check_data(4 * len(native.program_json))
         self._association([native.program_id for native in natives], [native.shots for native in natives], run)
@@ -512,7 +569,7 @@ class NexusBackend(Record):
         job = self._remote_sdk().start_execute_job(programs=refs, n_shots=[native.shots for native in natives],
             backend_config=self._config(), project=refs[0].project, name=self._name("execute", submission_id),
             description=association,
-            credential_name=self.credential_name, valid_check=True,
+            valid_check=True, **self._job_credentials(),
             target_region=self.target_region,
             max_cost=[self.max_cost_hqc]*len(refs))
         return self._locator(job)
@@ -557,7 +614,7 @@ class NexusBackend(Record):
         job = self._job(locator, "execute")
         association = self._association([n.program_id for n in natives],
                                         [n.shots for n in natives], run)
-        if job.annotations.description != association:
+        if not _same_association(job.annotations.description, association):
             raise ValueError("Nexus job differs from original submitted program/shot association")
 
         status = self._sdk().jobs.status(job).status

@@ -22,11 +22,14 @@ class Registration:
 
     Build it with keyword arguments, for example
     `Registration(source=MyMethod.descriptor.source, factory="my_methods:MyMethod")`,
-    in a module that does not import the Method itself, and pass it to
+    in a module that does not import the [Method](../glossary.md#method)
+    itself, and pass it to
     [`AlgorithmRegistry`][nwqlib.algorithms.registry.AlgorithmRegistry].
-    `source` and `factory` are required. Building it imports nothing. A saved
-    Source string never loads code. Only a registration in the running
-    process does. [Explicit trusted registration](../algorithm_protocol.md#explicit-trusted-registration)
+    `source` and `factory` are required.
+
+    Building it imports nothing. A saved [Source](../glossary.md#source)
+    string never loads code. Only a registration in the running process
+    does. [Explicit trusted registration](../algorithm_protocol.md#explicit-trusted-registration)
     shows the metadata module of the reference Method.
 
     Args:
@@ -140,10 +143,12 @@ class AlgorithmRegistry:
     """A list of trusted Method registrations that finds a Method by name and version and builds it on request.
 
     Build it as `AlgorithmRegistry((registration, ...))`. Without registrations it is
-    empty. `discover` lists the registrations without running any
-    factory, and `resolve` runs only the factory of the requested Source. A
-    registry is not a security sandbox, and a registration does not qualify a
-    backend.
+    empty. `discover` lists the registrations without running any factory.
+    `resolve` runs only the factory of the requested
+    [Source](../glossary.md#source).
+
+    A registry is not a security sandbox. A registration does not establish
+    that a backend supports its Method.
 
     Args:
         registrations (Iterable[Registration]): The registrations,
@@ -181,8 +186,9 @@ class AlgorithmRegistry:
         Args:
             source (Source): Source of the method and version, equal to the
                 registered one.
-            expected_type (type): Class the result must be an
-                instance of, which keeps a caller's concrete type.
+            expected_type (type): Class that the built Method must be an
+                instance of. The returned Method then has the caller's
+                concrete type.
             **configuration (object): Keyword arguments for the factory, such as Method
                 settings.
 

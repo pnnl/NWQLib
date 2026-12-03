@@ -34,7 +34,7 @@ class ObservableEstimateSpec(Record):
     """The finite real Pauli sum whose expectation a provider estimates, in its original physical units.
 
     An `ObservationSpec` of kind `"estimated_observable"` carries it as
-    `estimate`, and the provider's answer is an `EstimateValue` whose
+    `estimate`. The provider's answer is an `EstimateValue`, and its
     `estimate_id` is this record's content hash. `labels` and `coefficients`
     give the weighted operator, including identity terms.
     `precision` is a requested standard-error target in the same coefficient
@@ -47,7 +47,8 @@ class ObservableEstimateSpec(Record):
             including identity contributions.
         coefficients: Finite real weights in the original observable units,
             in the order of `labels`.
-        precision: Requested provider standard-error target in those units, not total physical error.
+        precision: Requested provider standard-error target in the units of
+            `coefficients`, not total physical error.
     """
 
     observable_id: ContentID
@@ -92,16 +93,18 @@ class ReducerOutput:
 class Reducer:
     """A registered reduction, which turns a saved simulator state into output values at a trajectory point.
 
-    An `ObservationPoint` of kind `"reduction"` names it by `reducer`, and
+    An `ObservationPoint` of kind `"reduction"` names it by `reducer`.
     ``registered_reducer(name)`` returns this entry. The registry supplies
-    the validated output shapes and dtypes and the execution, and
-    optionally the work and workspace of one reduction. A reducer name without a registered shape fails when
-    the point's output shape is resolved, before any backend work. A built-in reducer registers itself in ``READOUT_REDUCERS`` when
-    its module is imported, and that module is listed in
-    ``BUILTIN_REDUCER_MODULES`` so that ``registered_reducer`` resolves its
-    name in a process that has not imported it. A user reducer is added to
-    ``READOUT_REDUCERS`` directly, under a name that no built-in reducer
-    uses.
+    the validated output shapes and dtypes, the execution and, optionally,
+    the work and workspace of one reduction. A reducer name without a
+    registered shape fails when the point's output shape is resolved,
+    before any backend work.
+
+    A user reducer is added to ``READOUT_REDUCERS`` directly, under a name
+    that no built-in reducer uses. A built-in reducer registers itself in
+    ``READOUT_REDUCERS`` when its module is imported. That module is listed
+    in ``BUILTIN_REDUCER_MODULES``, so that ``registered_reducer`` resolves
+    its name in a process that has not imported it.
 
     The functions a reducer registers are:
 
@@ -112,31 +115,42 @@ class Reducer:
       reduction of a saved state of ``width`` qubits, as a nonnegative
       integer in the unit that the calling Method's work allowance counts.
       ``admit_reductions`` calls it only when the calling Method gives a
-      finite work allowance, and then rejects a schedule whose summed
-      registered work exceeds it, before the circuits run, or a reducer
-      that registers no work. The allowance is specific to the calling
-      Method.
+      finite work allowance. It then rejects a schedule whose summed
+      registered work exceeds the allowance, before the circuits run, and
+      a reducer that registers no work. The allowance is specific to the
+      calling Method.
     - ``workspace(parameters, width)``, optional: the bytes of the main
       arrays that one reduction of a saved state of ``width`` qubits
-      allocates besides that state. The shared trajectory check counts the
-      largest of them with the saves the simulator keeps against the Run's
-      ``simulator_memory_mb`` before native preparation.
+      allocates besides that state. Before the backend circuit is prepared,
+      the shared trajectory check counts the largest of these workspaces,
+      together with the saves the simulator keeps, against the Run's
+      ``simulator_memory_mb``.
     - ``execute(state, parameters, bindings)``: the reduction itself. It
       receives the read-only complex128 simulator state saved at its point
       (qubit zero least significant), the validated read-only parameter
-      mapping and the experiment's immutable argument bindings, and returns
+      mapping and the experiment's immutable argument bindings. It returns
       one array per registered component with that component's dtype and
       shape (``execute_reduction`` checks them). The saved outputs are
       stored with these bindings in the `ObservationChunk` of their point.
-      A reducer registered with ``receives_context=True`` is also called
-      with the keyword ``context``, a read-only ``ReductionContext`` of the
-      preparation record that produced the state, so that the reducer can
-      check that record's probability window, exclusions and qualified
-      state error while the data are collected, before its outputs are
-      saved. The context's ``state_error`` is the modulo-phase budget for
-      a reducer registered ``phase_invariant`` and unavailable, with its
-      reason, for any other. ``modulo_phase_state_error`` carries the
-      modulo-phase budget for both (``ReductionContext``).
+
+    A reducer registered with ``receives_context=True`` is also called with
+    the keyword ``context``, a read-only ``ReductionContext`` of the
+    preparation record that produced the state. The reducer can then check
+    that record's probability window, exclusions and qualified state error
+    while the data are collected, before its outputs are saved.
+
+    For a reducer registered ``phase_invariant``, the context's
+    ``state_error`` is the modulo-phase budget. For any other reducer it is
+    unavailable, and the context gives the reason. For both,
+    ``modulo_phase_state_error`` carries the modulo-phase budget (see
+    [`ReductionContext`][nwqlib.core.planning.ReductionContext]).
+
+    `phase_invariant`. It is set at registration and read from the registry
+    (``registered_reducer(name).phase_invariant``). It declares whether an
+    intermediate reduction point of this reducer may be evaluated without a
+    record of the saved state's global phase at that point, and whether its
+    context carries the modulo-phase budget as its ``state_error`` (see
+    ``ReductionContext``).
 
     Attributes:
         shape: Function of the validated parameter mapping that returns the
@@ -152,21 +166,16 @@ class Reducer:
             is registered.
         phase_invariant: True when the reducer's outputs are unchanged when
             the saved state is multiplied by one common global phase, and
-            False otherwise, the default. It is set at registration and read
-            from the registry (``registered_reducer(name).phase_invariant``).
-            It declares whether an intermediate reduction point of this
-            reducer may be served without a record of the saved state's
-            global phase at that point, and whether its context carries the
-            modulo-phase budget as its ``state_error`` (``ReductionContext``).
+            False otherwise, the default. See `phase_invariant` above.
         receives_context: True when ``execute`` takes the keyword
-            ``context``. False, the default, calls it with the three
-            positional arguments only.
+            ``context``. With False, the default, ``execute`` is called with
+            the three positional arguments only.
         state_error_resolutions: Labels in the preparation record's
-            ``probability_window_exclusions`` whose effects this reducer's own
-            readout arithmetic bounds. The execution interface passes them to the
-            ``saved_state_error`` method of the preparation record that produced
-            the state when it builds the ``ReductionContext``. The default
-            resolves no labels.
+            ``probability_window_exclusions`` whose effects are bounded by
+            this reducer's own output arithmetic. When the execution
+            interface builds the ``ReductionContext``, it passes them to the
+            ``saved_state_error`` method of the preparation record that
+            produced the state. The default resolves no labels.
     """
 
     shape: Callable[[Mapping[str, Any]], tuple[ReducerOutput, ...]]
@@ -207,28 +216,47 @@ class ReductionContext:
     reduction receives the backend's state-error estimate modulo that phase
     when its assumptions are satisfied. This estimate includes the finite
     multiplication and modulus error of the classical phase correction.
+
     For phase-sensitive outputs, ``state_error`` is unavailable and
     ``state_error_reason`` explains why. The separately supplied
     ``modulo_phase_state_error`` can still be used for projected masses,
     which are phase invariant even when other diagnostics of the same
-    reducer depend on phase. If the backend estimate is unavailable, the
-    projected mass checks instead use ``probability_window``, already
-    propagated through the classical phase correction, and keep the original
+    reducer depend on phase.
+
+    If the backend estimate is unavailable, the projected mass checks
+    instead use ``probability_window``, already propagated through the
+    classical phase correction, and keep the original
     ``probability_window_exclusions`` visible. This window is the acceptance
     tolerance for those mass checks and does not replace the missing
     state-error estimate.
 
     The preparation record's state error (`PreparedArtifact.state_error`)
     bounds the computed state only up to one common global phase. It does
-    not bound the exact prefix phase, the summation that accumulates the
-    prefix phase, the subtraction that forms the correction angle, or an
-    amplitude defined with its phase, and adding a classical term to it gives
-    no finite estimate for such a quantity. A saved state used by a
-    phase-sensitive and a phase-invariant reducer is corrected once, and
-    both see the same array and the same classical error bound of the preparation
-    record (`PreparedArtifact.statevector_roundoff`). The phase-invariant
-    reducer therefore includes the error of the phase product, even though
-    its own registration did not request the phase correction.
+    not bound these quantities:
+
+    - the exact prefix phase
+    - the summation that accumulates the prefix phase
+    - the subtraction that forms the correction angle
+    - an amplitude defined with its phase
+
+    Adding a classical term to the state error gives no finite estimate for
+    such a quantity.
+
+    A saved state used by both a phase-sensitive and a phase-invariant
+    reducer is corrected once. Both reducers see the same array and the same
+    classical error bound of the preparation record
+    (`PreparedArtifact.statevector_roundoff`). The phase-invariant reducer
+    therefore includes the error of the phase product, even though its own
+    registration did not request the phase correction.
+
+    `state_error`. It is also `None` when an assumption of the backend
+    estimate remains unavailable. A reducer uses its probability window when
+    this value is unavailable, and the original exclusions stay available in
+    `probability_window_exclusions`.
+
+    `modulo_phase_state_error`. A phase-sensitive reducer may use it only
+    for outputs shown separately to be phase invariant, as the projected
+    mass checks do.
 
     Attributes:
         prepared_id: Content hash of the preparation record that produced
@@ -236,37 +264,36 @@ class ReductionContext:
         probability_window: The preparation record's
             `saved_state_probability_window`, its probability window
             propagated through the classical correction of the saved state, or
-            `None` when that correction was not assessed, which gives no
-            finite budget for a mass check. It does not bound a classical
-            contraction of the saved state, which has its own accumulated
-            error.
+            `None` when that correction was not assessed. A `None` value gives
+            no finite budget for a mass check. The window does not bound a
+            classical contraction of the saved state, which has its own
+            accumulated error.
         probability_window_exclusions: The preparation record's
             `probability_window_exclusions`, the operations, readout path,
             simulator version or non-default compiler optimization level
-            whose effect the window does not bound. Empty when the whole
-            execution lies inside the window, `None` when not assessed.
+            whose effect the window does not bound. It is empty when the
+            whole execution lies inside the window, and `None` when not
+            assessed.
         state_error: The state error bound that matches the reducer's
-            declared phase behavior. For a reducer registered
-            `phase_invariant` it is `modulo_phase_state_error`. For any other
-            reducer it is `None`, since a bound defined with the phase is
-            unavailable. It is also `None` when an assumption of the backend
-            estimate remains unavailable. A reducer uses its probability
-            window when this value is unavailable, and the original
-            exclusions stay available in `probability_window_exclusions`.
+            declared phase behavior. Its value depends on that declaration:
+
+            - For a reducer registered `phase_invariant`, it is
+              `modulo_phase_state_error`.
+            - For any other reducer, it is `None`, since a bound defined
+              with the phase is unavailable.
+
+            See `state_error` above.
         state_error_reason: Why `state_error` is `None`. For a reducer that
-            is not registered phase invariant it is the reason a bound
-            defined with the phase is unavailable, and otherwise the
-            preparation record's backend or classical reason. `None` when
-            `state_error` is available.
+            is not registered phase invariant, it is the reason a bound
+            defined with the phase is unavailable. Otherwise it is the
+            preparation record's backend or classical reason. It is `None`
+            when `state_error` is available.
         modulo_phase_state_error: The preparation record's
             `saved_state_error` after resolving the labels that the reducer
             declares, a distance modulo one common global phase that includes
             the error of the classical phase product, or `None` when an
             assumption of the backend estimate or the classical assessment is
-            unavailable. A
-            phase-sensitive reducer may use it only for outputs shown
-            separately to be phase invariant, as the projected mass checks
-            do.
+            unavailable. See `modulo_phase_state_error` above.
     """
 
     prepared_id: str
@@ -312,9 +339,9 @@ def registered_reducer(name):
     """Return the reducer registered under `name`, or `None` when there is none.
 
     When `name` is not registered, each module of `BUILTIN_REDUCER_MODULES`
-    is imported (an already imported module is not imported again, and a
-    module registers its reducers once, at import), and `READOUT_REDUCERS`
-    is read again.
+    is imported and `READOUT_REDUCERS` is read again. An already imported
+    module is not imported again. A module registers its reducers once, at
+    import.
 
     Args:
         name (str): The reducer's registered name.
@@ -468,12 +495,16 @@ class ObservationPoint(Record):
     The `positions` of an `ObservationSpec` of kind `"trajectory"` hold the
     points in order. A point reads the state of the coherent circuit body at
     one boundary, optionally through a readout view (a basis change applied
-    for the readout and then undone). Its readout kind is
-    ``pauli_expectation`` with ``labels``, ``probabilities`` with ``qubits``,
-    ``amplitudes`` with its ``AmplitudeReadout`` output declaration (the
-    kind name alone does not determine its dimension, frame, masses or
-    output bytes), or ``reduction`` with a registered ``reducer`` name and
-    its ``parameters``.
+    for the readout and then undone). The readout kind of a point, with the
+    fields it uses, is one of these:
+
+    - ``pauli_expectation``, with ``labels``
+    - ``probabilities``, with ``qubits``
+    - ``amplitudes``, with its ``AmplitudeReadout`` output declaration. The
+      kind name alone does not determine its dimension, frame, masses or
+      output bytes.
+    - ``reduction``, with a registered ``reducer`` name and its
+      ``parameters``
 
     Attributes:
         id: Point ID, unique within its trajectory.
@@ -481,8 +512,8 @@ class ObservationPoint(Record):
             bound logical operations before the readout point. Zero reads
             the initial state, and the body length reads the final state. The
             end is resolved before the circuit is prepared. Building the
-            circuit keeps this boundary when it expands operations and, on a
-            backend that runs readout views, inserts them there.
+            circuit keeps this boundary when it expands operations, and
+            inserts readout views there on backends that run them.
         kind: `"pauli_expectation"`, `"probabilities"`, `"amplitudes"` or
             `"reduction"`.
         labels: Ordered Pauli labels for this point, with one character per
@@ -616,14 +647,22 @@ def point_items(point, *, width=None, max_items=None, max_items_source=None):
 class ReadoutDetails(Record):
     """The readout fields that a Method declares besides the readout kind and shots.
 
-    An experiment of a Program's `MeasurementBatch` holds it as `readout`,
-    because the batch fixes the readout kind and the number of repetitions.
-    `ObservationSpec`, the readout of a direct experiment, adds `kind` and
-    `shots` to these fields.
-    The one-endpoint readout (``position``, ``labels``, ``qubits``) is the
-    one-point case of a trajectory. A populated ``positions`` belongs only to
-    the ``trajectory`` kind, which leaves the one-endpoint fields empty, so a
-    Plan never declares two competing schedules.
+    An experiment of a `MeasurementBatch` of the
+    [Program](../glossary.md#program) holds it as `readout`, because the
+    batch fixes the readout kind and the number of repetitions. `ObservationSpec`, the
+    readout of a direct experiment, adds `kind` and `shots` to these fields.
+
+    The fields ``position``, ``labels`` and ``qubits`` describe a readout at
+    one endpoint, the one-point case of a trajectory. Only the
+    ``trajectory`` kind sets ``positions``, and it leaves the one-endpoint
+    fields empty, so a Plan never declares two competing schedules.
+
+    `population`. An exact readout is computed without shot sampling,
+    subject to numerical rounding. The value `"native_conditioned"` marks a
+    preceding measurement or reset that can condition the simulator state
+    from which the readout is computed. It is accepted only for Pauli
+    expectation and probability readouts. Every other readout kind,
+    including sampled counts, uses `"unconditional"`.
 
     Attributes:
         amplitudes: Default `None`. The amplitude output of an amplitude
@@ -634,23 +673,19 @@ class ReadoutDetails(Record):
             bound logical operations before the readout point. Zero reads
             the initial state, and the body length reads the final state. The
             end is resolved before the circuit is prepared. Building the
-            circuit keeps this boundary when it expands operations and, on a
-            backend that runs readout views, inserts them there.
+            circuit keeps this boundary when it expands operations, and
+            inserts readout views there on backends that run them.
         labels: Default `()`. Pauli or `host_scalars` labels, in the order of
             the returned values.
         qubits: Default `()`. Measured or marginal qubit positions, least
             significant first.
         population: Default `"unconditional"`. The declared conditioning
             of an exact readout, `"unconditional"` or `"native_conditioned"`.
-            The value `"native_conditioned"`, accepted only for Pauli
-            expectation and probability readouts, marks a preceding
-            measurement or reset that can condition the simulator state
-            from which the readout is computed. Every other readout kind,
-            sampled counts included, uses `"unconditional"`.
+            See `population` above.
         padding: Default
             `"no padding; all returned bit patterns belong to the declared registers"`.
-            Meaning of any padding, and which returned coordinates belong to
-            the system.
+            Text that describes any padding and which returned coordinates
+            belong to the system.
         positions: Default `()`. The points (`ObservationPoint`) of a
             trajectory, in order. Each point names a boundary in the planned
             coherent body, its readout kind and its ordered labels or
@@ -731,10 +766,11 @@ class ReadoutDetails(Record):
 class ObservationSpec(ReadoutDetails):
     """The readout of one experiment: what is measured and with how many shots.
 
-    A Method's planning step builds it with keyword arguments, for example
+    The planning step of a [Method](../glossary.md#method) builds it with
+    keyword arguments, for example
     `ObservationSpec(kind="counts", shots=1000)`, as [Run your own
-    circuit](../own_circuit.md) shows. `kind` is required, and the other
-    fields below have defaults. Bit and qubit positions count from the least
+    circuit](../own_circuit.md) shows. `kind` is required. The other fields
+    below have defaults. Bit and qubit positions count from the least
     significant. Each kind accepts only the fields it uses:
 
     - `counts`: `1 <= shots <= 2**63 - 1` (the int64 count range), no
@@ -751,43 +787,53 @@ class ObservationSpec(ReadoutDetails):
     - `estimated_observable`: an `estimate`, with no amplitudes, labels,
       qubits, shots or position, on the unconditional final state.
     - `trajectory`: at least one point in `positions`, zero shots and the
-      unconditional population, with the single-readout fields empty. An
-      empty request is algebraic work without a measurement, so it declares
-      no experiment.
+      unconditional population, with the single-readout fields empty. A
+      trajectory request with no points is algebraic work without a
+      measurement, so it declares no experiment.
 
     Only a trajectory has `positions`. Pauli expectations are read before
-    the logical instruction at `position`, and `None` means the end. Counts
-    use the Program's measurements in the computational basis, and
-    probability marginals are read after the final measurements are removed.
-    No full state is saved.
+    the logical instruction at `position`, and a `position` of `None` means
+    the end. Counts use the Program's measurements in the computational
+    basis. Probability marginals are read after the final measurements are
+    removed. No full state is saved.
 
     An exact `trajectory` declares readouts that do not disturb one coherent
     evolution, at several points of it. Its shot count is zero. Each result
-    is kept with its point ID and its label or outcome, and the saved values
-    are reductions of the simulator state at those points. Sampled readouts
-    describe the Program's measurements and use their declared positive shot
-    counts. The readouts of a trajectory are deterministic, and its zero
-    shots do not allow measurement-conditioned, reset, postselected, noisy
-    or outcome-dependent evolution. `host_scalars`, amplitude, sampled and
+    is kept with its point ID and its label or outcome. The saved values are
+    reductions of the simulator state at those points. The readouts of a
+    trajectory are deterministic. Because its shot count is zero, a
+    trajectory does not allow measurement-conditioned, reset, postselected,
+    noisy or outcome-dependent evolution.
+
+    Sampled readouts describe the Program's measurements and use their
+    declared positive shot counts. `host_scalars`, amplitude, sampled and
     provider-estimate readouts keep their own meanings.
 
     Readout requests are combined only when they have the same body,
     position, readout view (a basis change applied for the readout and then
     undone), readout kind and population. Two requests share one saved value
     only when they also name the same label, outcome or amplitude
-    declaration, or the same reducer with the same parameters. A union of
-    distinct requested labels still holds one item per distinct label, and
-    every association of a point with its result is kept when a value is
-    shared. The limit check counts the items of every declared point,
-    `N_items = sum_k L_k` with `L_k` the number of items of point k.
+    declaration, or the same reducer with the same parameters.
+
+    A union of distinct requested labels still holds one item per distinct
+    label. When a value is shared, every association of a point with its
+    result is kept. The limit check counts the items of every declared
+    point, `N_items = sum_k L_k` with `L_k` the number of items of point k.
+
+    `population`. An exact readout is computed without shot sampling,
+    subject to numerical rounding. The value `"native_conditioned"` marks a
+    preceding measurement or reset that can condition the simulator state
+    from which the readout is computed. It is accepted only for Pauli
+    expectation and probability readouts. Every other readout kind,
+    including sampled counts, uses `"unconditional"`.
 
     Attributes:
         kind: Required. `"pauli_expectation"`, `"counts"`,
             `"probabilities"`, `"host_scalars"`, `"amplitudes"`,
             `"estimated_observable"` or `"trajectory"`.
         shots: Default `0`. Positive number of shots for `counts`, and zero
-            for the readouts without a prescribed number of shots, a
-            trajectory included.
+            for the readouts without a prescribed number of shots, including
+            a trajectory.
         amplitudes: Default `None`. The amplitude output of the
             `amplitudes` kind (`AmplitudeReadout`).
         estimate: Default `None`. The weighted Pauli sum whose expectation a
@@ -797,23 +843,19 @@ class ObservationSpec(ReadoutDetails):
             bound logical operations before the readout point. Zero reads
             the initial state, and the body length reads the final state. The
             end is resolved before the circuit is prepared. Building the
-            circuit keeps this boundary when it expands operations and, on a
-            backend that runs readout views, inserts them there.
+            circuit keeps this boundary when it expands operations, and
+            inserts readout views there on backends that run them.
         labels: Default `()`. Pauli or `host_scalars` labels, in the order of
             the returned values.
         qubits: Default `()`. Measured or marginal qubit positions, least
             significant first.
         population: Default `"unconditional"`. The declared conditioning
             of an exact readout, `"unconditional"` or `"native_conditioned"`.
-            The value `"native_conditioned"`, accepted only for Pauli
-            expectation and probability readouts, marks a preceding
-            measurement or reset that can condition the simulator state
-            from which the readout is computed. Every other readout kind,
-            sampled counts included, uses `"unconditional"`.
+            See `population` above.
         padding: Default
             `"no padding; all returned bit patterns belong to the declared registers"`.
-            Meaning of any padding, and which returned coordinates belong to
-            the system.
+            Text that describes any padding and which returned coordinates
+            belong to the system.
         positions: Default `()`. The points of a trajectory, in order. Each
             point names a boundary in the planned coherent body, its readout
             kind and its ordered labels or marginal qubits, and may name a
@@ -918,15 +960,20 @@ class ObservationSpec(ReadoutDetails):
         `point_observation` builds its readout from these fields, so a byte
         bound of the stored readout can be computed from the same fields
         without building it. It takes the point object itself, so no ID
-        lookup is needed. Pauli, probability and amplitude points take their
-        kind, labels, qubits, amplitude declaration and the unconditional
-        population, and a Pauli point also its position. Their point ID,
-        readout view and non-Pauli position stay associated only through the
-        preparation record, the point ID, the boundary and the content hash
-        of the trajectory. A reduction point's readout is the single-point
-        trajectory of that entire point, so it copies the point's ID,
-        declared position, reducer, parameters and readout view. Every other
-        field keeps its default.
+        lookup is needed.
+
+        Pauli, probability and amplitude points take their kind, labels,
+        qubits, amplitude declaration and the unconditional population. A
+        Pauli point also takes its position. Their point ID, readout view and
+        non-Pauli position stay associated only through the preparation
+        record, the point ID, the boundary and the content hash of the
+        trajectory.
+
+        A reduction point's readout is the single-point trajectory of that
+        entire point, so it copies the point's ID, declared position,
+        reducer, parameters and readout view.
+
+        Every other field keeps its default.
 
         Args:
             point (ObservationPoint): A point of a trajectory.
@@ -947,7 +994,7 @@ class ObservationSpec(ReadoutDetails):
         """Describe this readout's multi-point schedule, readout views and reductions, or return `None`.
 
         Backends name this description when they reject a schedule they do
-        not run. A single-point readout returns `None`.
+        not run. For a single-point readout it returns `None`.
 
         Returns:
             description (str | None): The description.
@@ -1095,13 +1142,17 @@ def readout_shape(*, kind, details, width, classical_width, repetitions=None, ma
 class Experiment(Record):
     """One measurement of a Plan: a direct readout, or one setting of a measurement batch of the Program.
 
-    A Method's planning step builds the experiments of its Plan with keyword
-    arguments, as [Run your own circuit](../own_circuit.md) shows.
-    `Experiment(name="ghz", setting="computational", observation=ObservationSpec(kind="counts", shots=shots))`
-    declares a direct readout. An experiment of a measurement batch gives
-    `batch`, `setting_index` and `readout` instead, and the batch fixes the
-    readout kind, the setting and the number of repetitions. `name` is
-    required.
+    The planning step of a [Method](../glossary.md#method) builds the
+    experiments of its [Plan](../glossary.md#plan) with keyword arguments,
+    as [Run your own circuit](../own_circuit.md) shows. `name` is required.
+
+    For example, a direct readout is declared by
+    `Experiment(name="ghz", setting="computational", observation=ObservationSpec(kind="counts", shots=shots))`.
+
+    An experiment of a measurement batch of the
+    [Program](../glossary.md#program) gives `batch`, `setting_index` and
+    `readout` in place of `setting` and `observation`. The batch fixes the
+    readout kind, the setting and the number of repetitions.
 
     Attributes:
         name: Required. Name of the experiment, unique in the Plan.
@@ -1114,7 +1165,8 @@ class Experiment(Record):
             experiment (`ReadoutDetails`).
         batch: Default `None`. Definition id of the Program's
             `MeasurementBatch`, or `None` for a direct experiment.
-        setting_index: Default `None`. Index of the setting in that batch.
+        setting_index: Default `None`. Index of the setting in the batch
+            that `batch` names.
 
     Raises:
         ValueError: If a direct experiment lacks `setting` or `observation`
@@ -1172,16 +1224,16 @@ class Experiment(Record):
 
 
 class StaticPoint(NamedTuple):
-    """One point of a static Plan: an experiment, with one value of each range axis of its batch when it has axes.
+    """One point of a Plan whose experiments are fixed in advance: an experiment, with one value of each range axis of its batch when it has axes.
 
-    A static Run prepares and submits each point once, the experiments in
-    Plan order and the points of an experiment's range axes in increasing
-    axis order with the last axis fastest. `Method.row_templates` receives
-    the points it groups.
+    A [Run](../glossary.md#run) of such a Plan prepares and submits each
+    point once. It takes the experiments in Plan order, and the points of an
+    experiment's range axes in increasing axis order with the last axis
+    fastest. `Method.row_templates` receives the points it groups.
 
     Attributes:
         key: The point's name in the Run (`point_key`): the experiment name,
-            followed for an experiment with range axes by its axis values, as
+            followed by its axis values for an experiment with range axes, as
             in ``"pairs[row=3]"``. A backslash or ``[`` in the experiment name
             is preceded by a backslash, so no two points of a Plan share a key.
         experiment: The Plan's `Experiment`.
@@ -1297,15 +1349,18 @@ def planning_memo(name, objects, compute):
 class RandomStreams:
     """The two random streams of a Plan, one for the Method's choices and one for backend execution seeds, from one recorded seed.
 
-    `Method.plan` receives it as `rng`, and a Method draws its random
-    choices from `rng.method`.
+    `Method.plan` receives it as `rng`. A [Method](../glossary.md#method)
+    draws its random choices from `rng.method`.
+
     The root SeedSequence spawns two independent PCG64 streams. The method
-    stream serves the Method's random choices (for example a default random
+    stream supplies the Method's random choices (for example a default random
     initial state). The backend stream only generates execution seeds. Keeping
     them apart means that the number of backend seeds drawn never shifts the
     method's draws, so one seed reproduces the same choices however often
-    the Plan is executed. ``snapshot`` records the exact generator states in the
-    Plan, and ``restore`` resumes them without replaying earlier draws.
+    the Plan is executed.
+
+    ``snapshot`` records the exact generator states in the Plan, and
+    ``restore`` resumes them without replaying earlier draws.
 
     Args:
         seed (int | None): Nonnegative integer root seed of
@@ -1366,6 +1421,14 @@ class RandomStreams:
 class Plan(Record):
     """The computation a Method planned for one Problem: its construction, experiments and error model.
 
+    A Plan is the choice a [Method](../glossary.md#method) made once for one
+    [Problem](../glossary.md#problem), output, execution mode, shot request
+    and seed. Preparation, execution, analysis, saving and loading use this
+    Plan and never run the Method's planning again. Any change to a
+    scientific choice, including the shots or a circuit parameter value that
+    conflicts with the planned one, needs a new Plan with a new content
+    hash.
+
     [`plan`][nwqlib.scientist.plan] returns it, and `result.plan` holds the
     Plan that a Result came from. Pass it to
     [`solve`][nwqlib.scientist.solve] or
@@ -1373,25 +1436,24 @@ class Plan(Record):
     [`estimate`][nwqlib.scientist.estimate] to count its resources.
     `print(plan)` shows its Method, Problem, output, execution mode, shots
     and number of experiments, followed by any line that the Method's
-    `reconstruction` record adds, such as what the LCHS route chosen under
-    fixed shots gives up in precision.
+    `reconstruction` record adds, such as what the LCHS construction chosen
+    under fixed shots gives up in precision.
 
-    A Plan is the choice a Method made once for one Problem, output,
-    execution mode, shot request and seed. Preparation, execution,
-    analysis, saving and loading use this Plan and never run the Method's
-    planning again. Any change to a scientific choice, including the shots
-    or a circuit parameter value that conflicts with the planned one, needs
-    a new Plan with a new content hash. This is what lets a Result, its
-    observations and a resource forecast name the Plan they belong to by
-    `plan_id`. If planning could be repeated silently, data could end up
-    attached to a construction it was not measured from. The limits of a
-    Run, the settings of a later analysis and a later accuracy criterion
-    are not Plan fields, so they do not change its content hash. A row of a
-    comparison or search holds at most one Plan, and selecting a row returns
-    it with the same Plan object ([Solve the compared
-    rows](../scientist.md#execute-the-selected-row)). A Plan holds its input
-    data and the circuit blocks that the Method attached to it, and its JSON
-    description cannot rebuild them.
+    The rule that a changed choice needs a new Plan lets a
+    [Result](../glossary.md#result), its observations and a resource
+    forecast name the Plan they belong to by `plan_id`. If planning could be
+    repeated silently, data could end up attached to a construction it was
+    not measured from.
+
+    The limits of a [Run](../glossary.md#run), the settings of a later
+    analysis and a later accuracy criterion are not Plan fields, so they do
+    not change its content hash. A Plan holds its input data and the circuit
+    blocks that the Method attached to it. Its JSON description cannot
+    rebuild them.
+
+    A row of a comparison or search holds at most one Plan. Selecting a row
+    returns the row with the same Plan object ([Solve the compared
+    rows](../scientist.md#execute-the-selected-row)).
 
     A Method author's planning step builds a Plan with keyword arguments, as
     [Run your own circuit](../own_circuit.md) shows. The fields below are
@@ -1404,7 +1466,8 @@ class Plan(Record):
         output (OutputRecord): Required. The requested output.
         execution: Required. `"quantum"` or `"classical"`.
         shots: Default `None`, which means exact readout. Positive number of
-            shots per sampled measurement.
+            shots per sampled measurement. Exact readout is computed without
+            shot sampling, subject to numerical rounding.
         selection_accuracy: Default `None`. The accuracy request that chose
             the shots. It is a request, not an achieved error bound.
         randomness: Required. Root seed and the states of the named random
@@ -1413,20 +1476,20 @@ class Plan(Record):
             `Program` of named steps, with the definitions of its circuit
             blocks and of the classical computations that the Method runs on
             this computer (`SelectedConstruction`).
-        experiments: Default `()`. The
-            [`Experiment`](extending.md#nwqlib.core.planning.Experiment) records in order,
-            with unique names and the readout of each.
+        experiments: Default `()`. The `Experiment` records in order, with
+            unique names and the readout of each. See
+            [`Experiment`](extending.md#nwqlib.core.planning.Experiment).
         reconstruction: Default `None`. Data the Method needs to interpret
             the observations.
         error_model: Default `None`, which means no error model. The known
             and unavailable error sources of the output (`ErrorModel`).
-        facts: Default `()`. Evidence (`FramedFact` records) established
-            during planning, with its conditions.
+        facts: Default `()`. Error evidence (`FramedFact` records)
+            established during planning, with its conditions.
         assumptions: Default `()`. Mathematical or experimental assumptions,
             kept without checking them.
         requirements: Default `()`. Unmet operational or scientific
-            requirements that the Method reports. `prepare` rejects a Plan
-            that has any.
+            requirements that the Method reports. The `prepare` function
+            rejects a Plan that has any.
         content_id: The Plan's content hash, read-only. It covers the fields
             above, with the concrete types of the Problem, Method and output,
             and not the bound circuit blocks.
@@ -1519,9 +1582,10 @@ class Plan(Record):
         return self._blocks
 
     def _bind(self, *, blocks=(), **native):
-        """Bind the planned circuit blocks and named live inputs (in-memory objects that are not part of the Plan's saved record) to this Plan once, and return the Plan.
+        """Bind the planned circuit blocks and named live inputs to this Plan once, and return the Plan.
 
-        A supported hook for Method authors ([Add a
+        Live inputs are in-memory objects that are not part of the Plan's
+        saved record. This is a supported hook for Method authors ([Add a
         Method](../algorithm_protocol.md#supported-protected-extension-hooks)).
         It compiles nothing, measures nothing and does not rebuild the
         inputs. A Method's `load_archive` hook restores the same blocks with
@@ -1665,7 +1729,7 @@ class Plan(Record):
         """Bind the open Program parameters of one experiment, without changing the Plan.
 
         Only values that pass the Program's checks are bound. The result
-        depends on the Plan and the bindings alone, and nothing is prepared.
+        depends on the Plan and the bindings alone. Nothing is prepared.
 
         Args:
             experiment (str): Name of one of this Plan's experiments.
@@ -1867,13 +1931,15 @@ class Plan(Record):
 class Realization(Record):
     """One experiment of a Plan with every parameter value bound, referring to the Plan by its content hash.
 
-    `Plan.resolve` returns it, and `PreparedArtifact.realization` records the
-    one a preparation used. It refers to the Plan by `plan_id` and does not
-    contain it, so a Plan with N experiments is stored once, not once in
-    each of its N `Realization` records. Loading a Realization alone does
-    not check it against its Plan. `validate_plan(plan)` checks that `plan`
-    is the referenced Plan and that the bindings are the ones
-    `Plan.resolve` returns, and returns the experiment.
+    `Plan.resolve` returns it. `PreparedArtifact.realization` records the one
+    a preparation used. It refers to the [Plan](../glossary.md#plan) by
+    `plan_id` and does not contain it, so a Plan with N experiments is stored
+    once, not once in each of its N `Realization` records.
+
+    Loading a Realization alone does not check it against its Plan.
+    `validate_plan(plan)` checks that `plan` is the referenced Plan and that
+    the bindings are the ones `Plan.resolve` returns. It then returns the
+    experiment.
 
     Attributes:
         plan_id: Content hash of the Plan.

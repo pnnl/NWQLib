@@ -9,6 +9,14 @@ and the approximation error bounds, with the lower-range omissions
 (``QHDRangeOmissions``). Execution, analysis and loading read it instead of
 evaluating the objective again. ``QHDAnalysis`` is the analyzed readout, the
 best observed candidate and the most probable point with its tie window.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Liu, C., Wang, M., Li, M., Zheng, M., Stein, S., & Chen, Y. (2026). Encoding Choices
+    and Fault-Tolerant Resource Estimates for Digital Quantum Hamiltonian Descent.
+    arXiv:2607.16996v1
 """
 
 from hashlib import sha256
@@ -149,9 +157,10 @@ class QHDBlock(Record):
 
     [`step_blocks`][nwqlib.algorithms.qhd.onehot_schedule.step_blocks]
     returns these records for one step, with the angles of the gates that
-    the circuit applies. Grid point i of variable j is qubit ``j K + i``. A
-    number projector on s qubits is the product ``prod n`` of their number
-    operators ``n = (I - Z)/2``, one for each variable of its support table.
+    the circuit applies. Grid point i of variable j is qubit ``j K + i``, for
+    K grid points per variable. A number projector on s qubits is the
+    product ``prod n`` of their number operators ``n = (I - Z)/2``, one for
+    each variable of its [support table](../../algorithms/qhd.md#terms).
 
     Attributes:
         kind: ``"kinetic"`` for the hopping on one link of a variable's
@@ -173,7 +182,8 @@ class QHDBlock(Record):
         provider: Qiskit construction of the block, ``"XXPlusYYGate"`` for a
             hopping and ``"mcphase"`` or ``"diagonal_synthesis"`` for a
             projector.
-        cx: CX count of that construction before routing.
+        cx: CX count of the block's Qiskit construction (`provider`) before
+            routing.
     """
 
     kind: Literal["kinetic", "number_projector"]
@@ -683,25 +693,32 @@ class QHDAnalysis(Result):
     [`solve`][nwqlib.scientist.solve] returns it for a `QHD` method, and `load_result`
     reopens a saved one. The answer is `candidate`, the valid grid point with positive
     observed weight that has the least evaluated objective, and `objective`, the
-    objective there read from the Plan's support tables (the objective's monomials
-    grouped by the variables they contain, each group tabulated on the grid, plus a
-    constant), in the Problem's objective unit.
+    objective there read from the support tables of the [Plan](../../glossary.md#plan),
+    in the objective unit of the [Problem](../../glossary.md#problem). The support
+    tables hold the objective's monomials grouped by the variables they contain, each
+    group tabulated on the grid, plus a constant.
+
     `most_probable_coordinates` is the grid point where the evolution concentrated
-    probability, which the augmented-Lagrangian and refinement layers read by default.
-    The two points can differ. Both are None when no valid outcome was observed, and
-    neither establishes a continuous or global optimum. `print(result)` shows both
-    points, the mode status and the valid probability. The fields below are read-only.
-    The fields of [`Result`][nwqlib.core.analysis.Result] are present too. The guide's
-    [readout](../../algorithms/qhd.md#readout) section explains both points and the tie
-    window.
+    probability. `solve_augmented_lagrangian` and `refine_box` read this point by
+    default. The two points can differ. Both are None when no valid outcome was
+    observed, and neither establishes a continuous or global optimum.
+
+    `print(result)` shows both points, the mode status and the valid probability. The
+    fields below are read-only. The fields of [`Result`][nwqlib.core.analysis.Result]
+    are present too. The guide's [readout](../../algorithms/qhd.md#readout) section
+    explains both points and the tie window.
 
     The candidate minimizes the evaluated binary64 objective among valid points with
     positive observed weight, with the smallest grid index on objective ties. For exact
     readout these are positive-probability points, and for counts they are sampled
     points. Exact probability readout does not make objective evaluation exact or
-    guarantee that every grid point has positive probability. The most probable point
-    describes concentration of the observed distribution under the tie rule of the Mode
-    status note below. Its fields are unavailable exactly when the candidate is.
+    guarantee that every grid point has positive probability.
+
+    The most probable point describes concentration of the observed distribution under
+    the tie rule of the Mode status note below. The `most_probable_*` fields describe
+    this tie representative, and the `probability_maximizer_*` fields describe the
+    computed probability maximizer. The `most_probable_*` fields are unavailable
+    exactly when the candidate is unavailable.
 
     Attributes:
         value: Objective at the candidate, read from the Plan's support tables, or None
@@ -715,10 +732,12 @@ class QHDAnalysis(Result):
             lexicographically smallest index tuple whose probability lies within
             `most_probable_tie_window` of the computed maximum. Counts compare pooled
             integer counts exactly.
-        most_probable_coordinates: That point in the original coordinates.
-        most_probable_probability: Its unconditional probability.
-        most_probable_objective: Objective at that point, read from the Plan's support
-            tables.
+        most_probable_coordinates: The most probable valid point in the original
+            coordinates.
+        most_probable_probability: Unconditional probability of the most probable
+            valid point.
+        most_probable_objective: Objective at the most probable valid point, read
+            from the Plan's support tables.
         most_probable_deficit: Computed maximum probability minus
             `most_probable_probability`, at most the tie window. A positive value means
             a point within the window was chosen over the computed maximum. Other points
@@ -726,8 +745,9 @@ class QHDAnalysis(Result):
             identify a unique mode.
         most_probable_tie_window: Derived bound on the error of a computed difference of
             two probabilities on this readout path, 0 for counts, or None when no bound
-            was derived. Classical `split_step` evolution derives it from the state
-            budget it observed on its trajectory, at most the Plan's window.
+            was derived. Classical `split_step` evolution derives it from the
+            [state budget](../../glossary.md#state-budget) it observed on its
+            trajectory, and this window is at most the Plan's window.
         most_probable_tie_window_unavailable: Why no tie window was derived, for example
             a preparation record outside the roundoff derivation. The selection then
             compared the computed probabilities exactly, so roundoff can decide between
@@ -735,14 +755,17 @@ class QHDAnalysis(Result):
         probability_maximizer_indices: Lexicographically first valid grid-index tuple
             attaining the largest positive observed weight. Exact readout compares the
             computed probabilities. Counts compare pooled integers before division by
-            `returned_shots`. None without a positive valid outcome.
+            `returned_shots`. None when there is no positive valid outcome.
         probability_maximizer_coordinates: Coordinates of the computed probability
-            maximizer on the Plan's grid, or None with its indices.
+            maximizer on the Plan's grid, or None when
+            `probability_maximizer_indices` is None.
         probability_maximizer_probability: Unconditional computed probability, or
             empirical frequency rounded once from its pooled count and `returned_shots`,
-            at the computed probability maximizer. None with its indices.
+            at the computed probability maximizer. None when
+            `probability_maximizer_indices` is None.
         probability_maximizer_objective: Evaluated objective from the Plan's support
-            tables at the computed probability maximizer. None with its indices.
+            tables at the computed probability maximizer. None when
+            `probability_maximizer_indices` is None.
         mode_status: Resolution of the most-probable selection among positive observed
             valid points, `resolved`, `unresolved` or `unavailable`. With an available
             window, resolved means only one point passes the maximum-to-point tie test,
@@ -753,13 +776,14 @@ class QHDAnalysis(Result):
         expected_objective: Objective mean conditional on a valid outcome.
         marginals: Unconditional probability of each grid index per variable, a
             `FrozenArray` whose `.array` is the read-only float64 array of shape (d, K)
-            in variable order and grid order. Each row sums to `valid_mass`. Analysis
-            accumulates it from the observed points, and for classical execution reads
-            it from the marginals that classical evolution returns.
+            in variable order and grid order. Each row sums to `valid_mass`. The
+            analysis accumulates it from the observed points, and for classical
+            execution reads it from the marginals that classical evolution returns.
         valid_mass: Probability of outcomes that encode a grid point, one excitation per
             register for one-hot and every outcome for binary. The same as
             `valid_probability`.
-        invalid_mass: Probability of all other register outcomes, zero for binary.
+        invalid_mass: Probability of the register outcomes that do not encode a grid
+            point, zero for binary.
         observed_mass: Total observed probability.
         valid_count: For counts, the number of returned outcomes that encode a grid
             point, summed as integers over all returned count data. None for exact
@@ -773,51 +797,68 @@ class QHDAnalysis(Result):
         artifact: Saved final state, when `keep_state` requested it.
 
     Mode status:
-        Write O for the valid points with positive observed weight, q_i for the recorded
-        probability of point i (for counts the exact empirical frequency `N_i/R` of the
-        pooled integer count N_i and the integer `returned_shots` R, compared through
-        N_i), M for the largest q_i over O, m for the computed probability maximizer
-        (the `probability_maximizer_*` fields) and s for the tie representative (the
-        `most_probable_*` fields). Under an available window W the representative is the
-        lexicographically first point passing the maximum-to-point tie test
-        `fl(M - q_i) <= W`, with `fl` the binary64 subtraction, and for counts the
-        lexicographically first point with the largest pooled count, W = 0. Without a
-        window the recorded probabilities are compared exactly, so s = m. `mode_status` is
-        `unavailable` when O is empty or W is unavailable, `unresolved` when W is
-        available and a point of O other than s passes the same test, and `resolved`
-        otherwise, that is when exactly one point passes it. A zero deficit occurs both
-        at a well-separated maximum and at a tie, so the status is evaluated from the
-        observed weights together with the selection and cannot be reconstructed from
-        the deficit.
+        The note uses these symbols:
+
+        - O, the valid points with positive observed weight
+        - q_i, the recorded probability of point i (for counts the exact empirical
+          frequency `N_i/R` of the pooled integer count N_i and the integer
+          `returned_shots` R, compared through N_i)
+        - M, the largest q_i over O
+        - m, the computed probability maximizer (the `probability_maximizer_*` fields)
+        - s, the tie representative (the `most_probable_*` fields)
+
+        Under an available window W the representative is the lexicographically first
+        point passing the maximum-to-point tie test `fl(M - q_i) <= W`, with `fl` the
+        binary64 subtraction. For counts the representative is the lexicographically
+        first point with the largest pooled count, and W = 0. Without a window the
+        recorded probabilities are compared exactly, so s = m.
+
+        `mode_status` is:
+
+        - `unavailable` when O is empty or W is unavailable
+        - `unresolved` when W is available and a point of O other than s passes the
+          same test
+        - `resolved` otherwise, that is when exactly one point passes it
+
+        A zero deficit occurs both at a well-separated maximum and at a tie, so the
+        status is evaluated from the observed weights together with the selection and
+        cannot be reconstructed from the deficit.
 
     Guarantee:
         Suppose W bounds the pairwise errors on the points of O defined in the
         Mode status note, with ``p_i`` the reference probability at point i and
         ``abs((q_i - q_j) - (p_i - p_j)) <= W`` for every compared i, j in O. If
         exactly one point passes the test, it is m, hence s = m, and
-        `fl(q_m - q_t) > W` for every other t. Rounding is monotone and leaves the
-        binary64 number W unchanged, so an exact difference at most W would round to at
-        most W, and the rejection implies the exact real difference `q_m - q_t > W`, so
-        `p_m - p_t >= q_m - q_t - W > 0`. `resolved` therefore certifies a unique
-        maximum of the recorded q and, under the stated pairwise error model, a unique
-        maximum of p on O. Exact subtraction, including Sterbenz's condition
-        `q_t >= q_m/2`, suffices for this conclusion but is not necessary for it.
-        Rounding can make the status conservatively unresolved, since a rounded
-        subtraction can accept an exact gap slightly above W, and it cannot make it
-        falsely resolved under the pairwise assumption. For counts, a single largest
-        integer N_i gives a unique maximum of the exact empirical frequencies N_i/R, and
-        a count tie is unresolved. Neither result is a confidence statement about an
-        underlying distribution. `unresolved` says that this window does not separate
-        the representative from every competitor. It does not prove equal
-        probabilities, multiple exact modes, a large numerical error or an inferior
-        objective. `resolved` says nothing about optimization quality, a continuous
-        minimizer, physical-model discrepancy, hardware bias or finite-shot
-        uncertainty. These statements concern the points of O. If an exact readout
-        completely represents a valid grid distribution, an omitted known-zero q_i
-        cannot exceed the positive maximum, so m is also a computed maximizer on the
-        full valid grid, but a certificate about p on O extends to omitted points only
-        when their pairwise error bounds apply and `fl(M - 0) > W`, namely M > W. An
-        incomplete observation does not make omitted probabilities known zero.
+        `fl(q_m - q_t) > W` for every other t.
+
+        Rounding is monotone and leaves the binary64 number W unchanged, so an exact
+        difference at most W would round to at most W, and the rejection implies the
+        exact real difference `q_m - q_t > W`, so `p_m - p_t >= q_m - q_t - W > 0`.
+        `resolved` therefore certifies a unique maximum of the recorded q and, under the
+        stated pairwise error model, a unique maximum of p on O.
+
+        Exact subtraction, including Sterbenz's condition `q_t >= q_m/2`, suffices for
+        this conclusion but is not necessary for it. Rounding can make the status
+        conservatively unresolved, since a rounded subtraction can accept an exact gap
+        slightly above W. It cannot make the status falsely resolved under the pairwise
+        assumption.
+
+        For counts, a single largest integer N_i gives a unique maximum of the exact
+        empirical frequencies N_i/R, and a count tie is unresolved. Neither result is a
+        confidence statement about an underlying distribution.
+
+        `unresolved` says that this window does not separate the representative from
+        every competitor. It does not prove equal probabilities, multiple exact modes, a
+        large numerical error or an inferior objective. `resolved` says nothing about
+        optimization quality, a continuous minimizer, physical-model discrepancy,
+        hardware bias or finite-shot uncertainty.
+
+        These statements concern the points of O. If an exact readout completely
+        represents a valid grid distribution, an omitted known-zero q_i cannot exceed
+        the positive maximum, so m is also a computed maximizer on the full valid grid.
+        A certificate about p on O, however, extends to omitted points only when their
+        pairwise error bounds apply and `fl(M - 0) > W`, namely M > W. An incomplete
+        observation does not make omitted probabilities known zero.
     """
 
     value: Real | None
@@ -927,24 +968,36 @@ class QHDAnalysis(Result):
 
     @property
     def position_mean(self):
-        """Mean grid coordinate of each variable conditional on a valid outcome, or None without valid mass.
+        """Mean grid coordinate of each variable conditional on a valid outcome, or None when ``valid_mass`` is zero.
 
-        ``<x_j> = sum_i x_j(i) m_j(i) / valid_mass``, with m_j the unconditional marginal
-        of variable j in ``marginals`` and x_j(i) the Plan's grid coordinates. Liu et al.
-        arXiv:2607.16996v1 Eq. (94) define the mean over the whole final state. Dividing by
-        ``valid_mass`` conditions it on a valid outcome, NWQLib's choice, because an invalid
-        one-hot outcome encodes no position. It is computed on demand from the marginals and
-        the attached Plan's grid only, with no evolution, decoding, objective evaluation or
-        measurement, and is not saved with the result. The mean and
-        ``position_standard_deviation`` describe the observed distribution. They are no
-        criterion for agreement of two states or for optimization success, because two
-        distributions can share mean and variance at total-variation distance 1. For
-        example, {-1, +1} with probability 1/2 each and {-2, 0, +2} with {1/8, 3/4, 1/8}
-        both have mean 0 and variance 1, and put probability 0 and 3/4 on the point 0. On
-        the periodic grid the coordinates are those of the chart ``[lower, upper)``, so
-        both moments depend on where the period is cut.
-        Mass split between ``x_0`` and ``x_(K-1)``, which are neighbors through the wrap
-        link, gives a mean near the middle of the box, where it may have no mass.
+        The mean of variable j is
+
+            <x_j> = sum_i x_j(i) m_j(i) / valid_mass,
+
+        with m_j the unconditional marginal of variable j in ``marginals`` and x_j(i)
+        the Plan's grid coordinates.
+
+        Liu et al. (2026), Eq. (94), define the mean over the whole final state.
+        Dividing by ``valid_mass`` conditions it on a valid outcome, which is NWQLib's
+        choice, because an invalid one-hot outcome encodes no position. It is computed
+        on demand from the marginals and the attached Plan's grid only, with no
+        evolution, decoding, objective evaluation or measurement, and is not saved with
+        the result.
+
+        The mean and ``position_standard_deviation`` describe the observed
+        distribution. They are no criterion for agreement of two states or for
+        optimization success, because two distributions can share mean and variance at
+        total-variation distance 1.
+
+        For example, {-1, +1} with probability 1/2 each and {-2, 0, +2} with
+        {1/8, 3/4, 1/8} both have mean 0 and variance 1. The first puts probability 0
+        on the point 0, and the second puts 3/4 there.
+
+        On the periodic grid the coordinates are those of the chart ``[lower, upper)``,
+        so both moments depend on where the period is cut. Probability split between
+        ``x_0`` and ``x_(K-1)``, which are neighbors through the wrap link, gives a
+        mean near the middle of the box, where the distribution may have no
+        probability.
         """
         moments = self._position_moments()
         return None if moments is None else moments[0]
@@ -953,11 +1006,15 @@ class QHDAnalysis(Result):
     def position_standard_deviation(self):
         """Standard deviation of each variable's grid coordinate conditional on a valid outcome, or None.
 
-        ``sigma_j = sqrt(sum_i (x_j(i) - <x_j>)**2 m_j(i) / valid_mass)`` with ``<x_j>``
-        from ``position_mean``, conditioned on a valid outcome as the mean is. Liu et al.
-        arXiv:2607.16996v1 Eq. (94) define the standard deviation over the whole final
-        state. The deviations are scaled by their largest magnitude before squaring, so
-        coordinates far from the origin do not overflow. None when ``valid_mass`` is zero.
+        The standard deviation of variable j is
+
+            sigma_j = sqrt(sum_i (x_j(i) - <x_j>)**2 m_j(i) / valid_mass)
+
+        with ``<x_j>`` from ``position_mean``, conditioned on a valid outcome as the
+        mean is. Liu et al. (2026), Eq. (94), define the standard deviation over the
+        whole final state. The deviations are scaled by their largest magnitude before
+        squaring, so coordinates far from the origin do not overflow. It is None when
+        ``valid_mass`` is zero.
         """
         moments = self._position_moments()
         return None if moments is None else moments[1]
@@ -1274,24 +1331,32 @@ class QHDVerification(Record):
 
     Build it with keyword arguments, for example
     `QHDVerification(comparisons=("grid_minimum",))`, and pass it to
-    `result.verify(checks=...)`, which returns `(receipt, facts)`: a
-    `VerificationReceipt` that records the check, its raw values and the numerical calls
-    it made, and a tuple of `FramedFact` records that cite it. `comparisons` is the only
-    required argument. `solve` never runs these checks. Replaying the original classical
-    evolution checks consistency, not independent accuracy, and the `VerificationReceipt`
-    names what produced the result and the reference it compares. The guide's
+    `result.verify(checks=...)`. `comparisons` is the only required argument. `solve`
+    never runs these checks.
+
+    `result.verify` returns `(receipt, facts)`:
+
+    - a `VerificationReceipt` that records the check, its raw values and the numerical
+      calls it made
+    - a tuple of `FramedFact` records that cite it, each a
+      [fact](../../glossary.md#fact) stated in its
+      [error frame](../../glossary.md#error-frame)
+
+    Replaying the original classical evolution checks consistency, not independent
+    accuracy. The `VerificationReceipt` names what produced the result and the
+    reference it compares. The guide's
     [explicit verification](../../algorithms/qhd.md#explicit-verification) section
     describes what each comparison checks and what it does not establish. The default
     tolerances are untuned, and the
     [engineering constants](../../ENGINEERING_CONSTANTS.md#explicit-workflow-and-reference-controls)
-    register them.
+    list them.
 
     Attributes:
         comparisons: Required. Distinct checks to run, a nonempty tuple of
             `"grid_minimum"`, `"schrodinger_fidelity"` and `"ir_product_fidelity"`.
-            `grid_minimum` evaluates the original objective on every grid point. Each
-            fidelity choice runs one restricted evolution and compares it with the final
-            state kept with the result.
+            The `grid_minimum` check evaluates the original objective on every grid
+            point. Each fidelity choice runs one restricted evolution and compares it
+            with the final state kept with the result.
         objective_gap_tolerance: Default `1e-12`. Pass threshold, in objective units,
             for the candidate's evaluated gap to the least reevaluated binary64 value.
         schrodinger_infidelity_tolerance: Default `0.1`, between 0 and 1. Pass threshold
@@ -1306,12 +1371,12 @@ class QHDVerification(Record):
             evaluations are exact and this tolerance is zero.
         max_bytes: Default `None`, the physical memory of this computer. Positive
             limit on the byte allowances counted for this check, separate from the
-            QHD Method's limits. For observed counts or probabilities without a kept
+            limits of `QHD`. For observed counts or probabilities without a kept
             state, the bytes counted for `grid_minimum` omit histogram construction or
             loading, decoding and passing-weight storage at every readout width.
             This limit therefore does not bound the `minimum_success_mass` step.
         max_work: Default `None`, no limit. Optional positive limit on the known work
-            of this check, separate from the QHD Method's limits.
+            of this check, separate from the limits of `QHD`.
 
     Raises:
         ValueError: If `comparisons` is empty or repeats a choice.

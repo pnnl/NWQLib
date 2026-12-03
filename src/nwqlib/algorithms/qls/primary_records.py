@@ -1,5 +1,6 @@
 """QLS records of the chosen polynomial, the physical reconstruction on the original input, and the results."""
 
+from dataclasses import dataclass
 from math import sqrt
 from typing import Annotated, Literal
 from pydantic import Field
@@ -132,6 +133,77 @@ class ReflectionPolynomial(Record):
 Polynomial = Annotated[InversePolynomial | ReflectionPolynomial, Field(discriminator="kind")]
 
 
+class QLSPhaseRecipe(Record):
+    """The QSP phase synthesis that a quantum QLS Plan fixes and its first circuit preparation performs.
+
+    Planning fixes the polynomial, the target and the structure of the phase
+    pass. The phase values and their residual are unknown until a
+    [Run](../../glossary.md#run) prepares its first circuit, which
+    synthesizes them once and keeps them (`QLSPhaseRecord`). Two
+    [Plans](../../glossary.md#plan) with different polynomials have
+    different recipes, so neither can use the other's phases.
+
+    Attributes:
+        polynomial_id: Content hash of the Plan's polynomial. The synthesis
+            target is its coefficients divided by its rescale s.
+        degree: Number d of signal queries of the pass, the index of the last
+            exactly nonzero coefficient of the target, 0 for the zero
+            polynomial. The pass has d + 1 projector phases. The synthesis
+            applies the same rule to the same quotients, and the parity of d
+            is that of the polynomial.
+        tolerance: Limit on the coefficient residual of the synthesized
+            phases, the Method's `phase_tol` or its default rule.
+        solver: Implementation and version of the phase synthesis.
+        convention: How the circuit uses the phases.
+    """
+
+    polynomial_id: ContentID
+    degree: Count
+    tolerance: Annotated[Real, Field(gt=0)]
+    solver: Source
+    convention: Text
+
+
+@dataclass(frozen=True, eq=False)
+class QLSPhaseRecord:
+    """The synthesized QSP phases of one `QLSPhaseRecipe` and their numerical evidence.
+
+    The first circuit preparation in a [Run](../../glossary.md#run) of a
+    quantum QLS Plan creates it, and the Run keeps it with its saved data and reuses
+    it for every later preparation, also after the Run is reopened. The
+    [preparation record](../../glossary.md#preparation-record) of each
+    circuit built with these phases names `identity`
+    (`LogicalPreparationReceipt.evidence`), and analysis copies `identity`
+    and `residual` into the Result. A saved Result keeps the record too.
+
+    Attributes:
+        identity: Unique name of this synthesis, `"qls-phases-"` followed by
+            a random UUID, assigned when it succeeded.
+        recipe_id: Content hash of the recipe it implements.
+        phases: Read-only float64 Wx phases phi_0, ..., phi_d.
+        residual: Coefficient one-norm of the difference between the
+            polynomial rebuilt from the phases and the target, the solver's
+            `residual_sup_bound`. In exact arithmetic it bounds the uniform
+            error on [-1, 1]. Its binary64 evaluation is a numerical estimate
+            without an arithmetic enclosure.
+        fft_lengths: FFT lengths the synthesis tried, in order. The last gave
+            the phases.
+        residuals: Residual of each attempt, in the same order.
+        solver: Implementation and version of the phase synthesis.
+        environment: Versions of NumPy and SciPy in the process that
+            synthesized the phases.
+    """
+
+    identity: str
+    recipe_id: str
+    phases: object
+    residual: float
+    fft_lengths: tuple[int, ...]
+    residuals: tuple[float, ...]
+    solver: Source
+    environment: tuple[Source, ...]
+
+
 class QLSWork(Record):
     """Operation counts and peak array bytes of one explicit classical QLS model evaluation.
 
@@ -238,19 +310,12 @@ class QLSReconstruction(Record):
         spectral_calls: Counts of the spectral work done during planning.
         polynomial: Coefficients of the chosen inverse or reflection
             polynomial and the evidence of its fit.
-        phase_solution: Complete vector of the chosen QSVT phases, not a
-            request for a new fit.
-        phase_error: Coefficient one-norm of the difference between the
-            polynomial rebuilt from the phases and ``polynomial/rescale``. In
-            exact arithmetic it bounds ``sup |Re P_phases - polynomial/rescale|``
-            over ``[-1, 1]``; its binary64 evaluation is a numerical
-            estimate without an enclosure. None means unavailable.
-        phase_tolerance: The limit that synthesis applied to ``phase_error``:
-            the Method's ``phase_tol``, or its default rule
-            (``quantum._phase_tolerance``). None for classical execution,
-            which has no phase synthesis.
-        phase_fft_lengths: FFT lengths that the canonical phase synthesis
-            tried, in order; the last one gave ``phase_solution``.
+        phase_recipe: The phase synthesis of quantum execution
+            (`QLSPhaseRecipe`): its target, number of phases and limit on the
+            residual, the Method's ``phase_tol`` or its default rule
+            (``quantum._phase_tolerance``). The first circuit preparation of a
+            Run synthesizes the phases, and the Result gives their residual.
+            None for classical execution, which has no phase synthesis.
         encoding_family: Family of the chosen encoding, if applicable.
         encoding_ancillas: Ancillas required by that encoding.
         encoding_error: Bound relative to the encoding's declared operator target.
@@ -311,10 +376,7 @@ class QLSReconstruction(Record):
     spectral_method: Text
     spectral_calls: tuple[tuple[Text, Count], ...] = ()
     polynomial: Polynomial
-    phase_solution: tuple[Real, ...] = ()
-    phase_error: Nonnegative | None = None
-    phase_tolerance: Annotated[Real, Field(gt=0)] | None = None
-    phase_fft_lengths: tuple[PositiveInt, ...] = ()
+    phase_recipe: QLSPhaseRecipe | None = None
     encoding_family: Text | None = None
     encoding_ancillas: Count = 0
     encoding_error: Nonnegative | None = None
@@ -340,17 +402,22 @@ class QLSReconstruction(Record):
     def degree(self):
         return self.polynomial.degree
 
+    def _plan_summary_lines(self):
+        """Return the phase lines that a quantum Plan adds to its printed summary, before any phase exists."""
+        return () if self.phase_recipe is None else tuple(_phase_lines(self, None))
+
 
 class QLSSamples(Record):
     """Sampled output of a QLS run: the observed original coordinates and their counts, as two int64 arrays.
 
-    `QLSAnalysis.samples` holds it for a `Samples` output. For m indices,
-    analysis copies the two int64 arrays that the sample reduction returns
-    into immutable storage one at a time, holding at most 24m data bytes
-    while it does. The two stored arrays occupy 16m data bytes. These byte
-    counts exclude input data held by the caller, workspace of earlier
-    reductions and Python object overhead.
-    Building the record does not check these bytes against a memory limit.
+    `QLSAnalysis.samples` holds it for a `Samples` output.
+
+    For m indices, analysis copies the two int64 arrays that the sample
+    reduction returns into immutable storage one at a time, holding at most
+    24m data bytes while it does. The two stored arrays occupy 16m data
+    bytes. These byte counts exclude input data held by the caller,
+    workspace of earlier reductions and Python object overhead. Building the
+    record does not check these bytes against a memory limit.
 
     Attributes:
         indices: Distinct original-coordinate indices below the original
@@ -465,28 +532,41 @@ class QLSAnalysis(Result):
     """Solution or requested output of `A x = b` from a `QLS` run.
 
     [`solve`][nwqlib.scientist.solve] returns it for a `QLS` method, and
-    `load_result` reopens a saved one. For the default `Solution` output
-    the answer is `x`, the physical solution in the original coordinates
-    with its scale and phase, in the problem's `unit`. `value` gives the
-    requested output of any kind, the saved array, the `Samples` arrays or
-    the scalar `scalar_value`. The shortcut solvers give a unit direction
-    without the physical magnitude, so `x` is unavailable for them. When a
-    requested quantity cannot be recovered, `unavailable` gives the reason.
+    `load_result` reopens a saved one. The fields below are read-only. The
+    fields of [`Result`][nwqlib.core.analysis.Result] are present too.
+
+    For the default `Solution` output the answer is `x`, the physical
+    solution in the original coordinates with its scale and phase, in the
+    problem's `unit`. `value` gives the requested output of any kind, the
+    saved array, the `Samples` arrays or the scalar `scalar_value`. The
+    shortcut solvers give a unit direction without the physical magnitude,
+    so `x` is unavailable for them. When a requested quantity cannot be
+    recovered, `unavailable` gives the reason.
+
     `epsilon_inv` does not bound the error of these values. Check a result
     with `result.verify(checks=QLSVerification(...))`. `result.analyze()`
-    takes no settings, so another polynomial needs a new Plan. The fields
-    below are read-only. The fields of
-    [`Result`][nwqlib.core.analysis.Result] are present too.
+    takes no settings, so another polynomial needs a new
+    [Plan](../../glossary.md#plan).
 
-    An exact scalar output (`shots=None`) saves the statistics of its one
+    A scalar output from exact readout (`shots=None`), that is, without shot
+    sampling, subject to numerical rounding, saves the statistics of its one
     readout in `reduction`: the complete mass (the squared norm) of the
     saved state, the success-only mass p_alg, the physical-slice mass p and
-    the projected moment q. A
-    `NormalizedExpectation` reports `q/p`, a `QuadraticForm` `Gamma**2 q`
-    and a `NormSquared` `Gamma**2 p`, each with `norm_squared` equal to
-    `Gamma**2 p`, where Gamma is the physical recovery scale. A
-    `NormSquared` reduction saves q as zero. All these values share the
-    readout's `mass_contribution_id`.
+    the projected moment q. With Gamma the physical
+    [recovery scale](../../glossary.md#recovery-scale), each output reports
+    its value as follows:
+
+    - A `NormalizedExpectation` reports `q/p`.
+    - A `QuadraticForm` reports `Gamma**2 q`.
+    - A `NormSquared` reports `Gamma**2 p`.
+
+    Each has `norm_squared` equal to `Gamma**2 p`. A `NormSquared` reduction
+    saves q as zero. All these values share the readout's
+    `mass_contribution_id`.
+
+    `physical_slice_mass`. For an unpadded output without condition bits,
+    the two masses p_alg and p describe the same outcomes, and the exact and
+    sampled readouts report equal values.
 
     Attributes:
         scalar_value: Requested scalar of a `NormSquared`, `QuadraticForm`
@@ -508,12 +588,10 @@ class QLSAnalysis(Result):
         physical_slice_mass: Mass p of the success-and-physical slice, a
             fraction of the whole state, or of all returned shots for counts.
             `None` when no measurement tests the original-coordinate prefix,
-            a padded sampled quadratic form whose group bases all contain X
-            or Y. For an unpadded output without condition bits, the two
-            masses describe the same outcomes, and the exact and sampled
-            readouts report equal values.
+            which is the case for a padded sampled quadratic form whose group
+            bases all contain X or Y. See `physical_slice_mass` above.
         mass_contribution_id: Content hash of the measurement that supplies
-            those masses.
+            the masses p_alg and p.
         artifact: Description of the saved solution array. Printing the
             result does not load it.
         applications: Evaluations of the classical model and their recorded
@@ -522,8 +600,8 @@ class QLSAnalysis(Result):
             classically, or `"quantum"`, the circuits run on a backend.
         submitted_shots: Shots requested for the mass measurement, when
             sampled.
-        returned_shots: Shots returned by that measurement, before either
-            selection.
+        returned_shots: Shots returned by the mass measurement, before
+            either selection.
         algorithm_selected_shots: Counts that satisfy algorithmic success.
         physical_selected_shots: Counts that also satisfy the conditions and
             lie in original coordinates.
@@ -533,6 +611,15 @@ class QLSAnalysis(Result):
         reduction: Saved statistics of the exact scalar readout.
         groups: Weighted moments of each sampled measurement setting, with
             its Pauli labels, basis and returned and selected shots.
+        phase_record: For quantum execution, the `identity` of the
+            synthesized phases (`QLSPhaseRecord`) that the measured circuits
+            hold, as their preparation records name it. `None` for classical
+            execution.
+        phase_error: Coefficient residual delta of the phases of
+            `phase_record` relative to the rescaled polynomial, a numerical
+            estimate without an arithmetic enclosure. `None` for classical
+            execution, or when the Run's data no longer hold that record,
+            which leaves the phase term of `QLSVerification` unknown.
     """
 
     scalar_value: Real | None = None
@@ -555,6 +642,8 @@ class QLSAnalysis(Result):
     samples: QLSSamples | None = None
     reduction: QLSProjectedMoments | None = None
     groups: tuple[QLSGroupMoments, ...] = ()
+    phase_record: Text | None = None
+    phase_error: Nonnegative | None = None
 
     def _summary_lines(self):
         """Return the report summary lines of this result.
@@ -584,7 +673,8 @@ class QLSAnalysis(Result):
         if self._plan is not None:
             lines.append(f"QLS solver: {self._plan.method.solver}; selected finite polynomial model")
             rec = self._plan.reconstruction
-            lines += _component_lines(rec, self._plan.method.epsilon_inv)
+            lines += _component_lines(rec, self._plan.method.epsilon_inv, self.phase_error,
+                                      self.phase_record if self.phase_error is None else None)
             if rec.sigma_min is None:
                 lines.append("At selection, the supplied spectral premise was not independently checked; "
                              "inverse accuracy is conditional on alpha and kappa covering the original spectrum.")
@@ -648,6 +738,9 @@ class QLSAnalysis(Result):
         validate_selection(plan)
         if self.construction_id != plan._construction_id or self.execution != plan.execution:
             raise ValueError("QLS result differs from its selected construction/execution")
+        if (self.phase_record is None) != (plan.execution == "classical") or (
+                self.phase_error is not None and self.phase_record is None):
+            raise ValueError("a quantum QLS result names the phase record of its circuits, a classical one none")
         rec = plan.reconstruction
         whole = rec.embedding == "none" and rec.original_dimension == rec.padded_dimension
         a, p = self.algorithm_success_mass, self.physical_slice_mass
@@ -692,12 +785,36 @@ class QLSAnalysis(Result):
                 )
 
 
-def _component_lines(rec, epsilon_inv):
-    """Return the summary lines of the polynomial and phase components of ``rec``, from its stored values alone.
+def _component_lines(rec, epsilon_inv, delta=None, missing=None):
+    """Return the summary lines of the polynomial and phase components of a Result, from stored values alone.
+
+    ``delta`` is the Result's phase residual, and ``missing`` the identity of
+    a phase record that the Run's data no longer hold. The phase lines are
+    those of ``_phase_lines``.
+    """
+    polynomial = rec.polynomial
+    if polynomial.kind == "inverse":
+        lines = [f"Inverse polynomial: target epsilon_inv={epsilon_inv:.3g}; numerical check value "
+                 f"{polynomial.residual_check_value:.3g}"]
+    else:
+        lines = [f"Kernel-reflection polynomial: eta={polynomial.eta:.3g}; "
+                 f"t={rec.t_source if rec.t is None else format(rec.t, '.6g')}"]
+    if rec.phase_recipe is None:
+        return lines + ["Phase synthesis: not applicable to the classical polynomial model"]
+    return lines + _phase_lines(rec, delta, missing)
+
+
+def _phase_lines(rec, delta, missing=None):
+    """Return the summary lines of the phase component of a quantum ``rec``, from its stored values alone.
+
+    With ``delta`` the actual phase residual of a Result they use it. Before
+    synthesis, in a Plan, or when the phase record ``missing`` is gone, they
+    state the target tau and evaluate the relations at delta = tau, on the
+    condition that the residual meets its target, which synthesis requires.
 
     Each quantity keeps its own meaning, and nothing here decides whether the
     result is accurate. Write k = ``polynomial_kappa``, s = ``rescale``, delta
-    = ``phase_error`` and e = ``residual_check_value``. The checks e and delta
+    the phase residual and e = ``residual_check_value``. The checks e and delta
     have no arithmetic enclosure, so every combination is nominal.
 
     For an inverse polynomial, Hermitian or dilated spectra in ``[1/k, 1]``
@@ -719,30 +836,31 @@ def _component_lines(rec, epsilon_inv):
     term ``2 s delta/sqrt(L)``, which is conditional on the spectral premise
     and covers only the phase synthesis relative to the selected polynomial.
     """
-    polynomial, delta = rec.polynomial, rec.phase_error
-    s, k = polynomial.rescale, rec.polynomial_kappa
-    if polynomial.kind == "inverse":
-        lines = [f"Inverse polynomial: target epsilon_inv={epsilon_inv:.3g}; numerical check value "
-                 f"{polynomial.residual_check_value:.3g}"]
+    polynomial, recipe = rec.polynomial, rec.phase_recipe
+    s, k, tau = polynomial.rescale, rec.polynomial_kappa, recipe.tolerance
+    scope = f"polynomial_kappa={k:.6g}, rescale={s:.6g}"
+    if delta is not None:
+        lines = [f"Phase synthesis: residual {delta:.3g} (numerical estimate, no arithmetic enclosure) "
+                 f"against target {tau:.3g}; {scope}"]
+        given, value = "given the spectral assumption", delta
     else:
-        lines = [f"Kernel-reflection polynomial: eta={polynomial.eta:.3g}; "
-                 f"t={rec.t_source if rec.t is None else format(rec.t, '.6g')}"]
-    if rec.phase_tolerance is None:
-        return lines + ["Phase synthesis: not applicable to the classical polynomial model"]
-    lines.append(f"Phase synthesis: residual {delta:.3g} (numerical estimate, no arithmetic enclosure) "
-                 f"against target {rec.phase_tolerance:.3g}; polynomial_kappa={k:.6g}, rescale={s:.6g}")
+        lines = [f"Phase synthesis: the record {missing} of the phases of these circuits is unavailable, so their "
+                 f"residual is unknown; target {tau:.3g}; {scope}" if missing is not None else
+                 f"Phase synthesis: {recipe.degree + 1} phases, synthesized once by the first circuit preparation "
+                 f"of a Run, to a residual of at most {tau:.3g}; {scope}"]
+        given, value = "given the spectral assumption and a phase residual at its target", tau
     if polynomial.kind == "inverse":
-        lines.append(f"Relative inverse error relation, given the spectral assumption: at most "
-                     f"{polynomial.residual_check_value:.3g} + {k * s * delta:.3g}/||y||, ||y|| in [1, {k:.6g}], "
-                     f"so at most {polynomial.residual_check_value + k * s * delta:.3g} (nominal worst case, "
+        lines.append(f"Relative inverse error relation, {given}: at most "
+                     f"{polynomial.residual_check_value:.3g} + {k * s * value:.3g}/||y||, ||y|| in [1, {k:.6g}], "
+                     f"so at most {polynomial.residual_check_value + k * s * value:.3g} (nominal worst case, "
                      "not the error of this result); encoding, execution and sampling errors are not included")
     elif rec.t is not None:
         from .norm_search import _success_center, _success_window
 
         center = min(_success_center(1.0, rec.t), _success_center(k, rec.t))
         lower = _success_window(center, polynomial.eta)[0]
-        lines.append(f"Unit-direction relation, given the spectral assumption: the phase synthesis adds at most "
-                     f"{2 * s * delta / sqrt(lower):.3g} relative to the selected polynomial, for ||y|| in "
+        lines.append(f"Unit-direction relation, {given}: the phase synthesis adds at most "
+                     f"{2 * s * value / sqrt(lower):.3g} relative to the selected polynomial, for ||y|| in "
                      f"[1, {k:.6g}] and t={rec.t:.6g}; the polynomial's own direction error is not included")
     return lines
 

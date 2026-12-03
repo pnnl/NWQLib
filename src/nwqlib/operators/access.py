@@ -84,11 +84,12 @@ class InputManifest(Record):
     """Metadata of an operator or state input: content hash, representation, basis, size and checks.
 
     `OperatorInput.manifest` and `StateInput.manifest` hold it. Reading or
-    saving it never reads the numerical data. `access` lists only the
-    classical operations of the input object. How a state can be prepared on qubits is
-    recorded separately, in
+    saving it never reads the numerical data. The fields below are
+    read-only.
+
+    `access` lists only the classical operations of the input object. How a
+    state can be prepared on qubits is recorded separately, in
     [`StatePreparationSpec`][nwqlib.problems.inputs.StatePreparationSpec].
-    The fields below are read-only.
 
     Attributes:
         reference: Reference of the input: identifier, representation (for

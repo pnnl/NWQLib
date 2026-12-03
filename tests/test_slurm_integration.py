@@ -65,8 +65,9 @@ def supplied(tmp_path, monkeypatch):
                     readouts=["counts", "pauli", "probabilities", "amplitudes", "trajectory"]
                     if state.backend.profile.backend == "CPU" and state.backend.profile.method == "SV"
                     else ["counts"],
-                    distributed=state.backend.profile.backend == "MPI",
-                    gpu_error_check=state.backend.profile.backend in {"NVGPU", "AMDGPU"},
+                    distributed=state.backend.profile.backend in {"MPI", "NVGPU_MPI"},
+                    gpu_error_check=state.backend.profile.backend in {"NVGPU", "AMDGPU", "NVGPU_MPI"},
+                    cuda_mpi_source=nwqsim._CUDA_MPI_BASE_REVISION if state.backend.profile.backend == "NVGPU_MPI" else "",
                     nwqsim_revision=state.revision,
                     compiler="injected-compiler",
                 )
@@ -512,15 +513,16 @@ def test_build_identity_and_known_unqualified_source_fail_before_lowering(suppli
 
 @pytest.mark.parametrize(
     "backend,method",
-    [("MPI", "SV"), ("NVGPU", "SV")],
+    [("MPI", "SV"), ("NVGPU", "SV"), ("NVGPU_MPI", "SV")],
 )
 def test_selected_slurm_target_allocation_and_packet_survive_resume(supplied, backend, method):
-    state, selected = (supplied, selection(3))
-    gpu = backend in {"NVGPU", "AMDGPU"}
+    width = 6 if backend == "NVGPU_MPI" else 3
+    state, selected = (supplied, selection(width))
+    gpu = backend in {"NVGPU", "AMDGPU", "NVGPU_MPI"}
     profile = state.backend.profile.revise(
         backend=backend,
         method=method,
-        ranks_per_node=2 if backend == "MPI" else 1,
+        ranks_per_node=2 if backend in {"MPI", "NVGPU_MPI"} else 1,
         gpus_per_task=1 if gpu else None,
         gpu_bind="closest" if gpu else None,
     )
@@ -533,7 +535,7 @@ def test_selected_slurm_target_allocation_and_packet_survive_resume(supplied, ba
         script = (Path(profile.spool) / state.sid / "job.sh").read_text()
         assert f"--ntasks={profile.ranks_per_node}" in script
         assert ("--gpus-per-task=1" in script) is gpu
-    packet(state, counts={"000": 1, "001": 3})  # grouped readout keeps all three classical bits
+    packet(state, counts={"0" * width: 1, "0" * (width - 1) + "1": 3})
     state.queue, state.accounting = ("", "7309|COMPLETED|0:0\n")
     with load_run(state.journal, backend=state.backend) as run:
         (chunk,) = refresh_submissions(run=run)

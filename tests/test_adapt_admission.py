@@ -1,7 +1,7 @@
 """Actual ADAPT input and point-domain admission, without compatibility records."""
 
 import pytest
-from test_adapt_primary import plan_for
+from test_adapt_primary import commutator_rows, plan_for
 from nwqlib.algorithms.gcim import ADAPT
 from nwqlib.operators import ingest_pauli
 
@@ -65,9 +65,11 @@ def test_commutator_table_holds_the_exact_rows_and_its_construction_is_checked_w
     """The [H, A] table holds the exact commutator rows, and building it is the byte check that binds.
 
     The commutator construction counts its pair tiles, surviving products,
-    sort and conversion against ``max_bytes`` before each allocation. Half
-    its largest count refuses planning at that check, and the largest count
-    passes it.
+    sort, label keys and final table against ``max_bytes`` before each
+    allocation. Half its largest count refuses planning at that check, and
+    the largest count passes it. The four kept rows on four qubits share no
+    label, so the table holds one key word per label, two member offsets and
+    an int64 position and float64 coefficient per row, 4*8 + 2*8 + 4*16 bytes.
     """
     import nwqlib.algorithms.gcim.adapt_inputs as owner
     from qiskit.quantum_info import SparsePauliOp
@@ -88,13 +90,12 @@ def test_commutator_table_holds_the_exact_rows_and_its_construction_is_checked_w
         return original(size, limit, what, *args, **kwargs)
 
     monkeypatch.setattr(owner, "_check_bytes", observe)
-    rec = plan_for(**settings).reconstruction
+    planned = plan_for(**settings)
     h = SparsePauliOp.from_list(rows)
     a = SparsePauliOp.from_list((("IIIY", 1j),))
     expected = tuple(sorted((label, c.real) for label, c in (h @ a - a @ h).simplify().to_list()))
-    assert rec.pool[0].commutator.rows() == expected
-    table = rec.pool[0].commutator
-    assert table.labels.array.nbytes + table.coefficients.array.nbytes == 160
+    assert commutator_rows(planned, 0) == expected
+    assert planned._native["inputs"].commutators.nbytes == 4 * 8 + 2 * 8 + 4 * 16
     needed = max(checked)
     with pytest.raises(ValueError, match="ADAPT commutators needs about"):
         plan_for(max_bytes=needed // 2, **settings)
@@ -123,50 +124,6 @@ def test_explicit_pool_has_no_member_count_limit():
     pool = tuple(ingest_pauli((("Y", 1j * (1 + k / 1100)),), num_qubits=1) for k in range(1100))
     selected = plan_for(execution="classical", pool=pool, max_iterations=1)
     assert len(selected.reconstruction.pool) == 1100
-
-
-def test_commutator_index_matches_the_decoded_rows_and_keeps_one_screening_round():
-    """The label index gives each member's decoded rows, the sorted distinct labels and bit-identical gradients.
-
-    Synthetic pools with K members of r rows on q qubits, with labels
-    shared between members, cover the packed path up to 32 qubits and the
-    code-row path at 33. Indexing the distinct labels with a member's
-    indices returns the labels of its decoded rows in row order, the
-    labels are the sorted distinct ones, and the coefficient-weighted sum
-    of random measured values equals the row-by-row fsum. The active labels
-    of a screening round are the union over the members not removed, and
-    only the current round's union stays in the cache.
-    """
-    from math import fsum
-    from types import SimpleNamespace
-    import numpy as np
-
-    from nwqlib.algorithms.gcim.adapt_records import active_screen_labels, commutator_index, screen_labels
-    from nwqlib.algorithms.gcim.fixed_basis import PauliArrays
-
-    rng = np.random.default_rng(5)
-    for q, K, r in ((1, 3, 2), (6, 5, 9), (32, 4, 7), (33, 4, 7)):
-        population = sorted({"".join(rng.choice(list("IXYZ"), q)) for _ in range(3 * r)})
-        members = [sorted({label: float(rng.normal()) for label in rng.choice(population, r)}.items())
-                   for _ in range(K)]
-        pool = tuple(SimpleNamespace(commutator=PauliArrays.from_rows(rows, q)) for rows in members) + (
-            SimpleNamespace(commutator=None),)
-        cache = {}
-        labels, indices = commutator_index(pool, cache)
-        assert labels == screen_labels(pool, cache) == tuple(sorted({label for rows in members for label, _ in rows}))
-        assert len(indices[-1]) == 0
-        measured = {label: float(rng.normal()) for label in labels}
-        values = np.array([measured[label] for label in labels])
-        for member, rows, index in zip(pool, members, indices):
-            assert tuple(labels[k] for k in index) == tuple(label for label, _ in rows) == tuple(
-                label for label, _ in member.commutator.rows())
-            assert fsum(member.commutator.coefficients.array * values[index]) == fsum(
-                c * measured[label] for label, c in member.commutator.rows())
-        for removed in ({0}, {0, 1}, set()):
-            active, members_set = active_screen_labels(pool, cache, removed)
-            union = sorted({label for i, rows in enumerate(members) if i not in removed for label, _ in rows})
-            assert active == tuple(union) and members_set == frozenset(union)
-            assert cache["active_screen_labels"][0] == frozenset(removed)
 
 
 def test_classical_frontier_is_checked_once_at_planning_against_the_physical_memory_by_default(monkeypatch):

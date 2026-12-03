@@ -88,20 +88,64 @@ from nwqlib.subroutines._serialization import array_to_json
 class BlockEncoding:
     """A block-encoding circuit with its `alpha`, ancilla count and error bound.
 
-    [`build_block_encoding`][nwqlib.subroutines.block_encoding.build_block_encoding],
-    [`build_block_encoding_from_plan`][nwqlib.subroutines.block_encoding.build_block_encoding_from_plan]
-    and [`build_banded_block_encoding`][nwqlib.subroutines.block_encoding.build_banded_block_encoding]
-    return it, and so do `build_joint_encoding` of this package and
-    `build_qsp_evolution_encoding`, `build_control_diagonal_generator_encoding`,
-    `build_shared_qsvt_evolution` and `build_qubitized_evolution` of
-    `nwqlib.subroutines.qsp`.
     Its `circuit` field holds the result, and the all-zero ancilla block of
     that circuit is `A / alpha`, which
     [`block_encoding_top_left`][nwqlib.subroutines.block_encoding.block_encoding_top_left]
-    reads from the circuit's unitary. Construction requires a finite
-    positive `alpha`, a finite nonnegative `error_bound` when one is given,
-    and nonnegative integer widths. These checks do not inspect the circuit
-    or prove its operator relation. The fields below are read-only.
+    reads from the circuit's unitary.
+
+    [`build_block_encoding`][nwqlib.subroutines.block_encoding.build_block_encoding],
+    [`build_block_encoding_from_plan`][nwqlib.subroutines.block_encoding.build_block_encoding_from_plan]
+    and [`build_banded_block_encoding`][nwqlib.subroutines.block_encoding.build_banded_block_encoding]
+    return it. So do `build_joint_encoding` of this package and
+    `build_qsp_evolution_encoding`, `build_control_diagonal_generator_encoding`,
+    `build_shared_qsvt_evolution` and `build_qubitized_evolution` of
+    `nwqlib.subroutines.qsp`.
+
+    Construction requires a finite positive `alpha`, a finite nonnegative
+    `error_bound` when one is given, and nonnegative integer widths. These
+    checks do not inspect the circuit or prove its operator relation. The
+    fields below are read-only.
+
+    `implementation`. The construction names come from these builders:
+
+    - `"multiplexed_pauli"`, `"banded"` or `"dense_dilation"` from the
+      builders of this module
+    - `"diagonal_rotation_table"` or `"uniform_node_<kind>"` from the node
+      builders of `nwqlib.subroutines.block_encoding.nodes`
+    - `"joint_<construction>"` (`"joint_separate_parts"`,
+      `"joint_single_a"`, `"joint_convex_contraction"` or
+      `"joint_product"`) from `build_joint_encoding`
+    - `"qsp_jacobi_anger_evolution"` from `build_qsp_evolution_encoding`
+    - `"control_diagonal_generator_lcu"` from
+      `build_control_diagonal_generator_encoding`
+    - `"shared_qsvt_evolution"` from `build_shared_qsvt_evolution`
+    - `"qubitized_<kind>"` (`"qubitized_jacobi_anger_laurent"`,
+      `"qubitized_jacobi_anger_gqet"` or `"qubitized_imaginary_time_gqet"`)
+      from `build_qubitized_evolution`
+
+    `metadata`. The block-encoding builders of this package record three
+    structural facts, each True, False or None (unknown). The evolution
+    builders of `nwqlib.subroutines.qsp` do not record them. The facts are:
+
+    - `"target_operator_is_hermitian"` (A is Hermitian)
+    - `"encoded_operator_is_hermitian"` (the encoded block is Hermitian)
+    - `"full_unitary_involution"` (the whole unitary U satisfies
+      `U = U^dagger`, so `U @ U = I`)
+
+    A real Pauli sum, a Hermitian band specification and the node
+    constructions give an involution. A dense dilation has no involution
+    proof.
+
+    `"query_census"`, when present, gives the CX counts of the forward,
+    adjoint, controlled and controlled-adjoint queries that
+    [`build_block_encoding_query`][nwqlib.subroutines.block_encoding.build_block_encoding_query]
+    builds from the Pauli or banded plan of this encoding, or that
+    `build_uniform_node_query` or `build_diagonal_table_query` builds from a
+    node recipe or a diagonal table. Passed to `build_block_encoding_query`
+    itself, this built encoding is an opaque circuit whose controlled cost
+    is unknown. A joint encoding records no `"query_census"`, because its
+    structured queries come from its `JointEncodingPlan`
+    (`build_joint_encoding`).
 
     Attributes:
         circuit: Unitary circuit whose all-zero ancilla block encodes
@@ -113,46 +157,11 @@ class BlockEncoding:
         error_bound: Operator-norm bound on
             `|| A - alpha * encoded block ||` in the units of `A`, or None
             when unavailable.
-        implementation: Construction used: `"multiplexed_pauli"`,
-            `"banded"` or `"dense_dilation"` from the builders of this
-            module, `"diagonal_rotation_table"` or
-            `"uniform_node_<kind>"` from the node builders of
-            `nwqlib.subroutines.block_encoding.nodes`,
-            `"joint_<construction>"` (`"joint_separate_parts"`,
-            `"joint_single_a"`, `"joint_convex_contraction"` or
-            `"joint_product"`) from `build_joint_encoding`,
-            `"qsp_jacobi_anger_evolution"` from
-            `build_qsp_evolution_encoding`,
-            `"control_diagonal_generator_lcu"` from
-            `build_control_diagonal_generator_encoding`,
-            `"shared_qsvt_evolution"` from `build_shared_qsvt_evolution`, or
-            `"qubitized_<kind>"` (`"qubitized_jacobi_anger_laurent"`,
-            `"qubitized_jacobi_anger_gqet"` or
-            `"qubitized_imaginary_time_gqet"`) from
-            `build_qubitized_evolution`.
+        implementation: Construction used. See `implementation` above.
         metadata: JSON-like record of how the circuit was built. Where it
             repeats the subnormalization, ancilla count, error or
-            construction, the fields above are the values to use. The
-            block-encoding builders of this package record three structural
-            facts, each True, False or None (unknown); the evolution
-            builders of `nwqlib.subroutines.qsp` do not record them. The
-            facts are `"target_operator_is_hermitian"`
-            (A is Hermitian), `"encoded_operator_is_hermitian"` (the
-            encoded block is Hermitian) and `"full_unitary_involution"` (the
-            whole unitary U satisfies `U = U^dagger`, so `U @ U = I`).
-            A real Pauli sum, a Hermitian band specification and the node
-            constructions give an involution; a dense dilation has no
-            involution proof. `"query_census"`, when present, gives the CX
-            counts of the forward, adjoint, controlled and
-            controlled-adjoint queries that
-            [`build_block_encoding_query`][nwqlib.subroutines.block_encoding.build_block_encoding_query]
-            builds from the Pauli or banded plan of this encoding, or that
-            `build_uniform_node_query` or `build_diagonal_table_query` builds
-            from a node recipe or a diagonal table. Passed to
-            `build_block_encoding_query` itself, this built encoding is an
-            opaque circuit whose controlled cost is unknown. A joint encoding
-            records no census, because its structured queries come from its
-            `JointEncodingPlan` (`build_joint_encoding`).
+            construction, the fields above are the values to use. See
+            `metadata` above.
     """
 
     circuit: QuantumCircuit
@@ -196,68 +205,93 @@ class BlockEncodingPlan:
     [`build_block_encoding_from_plan`][nwqlib.subroutines.block_encoding.build_block_encoding_from_plan]
     builds exactly this construction from `source` and `decomposition`
     without choosing again. `alpha`, `num_ancillas` and `error_bound` are
-    known before the circuit is built. Construction requires a finite
-    `alpha`, positive except for `"exact_zero"`, a finite nonnegative
-    `error_bound` and nonnegative integer widths. The fields below are
-    read-only.
+    known before the circuit is built.
+
+    Construction requires a finite `alpha`, positive except for
+    `"exact_zero"`, a finite nonnegative `error_bound` and nonnegative
+    integer widths. The fields below are read-only.
+
+    `implementation`. The value `"exact_zero"` marks a part for which no
+    encoding is built. Such a record has zero `alpha`, error and ancilla
+    count, no source and no decomposition, and it cannot be built into a
+    circuit. The `qsp_block_encoding` backend of LCHS (linear combination
+    of Hamiltonian simulation) records `"exact_zero"` for the H part of
+    `A = L + iH` when relative pruning keeps none of its Pauli terms.
+
+    `decomposition`. LCHS's compiled SELECT of quantum signal processing
+    (QSP) attaches its kept terms to every plan it returns except
+    `"exact_zero"`, which has None.
+
+    `detail`. Its content depends on the construction:
+
+    - After a Pauli cost comparison, it holds:
+        - the SELECT gate counts: term count, padded table size, per-qubit
+          effective control counts, the per-qubit projected address
+          supports and CX counts, and the system qubit whose table carries
+          the signs of real coefficients or, without system qubits, the
+          addresses whose sign is a phase flip
+        - the predicted per-query CX of both constructions
+        - the Pauli alpha and, when it was computed, the dense-dilation
+          alpha
+        - the reason for the choice
+    - For banded, it holds the band count, how the bands were detected and
+      the gate counts, including those of the paired labels of a Hermitian
+      specification.
+
+    Every plan from `plan_block_encoding` holds the three structural facts
+    described under `BlockEncoding.metadata`, so they are known before a
+    circuit is built. A Pauli or banded plan also holds `"query_census"`,
+    the CX counts of the queries `build_block_encoding_query` builds from
+    this plan. When dense dilation was requested for a dense matrix, the
+    facts are all `detail` holds. The Pauli and dense-dilation builders
+    copy `detail` into the circuit metadata.
 
     Attributes:
         requested_implementation: Name the caller passed: `"auto"`,
             `"pauli_lcu"`, `"multiplexed_pauli"`, `"banded"` or
             `"dense_dilation"`.
         implementation: Construction the builder will use:
-            `"multiplexed_pauli"`, `"banded"` or `"dense_dilation"`.
-            LCHS's `qsp_block_encoding` backend also records `"exact_zero"`
-            for the H part of `A = L + iH` when relative pruning keeps none
-            of its Pauli terms. No encoding is built for that part. The record has
-            zero `alpha`, error and ancilla count, no source and no
-            decomposition, and it cannot be built into a circuit.
+            `"multiplexed_pauli"`, `"banded"` or `"dense_dilation"`. It can
+            also be `"exact_zero"`. See `implementation` above.
         alpha: Subnormalization in the units of A. The all-zero ancilla
-            block of the unitary is `A / alpha`. It is the Pauli
-            coefficient 1-norm for multiplexed Pauli, the band-coefficient
-            1-norm for banded, and `||A||_2` or the supplied normalization
-            for dense dilation. Zero only for `"exact_zero"`.
+            block of the unitary is `A / alpha`. Its value depends on
+            `implementation`:
+
+            - the Pauli coefficient 1-norm for multiplexed Pauli
+            - the band-coefficient 1-norm for banded
+            - `||A||_2` or the supplied normalization for dense dilation
+            - zero only for `"exact_zero"`
         num_ancillas: Ancilla qubits of the encoding: `ceil(log2 L)` for
             L Pauli terms, `ceil(log2 B)` for B bands, 1 for dense
             dilation and 0 for `"exact_zero"`.
         system_qubits: Number n of system qubits. A acts on dimension `2**n`.
         error_bound: Upper bound on `||A - alpha * block||_2` in the units
-            of A. `plan_block_encoding` sets 0 for multiplexed Pauli, the
-            circulant-detection bound for a detected banded input, and the
-            outward-rounded normalization residual bound for dense dilation.
+            of A. Its value from `plan_block_encoding` is 0 for multiplexed
+            Pauli, the circulant-detection bound for a detected banded
+            input, and the outward-rounded normalization residual bound for
+            dense dilation.
             A caller that pruned Pauli terms first, such as LCHS's compiled
-            QSP SELECT, adds the pruned coefficient mass.
-        source: Input the builder reads: the complex128 `2**n`-square
-            matrix for dense dilation (the converted input, or the dense
-            expansion of a Pauli input), the `BandSpecification` for
-            banded, the converted dense matrix or None (Pauli input) for
-            multiplexed Pauli, and None for `"exact_zero"`.
-        decomposition: The `PauliDecomposition` whose terms SELECT applies
-            for multiplexed Pauli. For dense dilation it is the Pauli form of
-            the input, supplied or computed for the cost comparison, or None
-            when dense dilation was requested for a dense matrix.
-            `plan_block_encoding` sets None for banded plans. LCHS's compiled
-            QSP SELECT attaches its kept terms to every plan it returns
-            except `"exact_zero"`, which has None.
-        detail: JSON-like record of the choice. After a Pauli cost
-            comparison it holds the SELECT gate counts (term count, padded
-            table size, per-qubit effective control counts, the per-qubit
-            projected address supports and CX counts, and the system qubit
-            whose table carries the signs of real coefficients or, without
-            system qubits, the addresses whose sign is a phase flip), the
-            predicted per-query CX of both constructions, the Pauli alpha
-            and, when it was computed, the dense-dilation alpha, and the
-            reason for the choice. For banded it holds the band count, how
-            the bands were detected and the gate counts, including those of
-            the paired labels of a Hermitian specification. Every plan
-            from `plan_block_encoding` holds the three structural facts described under
-            `BlockEncoding.metadata`, so they are known before a circuit is
-            built, and a Pauli or banded plan holds `"query_census"`, the CX
-            counts of the queries `build_block_encoding_query` builds from
-            this plan. When
-            dense dilation was requested for a dense matrix the facts are
-            all it holds. The Pauli and dense-dilation builders copy it into
-            the circuit metadata.
+            QSP SELECT, adds the 1-norm of the pruned coefficients.
+        source: Input the builder reads. It depends on `implementation`:
+
+            - dense dilation: the complex128 `2**n`-square matrix (the
+              converted input, or the dense expansion of a Pauli input)
+            - banded: the `BandSpecification`
+            - multiplexed Pauli: the converted dense matrix, or None for
+              Pauli input
+            - `"exact_zero"`: None
+        decomposition: Pauli terms of the operator, or None. They depend on
+            `implementation`:
+
+            - multiplexed Pauli: the `PauliDecomposition` whose terms
+              SELECT applies
+            - dense dilation: the Pauli form of the input, supplied or
+              computed for the cost comparison, or None when dense dilation
+              was requested for a dense matrix
+            - banded: None, as `plan_block_encoding` sets it
+
+            See `decomposition` above.
+        detail: JSON-like record of the choice. See `detail` above.
     """
 
     requested_implementation: str
@@ -656,18 +690,28 @@ def block_encoding_query_cx(plan: BlockEncodingPlan, *, num_controls: int = 0) -
     [`build_block_encoding_query`][nwqlib.subroutines.block_encoding.build_block_encoding_query]
     builds: the uncontrolled PREP pair (and, for banded, the QFT pair) plus
     the SELECT core with `num_controls` controls. The adjoint reverses the
-    same gates and has the same count. Multiplexor tables, diagonals and
-    the QFT pair are counted exactly for Qiskit 2.6.0's constructions. A
-    PREP tree is counted by its slot bound, which a uniform or basis-state
-    PREP can undercut, and an X gate with c >= 1 controls by Qiskit's CX
-    count without ancillas, which a lowering that borrows idle qubits of the
-    surrounding circuit can undercut; the result is then an upper bound.
+    same gates and has the same count.
+
+    Multiplexor tables, diagonals and the QFT pair are counted exactly for
+    Qiskit 2.6.0's constructions. Two parts are counted by upper bounds, so
+    the result is then an upper bound:
+
+    - A PREP tree is counted by its [slot](../../glossary.md#slot) bound,
+      which a uniform or basis-state PREP can undercut.
+    - An X gate with c >= 1 controls is counted by Qiskit's CX count
+      without ancillas, which a circuit construction that borrows idle
+      qubits of the surrounding circuit can undercut.
+
     The plan's `detail["query_census"]` separates these bound parts for one
-    control. The count is also unknown, and the function returns None, when
-    the query needs an X with more than 64 controls, for which no Qiskit
-    count is tabulated. For other plans, such as a dense dilation, the
-    controlled cost of the opaque fallback is unknown and the function
-    returns None.
+    control.
+
+    The count is unknown, and the function returns None, in these cases:
+
+    - The query needs an X with more than 64 controls, for which no Qiskit
+      count is tabulated.
+    - The plan is of another kind, such as a dense dilation. The controlled
+      cost of its opaque fallback, which controls the whole circuit gate by
+      gate, is unknown.
 
     Args:
         plan (BlockEncodingPlan): A plan from `plan_block_encoding`.
@@ -711,29 +755,36 @@ def build_block_encoding_query(
 
         \[C_g(U)=(I\otimes B^\dagger)\,C_g(V)\,(I\otimes B),\]
 
-    because `B^dagger B = I` on the inactive control branch. The controlled
-    core is built directly as multiplexor tables over the control and
-    address qubits that equal the identity unless the controls hold
-    `ctrl_state`, so every global phase of V becomes the correct relative
-    phase. No PREP or QFT gate is controlled. The adjoint is the reversed
-    circuit of the same gates, so the inverse branch uses the actual
-    adjoint and no separately rounded angle. A plan whose
-    `full_unitary_involution` is True has `U^dagger = U` for the circuit it
-    builds: the sign-folded SELECT of real Pauli coefficients and the
-    paired band SELECT are direct sums of exact Hermitian involutions
-    between a shell and its exact reversal. Its adjoint query is therefore
-    the forward query, built and checked as such. Any other plan, such as a
-    dense dilation, or a built `BlockEncoding`, such as a supplied circuit,
-    is an opaque fallback: the whole circuit is controlled gate by gate with
+    because `B^dagger B = I` on the inactive control branch.
+
+    The controlled core is built directly as multiplexor tables over the
+    control and address qubits that equal the identity unless the controls
+    hold `ctrl_state`, so every global phase of V becomes the correct
+    relative phase. No PREP or QFT gate is controlled. The adjoint is the
+    reversed circuit of the same gates, so the inverse branch uses the
+    actual adjoint and no separately rounded angle.
+
+    A plan whose `full_unitary_involution` is True has `U^dagger = U` for
+    the circuit it builds. The sign-folded SELECT of real Pauli
+    coefficients and the paired band SELECT are direct sums of exact
+    Hermitian involutions between a shell and its exact reversal. The
+    adjoint query of such a plan is therefore the forward query, built and
+    checked as such.
+
+    Any other plan, such as a dense dilation, or a built `BlockEncoding`,
+    such as a supplied circuit, takes the opaque fallback. The whole circuit
+    is controlled gate by gate with
     `nwqlib.subroutines.qiskit_compat.controlled`, and
     [`block_encoding_query_cx`][nwqlib.subroutines.block_encoding.block_encoding_query_cx]
-    reports its cost as unknown. Before it is controlled, the exact
-    synthesis of each dense unitary in it and Qiskit's control of the
-    synthesized gates are checked against `max_work` and `max_bytes`, by the
-    same sizes that the library's circuit lowering and QLS planning use. The
-    adjoint of a controlled query reverses the controlled gate while that
-    gate still exists, so it is checked as two such constructions held
-    together.
+    reports its cost as unknown.
+
+    Before the fallback circuit is controlled, the exact synthesis of each
+    dense unitary in it and Qiskit's control of the synthesized gates are
+    checked against `max_work` and `max_bytes`. The check uses the same
+    sizes as the library's circuit building and the planning of the quantum
+    linear-system solver (QLS). The adjoint of a controlled query reverses
+    the controlled gate while that gate still exists, so it is checked as
+    two such constructions held together.
 
     The limits apply to each of the following construction stages on its
     own, before the stage starts, and not to the sum of the stages:
@@ -748,23 +799,31 @@ def build_block_encoding_query(
     the SVD of the completion. A built `BlockEncoding` reuses one completion
     across queries.
 
-    Each stage is checked against a coarse
-    estimate of its dominant arrays. For a Pauli or banded plan with n
-    system qubits, a ancillas, k controls and m Pauli terms or bands, the
-    query needs `H + (4 + 2A) E` bytes, where
-    `E = 64 * 2**(a + k) * (n + 16)` is one copy of the query tables,
-    `H = m (n + 16)` the terms or bands of the plan, plus the matrix that a
-    plan made from a dense matrix keeps (`16 * 4**n` bytes), and A = 1 for the
-    adjoint of a plan that is not an involution: the circuit and its gate
-    hold one copy each, and that adjoint adds the expanded multiplexors and
-    their reversed matrices. The opaque
-    fallback counts the arrays its plan keeps and `(5 + 3A) s` bytes for
-    every dense matrix of its circuit, `s = 16 * 4**m` for an m-qubit
-    unitary instruction: the circuit's stored copies, the copies that the
-    conversion to a gate makes and, for an uncontrolled adjoint, the
-    reversed copies. Qiskit's synthesis workspace, Python and gate objects
-    and the memory of the process are not counted, and no work is charged
-    for the reversal, except in the controlled case above.
+    Each stage is checked against a coarse estimate of its dominant arrays.
+    For a Pauli or banded plan with n system qubits, a ancillas, k controls
+    and m Pauli terms or bands, the query needs
+
+        H + (4 + 2A) E
+
+    bytes, where:
+
+    - `E = 64 * 2**(a + k) * (n + 16)` is one copy of the query tables
+    - `H = m (n + 16)` the terms or bands of the plan, plus the matrix that
+      a plan made from a dense matrix keeps (`16 * 4**n` bytes)
+    - A = 1 for the adjoint of a plan that is not an involution
+
+    The circuit and its gate hold one copy each, and that adjoint adds the
+    expanded multiplexors and their reversed matrices.
+
+    The opaque fallback counts the arrays its plan keeps and `(5 + 3A) s`
+    bytes for every dense matrix of its circuit, with `s = 16 * 4**m` for
+    an m-qubit unitary instruction. These bytes cover the circuit's stored
+    copies, the copies that the conversion to a gate makes and, for an
+    uncontrolled adjoint, the reversed copies.
+
+    Qiskit's synthesis workspace, Python and gate objects and the memory of
+    the process are not counted. No work is counted against `max_work` for
+    the reversal, except in the controlled case above.
 
     The qubits of the returned gate are the `num_controls` controls, then the
     encoding ancillas, then the system qubits, the order Qiskit's
@@ -1824,14 +1883,19 @@ def plan_block_encoding(
 ) -> BlockEncodingPlan:
     """Choose a block encoding and compute its `alpha`, width and error bound without building it.
 
-    A circulant goes to `banded` first: a supplied `BandSpecification`, or
-    structure that the detector finds within a roundoff window of the input,
-    whose detection residual becomes `error_bound`. Otherwise `"auto"`
-    compares the per-query CX counts of multiplexed Pauli SELECT and dense
-    dilation and selects the smaller. A tie selects the smaller alpha, with
-    dense dilation winning when both alpha values are equal. An explicit
-    `"banded"` request keeps the detector's default tolerance and records
-    the resulting bound as `error_bound`.
+    The construction is chosen in this order:
+
+    1. A circulant goes to `banded` first: a supplied `BandSpecification`,
+       or structure that the detector finds within a roundoff window of the
+       input, whose detection residual becomes `error_bound`.
+    2. Otherwise `"auto"` compares the per-query CX counts of multiplexed
+       Pauli SELECT and dense dilation and selects the smaller.
+    3. A tie selects the smaller alpha, with dense dilation winning when
+       both alpha values are equal.
+
+    An explicit `"banded"` request keeps the detector's default tolerance
+    and records the resulting bound as `error_bound`.
+
     [`build_block_encoding_from_plan`][nwqlib.subroutines.block_encoding.build_block_encoding_from_plan]
     builds the returned plan's construction without comparing the
     constructions again. Pass it the same `max_bytes` and `max_work`.
@@ -1839,20 +1903,28 @@ def plan_block_encoding(
     A supplied `normalization` becomes `alpha` only when the plan uses
     dense dilation. Without one, dense dilation uses the optimal spectral
     normalization `||A||_2`. Pauli SELECT always uses its coefficient
-    1-norm. Arithmetic failures in structural error bounds propagate rather
-    than selecting another encoding without the required bound. For a
-    `PauliDecomposition`, the target operator is its kept terms. The
-    encoding bound does not include loss from an earlier decomposition, so
-    the caller must account separately for the error between the original
-    operator and its kept terms.
-    A dense-dilation plan computes the normalization from the singular
-    values alone and keeps no singular vectors. Building it later computes
-    a full SVD for the completion, so planning and then building without a
-    `normalization` costs one values-only SVD more than
-    `build_block_encoding`, about `4 d**3 / 3` counted units over the
-    `9 d**3` of the completion. Use `build_block_encoding` when the circuit
-    will be built. For a dense dilation, a supplied `normalization` avoids
-    the norm computation and becomes `alpha` as given.
+    1-norm.
+
+    For a `PauliDecomposition`, the caller must account separately for the
+    error between the original operator and its kept terms. The target
+    operator is its kept terms, and the encoding bound does not include
+    loss from an earlier decomposition.
+
+    An arithmetic failure in a structural error bound raises
+    `OverflowError` or `FloatingPointError` instead of selecting another
+    encoding without the required bound.
+
+    Use `build_block_encoding` when the circuit will be built. A
+    dense-dilation plan computes the normalization from the singular values
+    alone and keeps no singular vectors. Building it later computes a full
+    SVD for the completion.
+
+    For dimension d, planning and then building without a `normalization`
+    therefore costs one values-only SVD more than `build_block_encoding`,
+    about `4 d**3 / 3` [work units](../../glossary.md#work-units) over the
+    `9 d**3` of the completion. For a dense dilation, a supplied
+    `normalization` avoids the norm computation and becomes `alpha` as
+    given.
 
     Args:
         operator (array_like | PauliDecomposition | BandSpecification): The
@@ -1872,12 +1944,16 @@ def plan_block_encoding(
             `num_ancillas` and `error_bound`.
 
     Raises:
-        ValueError: For unknown implementation names, operator and
-            implementation mismatches, a zero operator, a matrix that is not
-            square with power-of-two dimension, a `normalization` that is not
-            finite and positive or lies below `||A||_2`, a limit that is
-            neither None nor a positive integer, or a planning step that
-            exceeds `max_bytes` or `max_work`.
+        ValueError: For any of these:
+
+            - unknown implementation names
+            - operator and implementation mismatches
+            - a zero operator
+            - a matrix that is not square with power-of-two dimension
+            - a `normalization` that is not finite and positive or lies
+              below `||A||_2`
+            - a limit that is neither None nor a positive integer
+            - a planning step that exceeds `max_bytes` or `max_work`
         OverflowError: If structural error-bound arithmetic overflows.
         FloatingPointError: If a structural error bound is nonfinite.
     """
@@ -2303,14 +2379,15 @@ def build_block_encoding(
 
     The function chooses the construction as
     [`plan_block_encoding`][nwqlib.subroutines.block_encoding.plan_block_encoding]
-    does and builds it. It computes one dense SVD only when it needs the
-    dense normalization, that is, when the dense dilation is requested or,
-    under `"auto"`, costs no more than the Pauli construction, and it uses
-    that SVD for the normalization, the equal-cost comparison and the
-    completion. A banded plan and a strictly cheaper Pauli plan need no
-    dense SVD. The
+    does and builds it. The
     [constructions table](block_encoding.md#constructions)
     lists what each construction encodes, its `alpha` and its ancillas.
+
+    It computes one dense SVD only when it needs the dense normalization,
+    that is, when the dense dilation is requested or, under `"auto"`, costs
+    no more than the Pauli construction. It uses that SVD for the
+    normalization, the equal-cost comparison and the completion. A banded
+    plan and a strictly cheaper Pauli plan need no dense SVD.
 
     Args:
         operator (array_like | PauliDecomposition | BandSpecification): A
@@ -2332,11 +2409,11 @@ def build_block_encoding(
             it. NumPy, LAPACK and Qiskit internal workspace and Python
             objects are not counted.
         max_work (int | None): Default `None`, no limit. Limit on the work of each
-            step, in NWQLib's work units, which estimate scalar operations:
-            `d**3` for a product of two d-square matrices and `8 d**3` for
-            a dense SVD.
-            Planning, the dense SVD and construction are each checked
-            against it separately.
+            step, in NWQLib's [work units](../../glossary.md#work-units),
+            which estimate scalar operations: `d**3` for a product of two
+            d-square matrices and `8 d**3` for a dense SVD. Planning, the
+            dense SVD and construction are each checked against it
+            separately.
 
     Returns:
         encoding (BlockEncoding): The circuit with its `alpha`,
@@ -2389,7 +2466,8 @@ def build_block_encoding_from_plan(plan: BlockEncodingPlan, *, max_bytes=None,
     """Build the circuit of a `BlockEncodingPlan` without choosing again.
 
     A dense-dilation plan is completed with a full SVD of its source,
-    counted as `8 D**3 + D**3` work units for dimension D.
+    counted as `8 D**3 + D**3` [work units](../../glossary.md#work-units)
+    for dimension D.
 
     Args:
         plan (BlockEncodingPlan): A plan from `plan_block_encoding`.

@@ -29,30 +29,38 @@ class GCIMChemistryProblemData:
 
     `build_gcim_chemistry_problem` returns it. `eigenproblem()` gives the
     `Eigenproblem`, and `adapt_method(...)` an `ADAPT` method with the
-    matching reference state. Energies and integral coefficients are in
-    Hartree. The builder uses the converged closed-shell RHF molecular orbitals
-    and interleaved alpha/beta spin modes. Each orbital's sign is fixed so
-    that its first significant AO coefficient is positive. This removes the
-    dependence on the eigensolver's sign choice, which could flip the
-    generators that contain the orbital and change a fixed-angle ADAPT-GCiM
-    trajectory. It fixes signs only. Degenerate orbitals can still be
+    matching reference state. The fields below are read-only.
+
+    The record uses these conventions:
+
+    - Energies and integral coefficients are in Hartree.
+    - The builder uses the converged closed-shell RHF molecular orbitals
+      and interleaved alpha/beta spin modes.
+    - In tensor shapes below, n is `n_spatial_orbitals`.
+
+    Each orbital's sign is fixed so that its first significant AO
+    coefficient is positive. This removes the dependence on the
+    eigensolver's sign choice, which could flip the generators that contain
+    the orbital and change a fixed-angle ADAPT-GCiM trajectory.
+
+    The sign rule fixes signs only. Degenerate orbitals can still be
     returned in another rotation of their subspace, and binary64 rounding
     can still decide between generators whose gradients tie in exact
     arithmetic ([GCiM guide](../../algorithms/gcim.md#adaptive-generator-coordinates)).
-    In tensor shapes below, n is `n_spatial_orbitals`. Requested reference
-    calculations give application context and do not certify the solver.
-    The fields below are read-only.
+
+    Requested reference calculations give application context and do not
+    certify the solver.
 
     Attributes:
         hamiltonian: Jordan-Wigner SparsePauliOp for the selected full or active space,
-            including its constant offset and the requested coefficient cutoff.
+            including its constant offset, with the requested coefficient cutoff applied.
         reference_preparation: Computational-basis circuit preparing the recorded
             closed-shell occupations from zero. Inspecting it runs no chemistry solve.
         reference_occupations: Zero/one occupation per qubit in interleaved spatial-orbital
             alpha/beta order, which `adapt_method` uses as the reference state.
         n_spatial_orbitals: Number of selected spatial orbitals, reduced to the active
             orbital count when an active space was requested.
-        num_qubits: Twice n_spatial_orbitals for the Jordan-Wigner spin-orbital register.
+        num_qubits: Twice `n_spatial_orbitals` for the Jordan-Wigner spin-orbital register.
         num_electrons: Electrons in the selected Hamiltonian space, which is
             the active electron count when frozen-core reduction is used.
         nuclear_repulsion_energy: Original molecule's nuclear repulsion contribution.
@@ -64,15 +72,15 @@ class GCIMChemistryProblemData:
             the active-space effective one-body tensor with frozen-core contributions.
         two_body_integrals: Spatial-orbital tensor of shape (n,n,n,n), obtained by
             transposing the chemist-ordered integrals with axes (0,2,3,1). After spin
-            expansion, entries multiply a_p^dagger a_q^dagger a_r a_s with factor 1/2.
+            expansion, entries multiply `a_p^dagger a_q^dagger a_r a_s` with factor 1/2.
         reference_panel: RHF energy and the energies or statuses of the explicitly
             requested MP2, CCSD and CASCI references. Unrequested or failed
             reference energies stay None with their status and reason.
         metadata: Geometry and basis, charge, ordering, cutoff, active space
             and dependency versions of this construction, and the reference
             panel under `"chemistry_reference_panel"`, which
-            `chemistry_reference_diagnostic` reads. `to_dict` omits the large
-            integral tensors.
+            `chemistry_reference_diagnostic` reads. The summary that `to_dict`
+            returns omits the large integral tensors.
     """
 
     hamiltonian: SparsePauliOp
@@ -155,21 +163,36 @@ def build_gcim_chemistry_problem(
     active_space: tuple[int, int] | None = None,
     reference_methods: tuple[str, ...] = (),
 ) -> GCIMChemistryProblemData:
-    """Build a closed-shell molecular Hamiltonian for GCiM and ADAPT from a geometry.
+    """Build a closed-shell molecular Hamiltonian for GCiM and ADAPT-GCiM from a geometry.
 
-    PySCF performs RHF and the molecular-orbital integral transforms, NWQLib
+    PySCF performs RHF and the molecular-orbital integral transforms. NWQLib
     assembles the spin-orbital fermionic operator with OpenFermion's
     `FermionOperator` addition, and OpenFermion performs the Jordan-Wigner
-    transform. It needs the `chemistry` extra,
-    `pip install "nwqlib[chemistry]"`. MP2, CCSD or active-space CASCI
-    references run only when `reference_methods` requests them. Integrals
-    are in the RHF molecular-orbital basis, with each orbital's first AO coefficient above
+    transform.
+
+    This function needs the `chemistry` extra, installed with
+    `pip install "nwqlib[chemistry]"`.
+
+    MP2, CCSD or active-space CASCI references run only when
+    `reference_methods` requests them. Integrals are in the RHF
+    molecular-orbital basis, with each orbital's first AO coefficient above
     `1e-8` of its largest magnitude made positive.
 
     The Hamiltonian is
-    `E_c + sum h_pq a_p^dagger a_q + 1/2 sum h_pqrs a_p^dagger a_q^dagger a_r a_s`
+
+        E_c + sum h_pq a_p^dagger a_q + 1/2 sum h_pqrs a_p^dagger a_q^dagger a_r a_s
+
     over interleaved spin orbitals, mapped by Jordan-Wigner with spin orbital
     j on qubit j.
+
+    `coefficient_cutoff`. The fermionic terms are added with OpenFermion's
+    `FermionOperator` addition, and OpenFermion's Jordan-Wigner transform
+    accumulates the Pauli terms the same way. That addition applies
+    OpenFermion's own tolerance as well. In OpenFermion 1.8.1 it deletes a
+    term whenever its running coefficient has absolute value below 1e-8, so
+    a `coefficient_cutoff` below 1e-8 does not keep those terms. A stored
+    Pauli coefficient can therefore differ from the sum of its integral
+    contributions by those deletions.
 
     Args:
         geometry: PySCF atom specification, for example `"H 0 0 0; H 0 0 0.74"`.
@@ -178,17 +201,10 @@ def build_gcim_chemistry_problem(
         spin: `2S`. Only 0, closed-shell RHF, is supported.
         unit: Unit of the coordinates, `"Angstrom"` or `"Bohr"`.
         name: Optional label stored in `metadata`.
-        coefficient_cutoff: The library's explicit absolute cutoff in
-            Hartree. Fermionic terms and final Pauli coefficients at or below
-            it are dropped, and an imaginary part at or below it is set to
-            zero. The fermionic terms are added with OpenFermion's
-            `FermionOperator` addition, and OpenFermion's Jordan-Wigner
-            transform accumulates the Pauli terms the same way. That addition
-            applies OpenFermion's own tolerance as well. In OpenFermion 1.8.1
-            it deletes a term whenever its running coefficient has absolute
-            value below 1e-8, so a `coefficient_cutoff` below 1e-8 does not
-            keep those terms. A stored Pauli coefficient can therefore differ
-            from the sum of its integral contributions by those deletions.
+        coefficient_cutoff: NWQLib's explicit absolute cutoff, in Hartree.
+            Fermionic terms and final Pauli coefficients at or below it are
+            dropped, and an imaginary part at or below it is set to zero.
+            See `coefficient_cutoff` above.
         active_space: Optional `(n_active_electrons, n_active_orbitals)`.
             For a molecule of N electrons the lowest
             `(N - n_active_electrons)/2` RHF orbitals are frozen as doubly
@@ -406,9 +422,10 @@ def chemistry_reference_diagnostic(
     correlation fraction `(E - E_HF)/(E_CCSD - E_HF)` and the active-space
     CASCI fraction `(E - E_HF)/(E_CASCI - E_HF)` when the needed energies
     are present. A zero denominator is recorded as the note
-    `"undefined: E_CCSD == E_HF"` or `"undefined: E_CASCI == E_HF"`. It runs
-    no calculation. The values give application context, not a bound on the
-    error of E or an identification of the ground state. The
+    `"undefined: E_CCSD == E_HF"` or `"undefined: E_CASCI == E_HF"`.
+
+    It runs no calculation. The values give application context, not a
+    bound on the error of E or an identification of the ground state. The
     [GCiM guide](../../algorithms/gcim.md#chemistry-inputs-and-reference-energies)
     prints the report section of such a diagnostic.
 

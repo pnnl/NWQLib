@@ -4,7 +4,7 @@ from math import cos, pi, sin, sqrt
 from types import SimpleNamespace
 import numpy as np
 import pytest
-from test_adapt_primary import plan_for
+from test_adapt_primary import commutator_rows, plan_for
 from nwqlib.algorithms.gcim import ADAPT, adapt_acquisition
 from nwqlib._numerics import stable_vector_norm
 from nwqlib.execution import PauliValue
@@ -20,9 +20,7 @@ def test_processed_commutator_sign_at_subnormal_squared_scale():
             max_iterations=1,
             pauli_cutoff=0.0,
         )
-        assert plan.reconstruction.pool[0].commutator.rows() == (
-            ("X", 2 * tiny),
-        )
+        assert commutator_rows(plan, 0) == (("X", 2 * tiny),)
     gradient = np.array([2 * tiny, 2 * tiny])
     assert gradient @ gradient == 0.0
     assert stable_vector_norm(gradient) == pytest.approx(2 * tiny * sqrt(2), rel=2e-15, abs=0.0)

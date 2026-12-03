@@ -1,6 +1,6 @@
 # Solve, plan and read results {#shared-workflow-api}
 
-These calls turn a Problem and a configured Method into a Result. `solve` does it in one step, and `plan`, `prepare` and `submit` do it step by step, with `compare`, `estimate` and `scan` to choose before running. The [Plan, compare and solve](../scientist.md) guide shows them in context, and [Choose a problem and output](../problems.md) explains the Problems and their outputs.
+These calls turn a [Problem](../glossary.md#problem) and a configured [Method](../glossary.md#method) into a [Result](../glossary.md#result). `solve` does it in one step, and `plan`, `prepare` and `submit` do it step by step, with `compare`, `estimate` and `scan` to choose before running. The [Plan, compare and solve](../scientist.md) guide shows them in context, and [Choose a problem and output](../problems.md) explains the Problems and their outputs.
 
 ```python
 from nwqlib import (
@@ -14,7 +14,9 @@ from nwqlib.execution import ExecutionLimits, Run, RunFailed
 from nwqlib.search import Candidate, Objective
 ```
 
-The outputs `Eigenphase`, `NormSquared`, `NormalizedExpectation`, `OptimizationCandidate`, `QuadraticForm`, `Samples`, `Solution` and `StateVector` also import from `nwqlib`. The eigenvalues of `[[2, 1], [1, 2]]` are 1 and 3, and Lanczos with a two-dimensional Krylov space finds the smaller one:
+The outputs `Eigenphase`, `NormSquared`, `NormalizedExpectation`, `OptimizationCandidate`, `QuadraticForm`, `Samples`, `Solution` and `StateVector` also import from `nwqlib`.
+
+For example, Lanczos with a two-dimensional Krylov space finds the smaller eigenvalue of `[[2, 1], [1, 2]]`, whose eigenvalues are 1 and 3:
 
 ```python
 from nwqlib import Eigenproblem, solve
@@ -31,13 +33,13 @@ print(round(result.eigenvalue, 10))  # 1.0
 | Solve a problem in one call | [`solve`](#nwqlib.scientist.solve) |
 | Build, copy and identify records | [`Record`](#nwqlib.core.records.Record) |
 | State the question | [Problems and outputs](#scientific-inputs-and-output-quantities), [`Accuracy`](#nwqlib.problems.records.Accuracy) |
-| Read the answer, check it and save it | [`Result`](#nwqlib.core.analysis.Result) and its answer table |
+| Read the answer, check it and save it | [`Result`](#nwqlib.core.analysis.Result) and the table of answer fields in its entry |
 | Plan, compare or estimate before running | [`plan`](#nwqlib.scientist.plan), [`compare`](#nwqlib.scientist.compare), [`estimate`](#nwqlib.scientist.estimate) |
-| Rank Plans by shots, width or predicted time | [`scan`](#nwqlib.search.scan) |
+| Rank [Plans](../glossary.md#plan) by shots, width or predicted time | [`scan`](#nwqlib.search.scan) |
 | Run step by step, with limits | [`prepare`](#nwqlib.scientist.prepare), [`submit`](#nwqlib.scientist.submit), [`Run`](#nwqlib._prepared_execution.Run), [`ExecutionLimits`](#nwqlib.execution.ExecutionLimits) |
-| Reopen a saved Result or Run | [`load_result`](#nwqlib.scientist.load_result), [`load_run`](#nwqlib.scientist.load_run) |
+| Reopen a saved Result or [Run](../glossary.md#run) | [`load_result`](#nwqlib.scientist.load_result), [`load_run`](#nwqlib.scientist.load_run) |
 
-Method authors find the Method protocol, the hooks of Plan and Result and `PreparedHandle` in [Extending NWQLib](extending.md).
+For Method authors, [Extending NWQLib](extending.md) documents the Method protocol, the hooks of Plan and Result, and `PreparedHandle`.
 
 ## Solve a problem
 
@@ -69,6 +71,7 @@ Every Problem, output, Plan and Result is a `Record`.
       members:
         - ProblemRecord
         - Eigenproblem
+        - ActiveSpaceProblem
         - LinearDynamics
         - LinearSystem
         - Expectation
@@ -246,6 +249,8 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
         - trace
         - data
         - observations
+        - collect
+        - completed_observation
         - exposure
         - warnings
         - artifacts
@@ -272,6 +277,8 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
       heading_level: 3
       members: false
 
+## Jobs that run outside this process
+
 `submit` and `Run.resume` call the two functions below for a backend that runs jobs outside this process. The backend guides name them where a direct call helps.
 
 ::: nwqlib._prepared_execution.submit_detached
@@ -284,7 +291,7 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
 
 ## Save and reopen
 
-`result.save(path)` writes a Result with its Plan and data, and `load_result` reopens it. A Run with a folder saves its state as it runs, `run.save(path)` copies it, and `load_run` reopens either to continue the same work. The [Continue an interrupted run](../run_archives.md) guide compares the two.
+`result.save(path)` writes a Result with its Plan and data, and `load_result` reopens it. A Run with a folder saves its state as it runs, and `run.save(path)` copies it. `load_run` reopens either to continue the same work. The [Continue an interrupted run](../run_archives.md) guide compares the two.
 
 ::: nwqlib.scientist.load_result
     options:
@@ -294,7 +301,11 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
     options:
       heading_level: 3
 
-A Method family that runs a sequence of Plans documents that sequence on its own page. QHD's augmented-Lagrangian layer and box refinement run one ordinary QHD Plan per round or level, each with `prepare` and `submit`. Each Plan draws its own random streams from one root seed, in the same way that `compare` seeds each Method. With `directory=...` these Runs are saved as they run. `resume_augmented_lagrangian` and `resume_box_refinement` continue an interrupted run. They reopen the unfinished Run with `load_run` and pass it the `progress` argument of the resume call ([QHD constrained problems and box refinement](algorithms/qhd_constrained.md)).
+## Methods that run a sequence of Plans
+
+A Method family that runs a sequence of Plans documents that sequence on its own page. The augmented-Lagrangian layer and box refinement of QHD (quantum Hamiltonian descent) run one ordinary QHD Plan per round or level, each with `prepare` and `submit`. Each Plan draws its own random streams from one root seed, in the same way that `compare` seeds each Method.
+
+With `directory=...` these Runs are saved as they run. `resume_augmented_lagrangian` and `resume_box_refinement` continue an interrupted run. They reopen the unfinished Run with `load_run` and pass it the `progress` argument of the resume call ([QHD constrained problems and box refinement](algorithms/qhd_constrained.md)).
 
 ## Entries on other pages
 
@@ -322,3 +333,9 @@ The `Method` base class and its hooks, `PreparedHandle`, and the Plan, Result an
 - <a id="nwqlib.problems.inputs.PhysicalScale"></a>[`PhysicalScale`][nwqlib.problems.inputs.PhysicalScale]
 - <a id="nwqlib.problems.inputs.PhysicalScale.as_float"></a>[`PhysicalScale.as_float`][nwqlib.problems.inputs.PhysicalScale.as_float]
 - <a id="nwqlib.problems.inputs.PhysicalScale.squared_as_float"></a>[`PhysicalScale.squared_as_float`][nwqlib.problems.inputs.PhysicalScale.squared_as_float]
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN 978-1-611973-35-8. [doi:10.1137/1.9781611973365](https://doi.org/10.1137/1.9781611973365)

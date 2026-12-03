@@ -15,9 +15,9 @@ from nwqlib.evidence.error_model import FramedFact
 class AnalysisOrigin(Record):
     """The analysis call that computed a Result, and its software versions.
 
-    A Result records it in `origin`. Loading a saved Result keeps the
-    original record and does not create a new one. The fields below are
-    read-only.
+    A [Result](../glossary.md#result) records it in `origin`. Loading a
+    saved Result keeps the original record and does not create a new one.
+    The fields below are read-only.
 
     Attributes:
         invocation_id: Unique identifier of this analysis call. It does not
@@ -83,12 +83,13 @@ def capture_analysis_origin(*, analyzer, method_id=None, dependencies=(), max_de
 
 @dataclass(frozen=True)
 class RunData:
-    """The measured data of a Run, as attached to its Result.
+    """The data a Run collected, as attached to its Result.
 
-    `result.data` and `run.data` return it. It shares the Run's immutable
-    observations, preparation records and arrays, so taking it copies no
-    array and builds no circuit, and it reevaluates no model. The fields
-    below are read-only.
+    `result.data` and `run.data` return it. It shares the immutable
+    observations, [preparation records](../glossary.md#preparation-record)
+    and arrays of the [Run](../glossary.md#run), so taking it copies no
+    array and builds no circuit. It reevaluates no model. The fields below
+    are read-only.
 
     Attributes:
         observations: Every observation the Run collected, as an
@@ -97,8 +98,10 @@ class RunData:
             each holding one recorded batch of outputs or the outputs of one
             trajectory point.
         trace: The [`ExecutionTrace`][nwqlib.execution.ExecutionTrace]: every
-            attempt, its status and the work counted against the limits,
-            failed and uncertain attempts included.
+            attempt, including failed and uncertain attempts, with its status
+            and the work counted against the limits. An uncertain attempt is
+            one whose outcome cannot be established
+            ([glossary](../glossary.md#uncertain)).
         receipts: The preparation records (`PreparedArtifact`) of the
             circuits and of the classical computations on this machine that
             the Method ran. Reading `RunData` builds none of them again.
@@ -144,11 +147,12 @@ class RunData:
 
 
 class Result(Record):
-    """The answer of a Method, with the Plan and measured data it came from.
+    """The answer of a Method, with the Plan and run data it came from.
 
     [`solve`][nwqlib.scientist.solve] and `Run.wait` return a Result, and
     [`load_result`][nwqlib.scientist.load_result] reopens a saved one. Each
-    Method returns its own Result type, and its fields hold the answer:
+    [Method](../glossary.md#method) returns its own Result type, and its
+    fields hold the answer:
 
     | Method | Result type | Answer | Unit |
     | --- | --- | --- | --- |
@@ -158,21 +162,30 @@ class Result(Record):
     | [`FixedGCIM`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIM] | [`FixedGCIMResult`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIMResult] | `eigenvalue` | The Problem's `unit` |
     | [`ADAPT`][nwqlib.algorithms.gcim.adapt.ADAPT] | [`ADAPTResult`][nwqlib.algorithms.gcim.adapt_records.ADAPTResult] | `eigenvalue` | The Problem's `unit` |
     | [`QFD`][nwqlib.algorithms.qfd.method.QFD] | [`QFDResult`][nwqlib.algorithms.qfd.records.QFDResult] | `eigenvalue` | The Problem's `unit` |
+    | [`QSCI`][nwqlib.algorithms.qsci.method.QSCI] | [`QSCIResult`][nwqlib.algorithms.qsci.records.QSCIResult] | `eigenvalue` | The Problem's `unit` |
     | [`LCHS`][nwqlib.algorithms.lchs.method.LCHS] | [`LCHSAnalysis`][nwqlib.algorithms.lchs.primary_records.LCHSAnalysis] | `solution` for the default `Solution`, `value` for a scalar output | The Problem's `unit` for `solution` |
     | [`QLS`][nwqlib.algorithms.qls.method.QLS] | [`QLSAnalysis`][nwqlib.algorithms.qls.primary_records.QLSAnalysis] | `x` for the default `Solution`, `value` for any output | The Problem's `unit` for `x` |
     | [`QHD`][nwqlib.algorithms.qhd.method.QHD] | [`QHDAnalysis`][nwqlib.algorithms.qhd.records.QHDAnalysis] | `candidate`, the observed grid point with the smallest objective, and `value`, the objective there | Coordinates of the variables for `candidate`, the Problem's `unit` for `value` |
 
     For another requested output, the Result type names the field that holds
     it, and [Choose a problem and output](../problems.md) gives its unit.
-    Each Result type states when its answer is unavailable. `print(result)` shows
-    the answer with its main conditions. `analyze` recomputes the Result
-    from the same data with other settings, `assess` compares it with an
-    accuracy criterion, `verify` runs a named check, `report` returns its
-    values as a dictionary and `save` writes it to a folder. The
-    Plan (`result.plan`) and run data (`result.data`) are attached to the
-    Result rather than stored in its fields, and `save` writes them with it.
+    Each Result type states when its answer is unavailable.
 
-    The fields below identify where the answer came from, and they are
+    `print(result)` shows the answer with its main conditions. A Result has
+    these functions:
+
+    - `analyze` recomputes the Result from the same data with other
+      settings.
+    - `assess` compares the Result with an accuracy criterion.
+    - `verify` runs a named check.
+    - `report` returns the Result's values as a dictionary.
+    - `save` writes the Result to a folder.
+
+    The [Plan](../glossary.md#plan) (`result.plan`) and the run data
+    (`result.data`) are attached to the Result rather than stored in its
+    fields. `save` writes them with it.
+
+    The fields below identify where the answer came from. They are
     read-only. A Method author's Result type sets them, as the [Run your own
     circuit](../own_circuit.md) guide shows.
 
@@ -187,7 +200,7 @@ class Result(Record):
             that this Result uses.
         facts: Error evidence that the Method attached, as
             [`FramedFact`][nwqlib.evidence.FramedFact] records, each stated
-            for its quantity, unit and scope. `assess` reads it.
+            for its quantity, unit and scope. The `assess` function reads it.
         origin: The [`AnalysisOrigin`][nwqlib.core.analysis.AnalysisOrigin]
             of the analysis, or `None` when it was not recorded.
     """
@@ -237,12 +250,12 @@ class Result(Record):
     def _attach(self, plan, data):
         """Attach the Plan and run data to a Result once, and return the Result.
 
-        A supported hook for Method authors ([Add a
+        This is a supported hook for Method authors ([Add a
         Method](../algorithm_protocol.md#supported-protected-extension-hooks)).
-        It checks that the Result names this Plan and these observations,
-        that every part of the observations it uses is in the data, and calls
-        `validate_plan` before attaching. It measures nothing and creates no
-        missing observation.
+        It checks that the Result names this Plan and these observations and
+        that every part of the observations that the Result uses is in the
+        data. It then calls `validate_plan` before attaching. It measures
+        nothing and creates no missing observation.
 
         Args:
             plan (Plan): The Plan the Result was computed from.
@@ -289,9 +302,9 @@ class Result(Record):
     def _validate_common_plan(self, plan, plan_type):
         """Check the Plan type, the Plan's content hash and the Method that analyzed the Result.
 
-        A supported hook for Method authors. Call it from `validate_plan`
-        before checking the Method's own relation between the Plan and the
-        Result ([Add a
+        This is a supported hook for Method authors. Call it from
+        `validate_plan` before checking the Method's own relation between the
+        Plan and the Result ([Add a
         Method](../algorithm_protocol.md#supported-protected-extension-hooks)).
 
         Args:
@@ -311,25 +324,25 @@ class Result(Record):
             raise ValueError("analysis origin differs from its configured Method")
 
     def analyze(self, **settings):
-        """Recompute the Result from the same measured data with other analysis settings.
+        """Recompute the Result from the same run data with other analysis settings.
 
         The Method analyzes the attached run data again and returns a new
-        Result, attached to the same Plan and data. Nothing is measured, and
-        this Result is unchanged. A loaded Result can be analyzed too. The
+        Result, attached to the same Plan and data. Nothing is measured.
+        This Result is unchanged. A loaded Result can be analyzed too. The
         settings a Method accepts are listed in its guide, for example
         `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
         `overlap_fail_prob` for Lanczos.
 
         Args:
-            **settings (object): Analysis settings of the Method. Omitted, the
-                analysis uses the original settings.
+            **settings (object): Analysis settings of the Method. When
+                settings are omitted, the analysis uses the original settings.
 
         Returns:
             result (Result): The new Result.
 
         Raises:
             ValueError: If no Plan or run data is attached, or if the Method
-                refuses a setting.
+                rejects a setting.
         """
         result = self.plan.method.analyze(self.plan, self.data, settings=settings)
         if not isinstance(result, Result):
@@ -347,30 +360,41 @@ class Result(Record):
         bound on the total error. The [Check accuracy and verify a
         result](../verification.md) guide explains the criteria.
 
+        `criterion`. The fields of `Accuracy` are:
+
+        - exactly one of `absolute_tolerance` and `relative_tolerance`
+        - `confidence`, default `0.95`
+        - `component`, `"total"` (the default) or `"sampling"`
+
+        These optional keywords can be added:
+
+        - `facts` gives error evidence (`FramedFact` records) that replaces
+          the Result's evidence of the same name.
+        - `reference` gives a `TargetReference` that supplies the target's
+          scale for a relative tolerance.
+        - `absolute_fallback` gives a positive absolute tolerance used when
+          that scale is unavailable or zero.
+
+        `assessment`. Its `status` is one of these values:
+
+        - `"PASS"` when every required error source has a supported bound
+          and together they meet the tolerance at the requested confidence
+        - `"INCONCLUSIVE"` when the bounds do not show the `"PASS"`
+          condition, for example because a bound exceeds the tolerance or a
+          source is unknown
+        - `"NOT_APPLICABLE"` for `component="sampling"` when the Method's
+          error model has no sampling source
+
         Args:
             **criterion (object): The criterion, given either as
                 `accuracy=Accuracy(...)` or by the fields of
-                [`Accuracy`][nwqlib.problems.records.Accuracy]: exactly one
-                of `absolute_tolerance` and `relative_tolerance`,
-                `confidence` (default `0.95`) and `component` (`"total"`,
-                the default, or `"sampling"`). The optional keyword `facts`
-                gives error evidence (`FramedFact` records) that replaces the
-                Result's evidence of the same name, `reference` gives a
-                `TargetReference` that supplies the target's scale for a
-                relative tolerance, `absolute_fallback` gives a positive
-                absolute tolerance used when that scale is unavailable or
-                zero.
+                [`Accuracy`][nwqlib.problems.records.Accuracy]. See
+                `criterion` above.
 
         Returns:
             assessment (ClaimAssessment): The
-                [`ClaimAssessment`][nwqlib.evidence.ClaimAssessment]. Its
-                `status` is `"PASS"` when every required error source has a
-                supported bound and together they meet the tolerance at the
-                requested confidence, `"INCONCLUSIVE"` when they do not show
-                it, for example because a bound exceeds the tolerance or a
-                source is unknown, and `"NOT_APPLICABLE"` for
-                `component="sampling"` when the Method's error model has no
-                sampling source.
+                [`ClaimAssessment`][nwqlib.evidence.ClaimAssessment]. See
+                `assessment` above.
 
         Raises:
             ValueError: If `accuracy` is given together with the individual
@@ -401,11 +425,12 @@ class Result(Record):
 
         The check is described by one options record of a type that the
         Method supports. It computes what the record names, at the cost the
-        record states, and only when called. Every built-in options type
-        returns `(receipt, facts)`. `receipt` records the check, its raw
-        values and the numerical calls it made, and `facts` is a tuple of
-        `FramedFact` records that cite `receipt`. The [Check accuracy and
-        verify a result](../verification.md) guide describes each check.
+        record states, and only when called. With every built-in options
+        type, `verify` returns `(receipt, facts)`. `receipt` is a record of
+        the check, its raw values and the numerical calls it made. `facts` is
+        a tuple of `FramedFact` records that cite `receipt`. The [Check
+        accuracy and verify a result](../verification.md) guide describes
+        each check.
 
         | Method | Options types |
         | --- | --- |
@@ -416,11 +441,11 @@ class Result(Record):
         | QLS | [`QLSVerification`][nwqlib.algorithms.qls.verification.QLSVerification] |
         | QCELS, SPE, RFE, RWPE | [`QPEVerification`][nwqlib.algorithms.qpe.records.QPEVerification] |
 
-        Except for `LCHSRefinement`, `facts` answers the checks that
-        `checks.verification_checks(result)` lists, and
+        Except for `LCHSRefinement`, `facts` holds the answers to the checks
+        that `checks.verification_checks(result)` lists, and
         [`Certificate.with_verification`][nwqlib.evidence.Certificate.with_verification]
-        attaches it with the same options. `LCHSRefinement` returns error
-        components of the output for `assess` instead.
+        attaches these `facts` with the same options. `LCHSRefinement`
+        returns error components of the output for `assess` instead.
 
         Args:
             checks (object): One options record from the table.
@@ -508,7 +533,7 @@ class Result(Record):
     def _summary_lines(self):
         """Return the first lines of `print(result)`, built from the values the Result holds.
 
-        A supported hook for Method authors ([Add a
+        This is a supported hook for Method authors ([Add a
         Method](../algorithm_protocol.md#supported-protected-extension-hooks)).
         An override must not measure, reanalyze, load arrays or recompute
         error evidence.
@@ -562,27 +587,32 @@ class Result(Record):
         The dictionary holds the printed summary and the JSON forms of the
         Plan, the Result, the attempt history, the observations, the
         preparation records, the manifests of the saved arrays, the forecast,
-        the Allocation and the iteration state of an adaptive Method. It
-        reads only the records the Result already holds. It loads no array, runs no check,
-        reassesses no accuracy, reanalyzes nothing and does not refresh a
-        Run. Each array manifest
-        comes with `available`, which says whether the array can be read,
-        without reading it. A probability observation shows its array
-        manifests and summary values. Each observation is listed with its
-        `content_id`, the content hash that `contribution_ids` name. The
-        records nested in an observation, such as its statistics, are listed
-        without their own content hashes, so the report computes none per
-        entry. The dictionary describes the Result, and it cannot be
-        loaded back. Save with `save`, and read a saved folder without
-        loading Method code with `nwqlib.saved_evidence.read_report`.
+        the Allocation and the iteration state of an adaptive Method.
+
+        Each array manifest comes with `available`, which says whether the
+        array can be read. The report sets it without reading the array. A
+        probability observation shows its array manifests and summary
+        values. Each observation is listed with its `content_id`, the
+        content hash that `contribution_ids` name. The records nested in an
+        observation, such as its statistics, are listed without their own
+        content hashes, so the report computes none per entry.
+
+        The report reads only the records the Result already holds. It loads
+        no array, runs no check, reassesses no accuracy, reanalyzes nothing
+        and does not refresh a Run.
+
+        The dictionary describes the Result and cannot be loaded back. Save
+        the Result with `save`. `nwqlib.saved_evidence.read_report` reads a
+        saved folder without loading Method code.
 
         Returns:
             report (dict): Keys `summary` (the printed summary), `plan`,
                 `result`, `trace` (the attempt history), `observations`,
                 `receipts` (the preparation records), `artifacts` (the
-                manifest and availability of each saved array), `forecast`, `allocation` and
-                `controller` (the iteration state of an adaptive Method).
-                Values that need run data are `None` when none is attached.
+                manifest and availability of each saved array), `forecast`,
+                `allocation` and `controller` (the iteration state of an
+                adaptive Method). Values that need run data are `None` when
+                none is attached.
 
         Examples:
             >>> from nwqlib import Eigenproblem, solve

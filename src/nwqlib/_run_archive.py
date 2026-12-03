@@ -203,8 +203,9 @@ def load_provenance(data):
 
 
 def _frontier(run, files):
-    """The active native specializations and backend data, never preparation or definition
-    history. Each native preparation replaces its specializations, so this row stays small.
+    """The active native specializations with the composites whose calls they serve (``_Frontier``) and the backend
+    data, never preparation or definition history. Each native preparation replaces its specializations, so this
+    row stays small.
     """
     state = run._state
     backend = state["backend_context"]
@@ -213,6 +214,7 @@ def _frontier(run, files):
     return dict(kind="frontier",
         specializations=[(key, files.write_instruction(f"specialization-{index}.qpy", value))
                          for index, (key, value) in enumerate(state["specializations"].items())],
+        composites=sorted(state["specializations"].composites),
         backend_data={key: value for key, value in backend.items() if key not in _TRANSIENT_BACKEND},
         noise_model=_save_noise(noise, files), noise_model_cached="noise_model" in backend)
 
@@ -448,15 +450,20 @@ def _load_caches(run, rows, files):
     later changes.
     """
     state, plan = run._state, run.plan
-    from nwqlib._prepared_execution import PreparedHandle, _admit_readout
+    from nwqlib._prepared_execution import PreparedHandle, _Frontier, _admit_readout
     lazy = []
     for key, data, _ in rows:
         kind = data["kind"]
         token = None
         if kind == "frontier":
-            state["specializations"] = {
-                (k[0], tuple(tuple(argument) for argument in k[1])): files.read_instruction(name)
-                for k, name in data["specializations"]}
+            # Run folders of this format written before the row listed its
+            # composites, such as saved hardware Runs, still restore every gate.
+            # Without the list no composite placeholder counts as held
+            # (``_circuit_memory``), so the next circuit's memory check charges
+            # each placeholder in full, an upper bound.
+            state["specializations"] = _Frontier(
+                (((k[0], tuple(tuple(argument) for argument in k[1])), files.read_instruction(name))
+                 for k, name in data["specializations"]), data.get("composites", ()))
             state["backend_context"].update(data["backend_data"])
             if data["noise_model"] is not None:
                 # AerBackend binds a caller-owned model without copying it, so the

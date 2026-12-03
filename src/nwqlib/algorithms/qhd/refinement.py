@@ -28,6 +28,14 @@ that matter here are the Dirichlet interior grid,
 for classical execution, ``theory_flavor="schrodinger"``. An error or distance
 is the infinity-norm distance of the best point from the continuous
 minimizer.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from fractions import Fraction
@@ -1769,24 +1777,32 @@ def refine_box(
     progress=None,
     directory=None,
 ):
-    """Refine the box of an optimization problem by repeated QHD solves, following Wu et al. arXiv:2605.12066v1, Sec. V.
+    """Refine the box of an optimization problem by repeated QHD solves, following Wu et al. (2026), Sec. V.
 
     `refine_box(problem, qhd=QHD(...), options=BoxRefinement())` solves level z as one
-    QHD Plan on its box `B_z`, as `options.scaling` maps the box to a QHD problem. Each
-    level reports a point by `options.point_rule` and records the original objective
-    evaluated in the level's coordinates. For the search model this is the transformed
-    expression `F(a + D u)` evaluated at the chosen unit point, before rounding its
-    affine image for display. From the level's marginals it keeps an index interval on
-    every axis that holds the conditional mass `options.mass_threshold`, records the
-    joint mass bound and, when the result has joint observations, the directly computed
-    joint mass, and forms `B_{z+1}` from the cells of the kept intervals. The best point
-    is the reported point with the least recorded relative objective F - C, the earlier
-    level on ties, where C is one exact constant for the whole refinement. It is the
-    best of the reported level points, which are grid points or, under
-    `point_rule="mode_or_mean"`, off-grid conditional means, and nothing establishes
-    that it is a continuous or global optimum. The guide's
-    [box refinement](../../algorithms/qhd.md#box-refinement) section explains each
-    rule and its evidence.
+    QHD [Plan](../../glossary.md#plan) on its box `B_z`, as `options.scaling` maps the
+    box to a QHD problem. The search model and the physical model of
+    [`BoxRefinement`][nwqlib.algorithms.qhd.refinement_records.BoxRefinement] are the
+    two values of `options.scaling`.
+
+    Each level reports a point by `options.point_rule` and records the original
+    objective F evaluated in the level's coordinates. For the search model this is the
+    transformed expression `F(a + D u)` evaluated at the chosen unit point, before
+    rounding its affine image for display.
+
+    From its marginals, the level keeps an index interval on every axis that holds the
+    conditional mass `options.mass_threshold`. It records the joint mass bound
+    and, when the result has joint observations, the directly computed joint mass. It
+    forms `B_{z+1}` from the cells of the kept intervals.
+
+    The best point is the reported point with the least recorded relative objective
+    F - C, the earlier level on ties, where C is one exact constant for the whole
+    refinement. It is the best of the reported level points, which are grid points or,
+    under `point_rule="mode_or_mean"`, off-grid conditional means. Nothing establishes
+    that it is a continuous or global optimum.
+
+    The guide's [box refinement](../../algorithms/qhd.md#box-refinement) section
+    explains each rule and its evidence.
 
     Args:
         problem (Optimization): Objective, ordered variables and the initial box.
@@ -1796,16 +1812,17 @@ def refine_box(
         options (BoxRefinement): Refinement options, including the scaling.
         execution (str | None): `"quantum"` (the default) or `"classical"`, as for
             `nwqlib.solve`.
-        shots (int | None): Shots per level, or None for exact readout.
+        shots (int | None): Shots per level, or None for exact readout, that is, without
+            shot sampling, subject to numerical rounding.
         backend (object | None): Backend of every level Run, as for `nwqlib.solve`.
         seed (int | None): Nonnegative seed of a `numpy.random.SeedSequence`. Each level
             plans with its own spawned child, as `nwqlib.compare` seeds the Plans it
             compares.
         limits (ExecutionLimits | None): Cumulative limits of the whole refinement. Each
             level Run receives what the earlier levels left. None uses the
-            ExecutionLimits defaults. On a backend that may charge, unset
-            circuit and shot budgets become 512 and 1,000,000 for the whole
-            refinement.
+            ExecutionLimits defaults. On a backend that may charge for its circuits
+            and shots, an unset circuit budget becomes 512 and an unset shot budget
+            becomes 1,000,000 for the whole refinement.
         progress (object | None): Progress callback of every level Run, as for
             `nwqlib.solve`.
         directory (str | Path | None): A new directory for a saved refinement that
@@ -1819,34 +1836,49 @@ def refine_box(
             `problem` the original problem, which `save` stores.
 
     Stops:
-        Before each level, refinement stops at `max_levels` levels, an unchanged box, a
-        box at its width floor (for the physical model also a box that the grid
-        rejects), `max_no_improve` levels without a strict decrease of the best relative
-        objective, or remaining limits that cannot cover a level, checked in this order.
-        With `options.stall_split="best_region"` a level whose next box equals its box,
+        Before each level, refinement stops at any of these conditions, checked in this
+        order:
+
+        1. `max_levels` levels
+        2. an unchanged box
+        3. a box at its width floor, or for the physical model also a box that the grid
+           rejects
+        4. `max_no_improve` levels without a strict decrease of the best relative
+           objective
+        5. remaining limits that cannot cover a level
+
+        With `options.stall_split="best_region"`, a level whose next box equals its box,
         and which is not the last of `max_levels`, is split instead of stopping the
-        refinement while fewer than `max_splits` splits have been made, and the next
-        level solves the chosen region. A split is made only when the next level could
-        run, decided before any score or read for it. When the no-improvement count
-        after this level reaches `max_no_improve`, or the limits left after this level
-        cannot cover one, the level records no split and the refinement stops with
-        `no_improvement` or `budget_exhausted`, without a valley search. Otherwise the
-        level looks for a resolved valley. Without one it stops with `box_unchanged`,
-        and when neither region that a split at the valley can keep passes the width
-        floor it stops with `width_floor`. When only one of the two regions fails the
-        width floor and the split keeps it, the refinement stops with `width_floor`
-        after the split. The no-improvement count continues across a split. An unchanged
-        box after the last split stops with `split_limit`. A stalled level that does not
-        split records why in `RefinementLevel.split_declined`. A split budget on a
-        periodic grid raises ValueError before the first level, since one cut does not
-        divide a periodic axis into two regions. A level whose tables show no variation
-        or no resolvable variation, whose planning or Run raises, or whose result has no
-        valid point also stops it, and completed levels are kept for every one of these
-        stops. These stops end the refinement and never lead to a split. When the grid
-        rejects the first box, or the planning or Run of the first level raises, nothing
-        has completed, and the original exception propagates. An exception from the
-        refinement's own evaluation of a solved level, such as a nonreal objective value
-        at the reported grid point, propagates.
+        refinement while fewer than `max_splits` splits have been made. The next level
+        solves the chosen region. A split is made only when the next level could run,
+        decided before any score or read for it. Such a level is handled as follows:
+
+        - When the no-improvement count after this level reaches `max_no_improve`, or
+          the limits left after this level cannot cover one, the level records no split
+          and the refinement stops with `no_improvement` or `budget_exhausted`, without a
+          valley search.
+        - Otherwise the level looks for a resolved valley. Without one it stops with
+          `box_unchanged`.
+        - When neither region that a split at the valley can keep passes the width
+          floor, it stops with `width_floor`.
+        - When only one of the two regions fails the width floor and the split keeps it,
+          the refinement stops with `width_floor` after the split.
+
+        The no-improvement count continues across a split. An unchanged box after the
+        last split stops with `split_limit`. A stalled level that does not split records
+        why in `RefinementLevel.split_declined`. A split budget on a periodic grid raises
+        ValueError before the first level, since one cut does not divide a periodic axis
+        into two regions.
+
+        A level also stops the refinement when its tables show no variation or no
+        resolvable variation, when its planning or Run raises, or when its result has no
+        valid point. Completed levels are kept for every one of these stops. These stops
+        end the refinement and never lead to a split.
+
+        When the grid rejects the first box, or the planning or Run of the first level
+        raises, nothing has completed, and the original exception propagates. An
+        exception from the refinement's own evaluation of a solved level, such as a
+        nonreal objective value at the reported grid point, propagates.
 
     Raises:
         ValueError: If the options ask for what the QHD configuration cannot carry out,
@@ -1858,16 +1890,20 @@ def refine_box(
     Point rules:
         Each level reads the rule's grid point. For `mode_or_mean` it compares F at that
         point with F at the valid-mass mean position of the level's own coordinates.
-        Refinement compares its points by F - C and reports F, both of which each level
-        reads from its stored tables at a grid point and evaluates term by term at an
-        off-grid mean. C is the constant term of the first level's decomposition, so an
-        additive constant of F leaves every comparison unchanged when the constant and
-        every coefficient of F are exact SymPy numbers, while F itself can round the
-        objective's variation away next to a large constant. A physical level takes F at
-        its grid coordinate or mean. A search-model level takes `F(a + D u)` at the unit
-        point u, for exact coefficients F at the exact affine image of u, and records u
-        as `RefinementLevel.unit_point`. Its reported point is that image rounded once,
-        a display value.
+
+        Refinement compares its points by F - C and reports F. Each level reads both
+        from its stored tables at a grid point and evaluates them term by term at an
+        off-grid mean.
+
+        C is the constant term of the first level's decomposition. An additive constant
+        of F therefore leaves every comparison unchanged when the constant and every
+        coefficient of F are exact SymPy numbers. F itself can round the objective's
+        variation away next to a large constant.
+
+        A physical level takes F at its grid coordinate or mean. A search-model level
+        takes `F(a + D u)` at the unit point u, for exact coefficients F at the exact
+        affine image of u, and records u as `RefinementLevel.unit_point`. Its reported
+        point is that image rounded once, a display value.
 
     Initial state:
         Every level plans its level problem with `qhd`, so `QHD.initial_state` is read
@@ -1881,16 +1917,21 @@ def refine_box(
     Levels and seeds:
         Each level plans from its own child of `SeedSequence(seed)` and runs its Plan
         with `prepare` and `submit`, as `solve` runs a Plan. This function runs a sequence
-        of QHD Plans and is not a Method. It never retries a level.
+        of QHD Plans and is not a [Method](../../glossary.md#method). It never retries a
+        level.
 
     Saved refinements:
-        With `directory` every level Run is saved under `levels/<z>/run/`, each level
-        writes its table-stage data once to `levels/<z>/tables.json`, and the outer
-        record, the file `controller.json` with the arguments and the completed levels,
-        is rewritten after each completed level and once more at the end, so that
-        `resume_box_refinement` can continue an interrupted refinement. The outer record
-        stores the configuration of the backend of every level Run, and the model of a
-        noisy Aer backend is saved once in the directory.
+        With `directory`, the refinement saves these files, so that
+        `resume_box_refinement` can continue an interrupted refinement:
+
+        - every level [Run](../../glossary.md#run), under `levels/<z>/run/`
+        - the table-stage data of each level, written once to `levels/<z>/tables.json`
+        - the outer record, the file `controller.json` with the arguments and the
+          completed levels, rewritten after each completed level and once more at the
+          end
+
+        The outer record stores the configuration of the backend of every level Run, and
+        the model of a noisy Aer backend is saved once in the directory.
 
     Examples:
         The minimizer of `(x - 3/10)**2` on `[-1, 1]` is not a grid point of the first
@@ -1938,37 +1979,40 @@ def resume_box_refinement(directory, *, backend, progress=None, end_at_unfinisha
     """Continue an interrupted refinement of `refine_box(..., directory=...)`, or return it when it has ended.
 
     Pass the directory and the backend of the original call. The directory's outer
-    record (`controller.json`) names the problem, the QHD configuration, the options, execution, shots, root
-    entropy, cumulative limits and backend configuration of the refinement, and holds
-    its completed levels. As in `resume_augmented_lagrangian`, `backend` must have the
-    saved configuration, a noisy Aer run gets the noise model saved in the directory
-    attached to a copy of `backend`, and another backend raises ValueError before any work.
-    The expressions rebuilt from `problem.pickle` must match the saved objective
-    and ordered variables, as in `resume_augmented_lagrangian`, or ValueError is raised
-    before any level Result is read or the refinement advances. Each completed level's
-    Result is read from its Run with `load_run`. The directory is read as `refine_box`
+    record (`controller.json`) names the problem, the QHD configuration, the options,
+    execution, shots, root entropy, cumulative limits and backend configuration of the
+    refinement, and holds its completed levels.
+
+    These rules are the same as in `resume_augmented_lagrangian`:
+
+    - `backend` must have the saved configuration, and another backend raises
+      ValueError before any work.
+    - A noisy Aer run gets the noise model saved in the directory attached to a copy of
+      `backend`.
+    - The expressions rebuilt from `problem.pickle` must match the saved objective and
+      ordered variables, or ValueError is raised before any level Result is read or the
+      refinement advances.
+
+    Each completed level's [Result](../../glossary.md#result) is read from its
+    [Run](../../glossary.md#run) with `load_run`. The directory is read as `refine_box`
     wrote it, and edits are not detected
     ([Saved folders are read-only](../../saved_evidence.md#saved-folders-are-read-only)).
+
     The refinement then continues from its last completed level with the state that the
-    uninterrupted
-    run had there. The level in progress reads its saved unscaled tables and their
-    evaluation count instead of evaluating its tables again, and the refinement's
-    constant C comes from the first level's saved data when it is rational. A level
-    whose Run exists continues that Run with `load_run(...).wait()`, and no level gets a
-    second Run. When that Run cannot finish without new work, because the interruption
-    stopped a local measurement or classical evolution whose outcome
+    uninterrupted run had there. The level in progress reads its saved unscaled tables
+    and their evaluation count instead of evaluating its tables again. The refinement's
+    constant C comes from the first level's saved data when it is rational.
+
+    A level whose Run exists continues that Run with `load_run(...).wait()`, and no
+    level gets a second Run. When that Run cannot finish without new work, because the
+    interruption stopped a local measurement or classical evolution whose outcome
     nothing can retrieve, its error propagates with a note, and the outer record keeps
-    its saved levels unchanged. An interrupted local preparation stops resume in the same
-    way, because resume makes no new preparation. To prepare it again, open the Run of
-    that level under the directory with `load_run`, call
-    `run.resume(rebuild_preparations=True)` and resume again. With
-    `end_at_unfinishable=True` the refinement
-    instead ends there with `inner_failed`, keeps its completed levels and records the
-    Run's error as the failure. This option handles an unfinishable continuation after a
-    Run has reopened. A Run folder whose run-log header was never written fails during
-    reopening and is not handled by `end_at_unfinishable`. Reopening does not remove or
-    recreate that folder. Before a completed level exists, an inner failure still
-    propagates.
+    its saved levels unchanged. An interrupted local preparation stops this function in
+    the same way, because this function makes no new preparation. To prepare it again:
+
+    1. Open the Run of that level under the directory with `load_run`.
+    2. Call `run.resume(rebuild_preparations=True)`.
+    3. Call `resume_box_refinement` again.
 
     A directory whose refinement has ended returns its result, with the level Results
     read from their Runs and the problem from `problem.pickle` attached, and plans,
@@ -1981,21 +2025,29 @@ def resume_box_refinement(directory, *, backend, progress=None, end_at_unfinisha
     `load_run` stays counted, so on a quantum run `circuit_preparations` of that level and
     of the total is one higher than in an uninterrupted run.
 
+    `end_at_unfinishable`. With `end_at_unfinishable=True` the refinement instead ends
+    with `inner_failed` at a level whose Run cannot finish without new work, keeps its
+    completed levels and records the Run's error as the failure. This option handles a
+    Run that has reopened but cannot finish without new work. Before a completed level
+    exists, an inner failure still propagates.
+
+    A Run folder whose [run-log](../../glossary.md#run-log) header was never written
+    fails during reopening and is not handled by `end_at_unfinishable`. Reopening does
+    not remove or recreate that folder.
+
     Args:
         directory (str | Path): The directory of `refine_box(..., directory=...)`.
         backend (object): The backend of the original call, whose configuration the
             directory stores. None stands for `AerBackend()` under quantum execution, as
-            in the original call. For a noisy Aer refinement in a new process,
+            in the original call. For a noisy Aer refinement in a new process, pass
             `AerBackend(noise_model_id=...)` with the `noise_model_id` of the original
-            backend, which the error for another backend names.
+            backend. The error for another backend names that `noise_model_id`.
         progress (object | None): Progress callback of the level Runs that this call
             creates or continues, as for `nwqlib.solve`.
         end_at_unfinishable (bool): Default `False`, which raises the Run's error and
-            leaves the directory as it is for a later resume. True ends the refinement
-            with `inner_failed` at a level whose Run cannot finish without new work. It
-            handles an unfinishable continuation after a Run has reopened, not a Run
-            folder whose run-log header was never written, which fails during reopening.
-            Before a completed level exists, an inner failure still propagates.
+            leaves the directory as it is for a later resumption. True ends the
+            refinement with `inner_failed` at a level whose Run cannot finish without new
+            work. See `end_at_unfinishable` above.
 
     Returns:
         result (BoxRefinementResult): The refinement, as `refine_box` returns it.
@@ -2134,12 +2186,14 @@ def load_box_refinement(path):
     """Load a saved standalone refinement without planning, objective evaluation or measurement.
 
     `load_box_refinement(path)` reads the directory that `BoxRefinementResult.save`
-    wrote and returns a `BoxRefinementResult` with its problem and level Results
-    attached. The SymPy reader resolves SymPy classes only and compares the rebuilt
-    expressions with their stored descriptions. The attached problem and each
-    completed level’s Result and Plan must match the refinement record. Each level
-    Plan describes its own objective and coordinate box. Results load through
-    `load_result`. No backend is needed.
+    wrote and returns a `BoxRefinementResult` with its problem and level
+    [Results](../../glossary.md#result) attached. No backend is needed.
+
+    Loading resolves SymPy classes only and compares the rebuilt expressions with their
+    stored descriptions. The attached problem and each completed level's Result and
+    [Plan](../../glossary.md#plan) must match the refinement record. Each level Plan
+    describes its own objective and coordinate box. Results load through
+    `load_result`.
 
     Args:
         path (str | Path): The directory that `BoxRefinementResult.save` wrote.

@@ -40,7 +40,7 @@ class ClassicalValue(Record):
 
     Build it as `ClassicalValue(name="bits", dtype="bits", width=2)` and pass it
     in `classical=` of a [`Program`][nwqlib.ir.records.Program]. `name` and
-    `dtype` are required. Bits have a positive width, and the other types have
+    `dtype` are required. Bits have a positive width. The other types have
     none.
 
     Attributes:
@@ -73,14 +73,19 @@ class QuantumPort(Record):
     Build it as `QuantumPort(name="system", width=2)` and pass it in `quantum=`
     of a [`BlockSignature`][nwqlib.ir.records.BlockSignature]. `name` and `width`
     are required. A call maps each port, in signature order, to a register that
-    no other port of the call uses. The zero state counts as coherent. A
-    `"unitary"` effect keeps the register's coherence epoch (the generation
-    counter that `StateClaim` defines) but clears a known zero state, and
-    `"preserve"` promises that the
-    state is restored exactly. A `"zero"` or `"coherent"` output asserts a newly
-    prepared state, which the block's implementation must guarantee. An
-    `"unknown"` effect makes the Program not ready and cannot satisfy a later
-    state requirement.
+    no other port of the call uses. The zero state counts as coherent.
+
+    The effects that `ensures` declares are these:
+
+    - A `"unitary"` effect keeps the register's coherence epoch (the
+      generation counter that `StateClaim` defines) but clears a known zero
+      state.
+    - `"preserve"` promises that the state is restored exactly.
+    - A `"zero"` or `"coherent"` output asserts a newly prepared state, which
+      the block's implementation must guarantee.
+    - An `"unknown"` effect makes the Program not ready
+      ([`Readiness`][nwqlib.ir.records.Readiness]) and cannot satisfy a later
+      state requirement.
 
     Attributes:
         name: Required. Port name.
@@ -105,10 +110,11 @@ class BlockSignature(Record):
     `BlockSignature(name="h", target=source, quantum=(QuantumPort(name="system", width=1),))`,
     and pass it in `signatures=` of a [`Program`][nwqlib.ir.records.Program].
     `name` and `target` are required. A
-    [`BlockCall`][nwqlib.ir.records.BlockCall] names the signature, and the
-    selected definition bound to it supplies the action, its declared costs and the
-    circuit constructor. The signature declares an interface. It does not prove
-    that an implementation performs the action.
+    [`BlockCall`][nwqlib.ir.records.BlockCall] names the signature. The
+    [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition] bound to
+    it supplies the action, its declared costs and the circuit constructor.
+    The signature declares an interface. It does not prove that an
+    implementation performs the action.
 
     Attributes:
         name: Required. Signature name, used by block calls and by the selected
@@ -185,8 +191,9 @@ class Parallel(Record):
     """Runs block calls concurrently on disjoint registers and joins them.
 
     Build it as `Parallel(children=("call_a", "call_b"))`. Every child must be a
-    direct block call whose ports declare `"unitary"` or `"preserve"`. Children that
-    share registers, and classical work or lifetime changes, are rejected. Use
+    direct block call whose ports declare `"unitary"` or `"preserve"`. Children
+    that share registers are rejected, and so are classical work and lifetime
+    changes. Use
     [`Sequence`][nwqlib.ir.records.Sequence] for serial order.
 
     Attributes:
@@ -222,7 +229,8 @@ class BlockCall(Record):
 
     Build it as `BlockCall(signature="h", ports=(PortMap(port="system", wire="q"),))`.
     `signature` is required. Each register is used by one port only. The call
-    names the signature, not an implementation. The selected definition bound to
+    names the signature, not an implementation. The
+    [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition] bound to
     that signature supplies the action, declared costs and circuit constructor.
 
     Attributes:
@@ -241,15 +249,17 @@ class BlockCall(Record):
 
 
 class StateClaim(Record):
-    """Claims that a register is still in a given coherent epoch. Measurement and reset start a new epoch.
+    """Claims that a register is still in a given coherent epoch.
 
     Use it in `claims=` of a [`CoherentRegion`][nwqlib.ir.records.CoherentRegion].
+    Measurement and reset start a new epoch.
+
     An epoch numbers the coherence generations of one register. The first
     allocation starts it at 0. Every measurement, reset, release, reallocation
     and block port that promises a newly prepared zero or coherent output adds
     one, to the register it acts on and to every register correlated with it. A
-    claim therefore names one specific coherent state, and a claim written
-    before a measurement no longer matches after it.
+    claim therefore names one specific coherent state. A claim written before a
+    measurement no longer matches after it.
     [Program checks](../development/program_checks.md) gives the full rules.
 
     Attributes:
@@ -296,9 +306,10 @@ class Allocate(Record):
 
 
 class Release(Record):
-    """Discards a register. Its quantum state cannot be used after this point.
+    """Discards a register.
 
-    Build it as `Release(wire="q")`.
+    Its quantum state cannot be used after this point. Build it as
+    `Release(wire="q")`.
 
     Attributes:
         wire: Required. Register name.
@@ -310,10 +321,10 @@ class Release(Record):
 
 
 class Measure(Record):
-    """Measures a whole register in the computational basis into a classical bits value. The register stays allocated in a new epoch.
+    """Measures a whole register in the computational basis into a classical bits value.
 
-    Build it as `Measure(wire="q", result="bits")`. `wire` and `result` are
-    required.
+    The register stays allocated in a new epoch. Build it as
+    `Measure(wire="q", result="bits")`. `wire` and `result` are required.
 
     Attributes:
         wire: Required. Register name.
@@ -341,9 +352,10 @@ class Reset(Record):
 
 
 class Branch(Record):
-    """Chooses between two bodies on a classical value. Both paths are checked.
+    """Chooses between two bodies on a classical value.
 
-    Build it as `Branch(condition="flag", when_true="a", when_false="b")`. Every
+    Both paths are checked. Build it as
+    `Branch(condition="flag", when_true="a", when_false="b")`. Every
     argument is required. After the branch, a register state or classical value
     is available only as far as both paths make it available.
 
@@ -363,11 +375,11 @@ class Branch(Record):
 class ClassicalStage(Record):
     """A classical computation inside the quantum job or outside it (`boundary="host"`).
 
-    The check runs no code. Build it with keyword arguments, for example
+    Build it with keyword arguments, for example
     `ClassicalStage(implementation=source, inputs=("bits",), outputs=("value",))`.
     `implementation` is required. A stage with `boundary="host"` requires
     every register to be released first and can name the classical routine
-    (`SelectedKernel`) that runs it.
+    (`SelectedKernel`) that runs it. The check runs no code.
 
     Attributes:
         implementation: Required. Versioned Source of the computation.
@@ -424,9 +436,10 @@ class AdaptiveLoop(Record):
 
 
 class MetadataRef(Record):
-    """A reference to method metadata attached to a setting, in a format the method defines. It is never decoded by the check.
+    """A reference to method metadata attached to a setting, in a format the method defines.
 
-    Build it as `MetadataRef(format=source, data=input_ref)`. Both arguments are
+    It is never decoded by the check. Build it as
+    `MetadataRef(format=source, data=input_ref)`. Both arguments are
     required.
 
     Attributes:
@@ -463,11 +476,15 @@ class RangeAxis(Record):
     Build it as `RangeAxis(parameter="k", start=0, stop=8)` and pass it in
     `axes=` of a [`MeasurementBatch`][nwqlib.ir.records.MeasurementBatch], which
     combines every setting with every value. `parameter`, `start` and `stop` are
-    required. The axis takes every value of its grid, so neither a setting of
-    the batch nor the Program's bindings may bind its parameter, and the
-    Program's structural check refuses such a binding. One point is chosen
-    with [`Program.select_experiment`][nwqlib.ir.records.Program.select_experiment],
-    and a one-value axis such as `RangeAxis(parameter="k", start=3, stop=4)`
+    required.
+
+    The axis takes every value of its grid, so neither a setting of the batch
+    nor the Program's bindings may bind its parameter. The Program's
+    structural check rejects such a binding.
+
+    One point is chosen with
+    [`Program.select_experiment`][nwqlib.ir.records.Program.select_experiment].
+    A one-value axis such as `RangeAxis(parameter="k", start=3, stop=4)`
     fixes one axis while the others vary.
 
     Attributes:
@@ -496,16 +513,20 @@ ObservationKind = Literal["counts", "pauli_expectation", "probabilities", "estim
 
 
 class MeasurementBatch(Record):
-    """Independent experiments that share one body. No quantum or classical state passes between them.
+    """Independent experiments that share one body.
 
-    Build it with keyword arguments, for example
+    No quantum or classical state passes between them. Build it with keyword
+    arguments, for example
     `MeasurementBatch(body="experiment", settings=(setting,), repetitions=1, observation_kind="counts")`.
-    `body` and `settings` are required. The settings are combined with the range
-    axes. A requirement that depends on an axis value keeps the Program not ready
-    until one experiment is selected and bound
+    `body` and `settings` are required.
+
+    The settings are combined with the range axes. A requirement that depends
+    on an axis value keeps the Program not ready until one experiment is
+    selected and bound
     ([`Program.select_experiment`][nwqlib.ir.records.Program.select_experiment]).
-    [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit] builds one circuit of the body, not its repetitions. Every
-    register the body allocates must be released at its end.
+    [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit] builds one circuit
+    of the body, not its repetitions. Every register the body allocates must
+    be released at its end.
 
     Attributes:
         body: Required. Definition ID of the shared body.
@@ -513,9 +534,10 @@ class MeasurementBatch(Record):
         axes: Default `()`. [`RangeAxis`][nwqlib.ir.records.RangeAxis] ranges.
         scope: Default `"independent_experiments"`, the only accepted value.
         repetitions: Default `None`. Independent runs of the body, an integer or
-            an [`ExprRef`][nwqlib.ir.expressions.ExprRef]. `None` leaves the
-            planning requirement unknown. Preparing a batch whose observation
-            kind is an exact readout requires 1.
+            an [`ExprRef`][nwqlib.ir.expressions.ExprRef]. A `None` value
+            leaves the planning requirement unknown. Preparing a batch whose
+            observation kind is an exact readout requires 1. An exact readout
+            is computed without shot sampling, subject to numerical rounding.
         observation_kind: Default `None`. For the innermost batch, `"counts"` for
             sampled counts, `"pauli_expectation"` or `"probabilities"` for exact
             statistics, `"estimated_observable"` for a provider estimate, or
@@ -546,9 +568,10 @@ Node = Annotated[
 
 
 class Definition(Record):
-    """One node of a Program with its ID. Nodes refer to each other by ID, so a shared body is stored once.
+    """One node of a Program with its ID.
 
-    Build it as `Definition(id="main", node=Sequence(children=(...)))` and pass it
+    Nodes refer to each other by ID, so a shared body is stored once. Build
+    it as `Definition(id="main", node=Sequence(children=(...)))` and pass it
     in `definitions=` of a [`Program`][nwqlib.ir.records.Program]. Both arguments
     are required.
 
@@ -607,24 +630,32 @@ class Program(Record):
 
     Build it with keyword arguments and use it in a
     [`SelectedConstruction`][nwqlib.blocks.records.SelectedConstruction].
-    `root` and `definitions` are required. Every node is a
-    [`Definition`][nwqlib.ir.records.Definition] with an ID, and nodes refer to
-    each other by ID, so a shared body is stored once however often it runs, and
-    the checking work grows with its distinct contexts rather than its run
-    count. The root starts with no allocated registers or classical values.
-    Registers still allocated at the end of the root stay available to
-    code that uses the quantum output, while the body of a measurement batch must
-    release its registers. Construction runs the full structural check of the
-    declared effects, so an illegal lifecycle or a graph over its limits is
-    rejected before anything uses the Program. Unresolved requirements, such as
-    an unbound width, do not reject it but make it not ready.
+    `root` and `definitions` are required.
+
+    Every node is a [`Definition`][nwqlib.ir.records.Definition] with an ID.
+    Nodes refer to each other by ID, so a shared body is stored once however
+    often it runs, and the checking work grows with its distinct contexts
+    rather than its run count.
+
+    The root starts with no allocated registers or classical values.
+    Registers still allocated at the end of the root stay available to code
+    that uses the quantum output. The body of a measurement batch must
+    release its registers.
+
+    Construction runs the full structural check of the declared effects, so
+    an illegal lifecycle or a graph over its limits is rejected before
+    anything uses the Program. A Program with unresolved requirements, such
+    as an unbound width, is not rejected but is not ready
+    ([`Readiness`][nwqlib.ir.records.Readiness]).
 
     One Program is the single description of a construction that the structural
     check, resource estimate, circuit building and readout all read, so a cost, a
     circuit and a readout cannot describe different constructions. Its content
-    hash covers every table, binding and limit. [Run your own circuit](../own_circuit.md)
-    builds a Program around a supplied circuit, and
-    [Describe a circuit as a Program](../ir.md) explains the nodes.
+    hash covers every table, binding and limit.
+
+    [Run your own circuit](../own_circuit.md) builds a Program around a
+    supplied circuit, and [Describe a circuit as a Program](../ir.md) explains
+    the nodes.
 
     Attributes:
         root: Required. Definition ID of the root node.
@@ -695,11 +726,13 @@ class Program(Record):
     def check_readiness(self) -> Readiness:
         """Return the result of this Program's structural check.
 
-        The check runs once per Program object, when it is built, and its result is
-        kept for later calls. Copies and unpickled Programs check again on first
-        use. It covers every concrete rule and lists unresolved requirements as
-        blockers. `expression_evaluations + lifecycle_steps` of the result is the
-        checking work it measured.
+        The check covers every concrete rule and lists unresolved requirements
+        as blockers. `expression_evaluations + lifecycle_steps` of the result
+        is the checking work it counted.
+
+        The check runs once per Program object, when it is built, and its
+        result is kept for later calls. Copies and unpickled Programs check
+        again on first use.
 
         Returns:
             readiness (Readiness): The result of the check.
@@ -736,14 +769,15 @@ class Program(Record):
     def select_experiment(self, batch_id: str, setting_index: int, **axis_values):
         """Return a Program for one experiment of a measurement batch, without expanding any range or product.
 
-        The returned Program's root is the batch with the one selected setting and
-        no axes. It keeps every definition that batch depends on, every global
-        constraint and the register layout, and the selected values also bind the
-        global constraints. It creates no observation or execution ID, because the
-        original Program identifies the whole source graph. Use it before
-        [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit], which builds the
-        circuit of one static experiment, a Program that describes exactly one
-        circuit.
+        Use it before [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit],
+        which builds the circuit of one fixed experiment, a Program that
+        describes exactly one circuit.
+
+        The returned Program's root is the batch with the one selected setting
+        and no axes. It keeps every definition that batch depends on, every
+        global constraint and the register layout. The selected values also
+        bind the global constraints. It creates no observation or execution ID,
+        because the original Program identifies the whole source graph.
 
         Args:
             batch_id (str): Definition ID of the measurement batch.

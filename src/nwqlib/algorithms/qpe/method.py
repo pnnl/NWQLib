@@ -26,10 +26,30 @@ The size formulas passed to ``_QPEMethod._admit`` are checked against the
 limits before the work they describe. They are allowances in
 scalar-operation and byte units, not measured CPU time or memory
 (docs/CODE_TOUR.md, "Byte and work budgets").
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Ding, Z., & Lin, L. (2023). Even Shorter Quantum Circuit for Phase Estimation on
+    Early Fault-Tolerant Quantum Computers with Applications to Ground-State Energy
+    Estimation. PRX Quantum, 4(2), 020331. arXiv:2211.11973v2
+    doi:10.1103/PRXQuantum.4.020331
+
+    Granade, C., & Wiebe, N. (2022). Using random walks for iterative phase estimation.
+    arXiv:2208.04526v1
+
+    Kshirsagar, R., Katabarwa, A., & Johnson, P. D. (2024). On proving the robustness of
+    algorithms for early fault-tolerant quantum computers. Quantum, 8, 1531.
+    arXiv:2209.11322v3 doi:10.22331/q-2024-11-20-1531
+
+    Wan, K., Berta, M., & Campbell, E. T. (2022). Randomized quantum algorithm for
+    statistical phase estimation. Physical Review Letters, 129, 030503.
+    arXiv:2110.12071v2
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
-from nwqlib.algorithms._eigen_inputs import _mean_diagonal
+from nwqlib.algorithms._eigen_inputs import _mean_diagonal, other_problem
 
 from dataclasses import dataclass
 from math import fsum, isfinite, pi
@@ -786,9 +806,9 @@ def _samples(plan, observations, trace, *, receipts=()):
 
     Every observation chunk is first matched to one completed event, its
     Experiment and readout. A counts chunk is also matched to the preparation
-    record (receipt) of its construction and checked for unknown sampling
-    semantics, reused data and repeated fixed-seed streams. Statistical
-    independence remains an assumption of the sampling model. A trajectory
+    record (receipt) of its construction and checked for reused data and
+    repeated fixed-seed streams. Sampled phase estimation treats distinct cloud
+    acquisitions as independent even when the provider does not expose its sampling stream. A trajectory
     point chunk holds the measurement at its declared point, and the
     completed event of its attempt names the content hash of the
     ``ObservationView`` of the ordered points. When every
@@ -1597,16 +1617,30 @@ class _QPEMethod(Method):
     A peak, fit or credible interval does not establish the requested ground
     state or accuracy on a mixed spectrum.
 
+    `max_work` limits each planning stage using a formula for its work at
+    the requested problem size. The formulas count different operations
+    in different stages. The stages whose work grows faster than their
+    arrays are:
+
+    - the SVD that forms the polar factor of a dense unitary input
+    - each dense block
+    - the pair scan of the Pauli commutation table and the commutator count
+    - the analysis of QCELS, SPE and RFE
+    - the classical routine
+    - the dense-to-Pauli conversion
+
+    Each stage is compared before it runs, and their sum is not compared.
+
     Attributes:
         initial_state: Default `None`. Reference state `|psi>`, required for
             an `Eigenproblem`. A `SpectralEstimation` supplies its own state,
-            and this must then be `None`.
+            and `initial_state` must then be `None`.
         tau: Default `None`, which chooses `0.9*phase_radius/R` from a
             spectral-radius bound R, the dense row-sum bound or the L1 norm
-            of the Pauli coefficients with the identity included. The phase
-            radius is pi, and smaller for SPE, as the
-            [QPE guide](../../algorithms/qpe.md) explains. Positive time step
-            of `U = exp(-i*tau*H)`, in inverse operator units. Unitary input
+            of the Pauli coefficients with the identity included. Positive
+            time step of `U = exp(-i*tau*H)`, in inverse operator units. The
+            phase radius is pi, and smaller for SPE, as the
+            [QPE guide](../../algorithms/qpe.md) explains. Unitary input
             takes `None`.
         ctrl_power: Default `"auto"`, which picks
             `"trotter_error_budgeted"` for Pauli input and `"dense_exact"`
@@ -1614,16 +1648,17 @@ class _QPEMethod(Method):
             `"dense_exact"`, the exact power of explicit dense input, or
             `"trotter_error_budgeted"`, a second-order product formula, which
             needs a Hamiltonian.
-        ctrl_power_budget: Default `1e-3`, positive. Operator-norm
-            allowance for each power on the `"trotter_error_budgeted"` route,
-            covering Pauli pruning, product-formula error, represented-time
-            displacement, rotation-angle formation and the identity-phase
-            discrepancy. It does not bound the estimator error or certify
-            the numerical error of the `"dense_exact"` route.
+        ctrl_power_budget: Default `1e-3`, positive. Operator-norm error
+            allowed for each power with the `"trotter_error_budgeted"`
+            construction, covering Pauli pruning, product-formula error,
+            represented-time displacement, rotation-angle formation and the
+            identity-phase discrepancy. It does not bound the estimator error
+            or certify the numerical error of the `"dense_exact"`
+            construction.
         pauli_pruning_rtol: Default `1e-12`, nonnegative. Non-identity Pauli
             terms with `abs(c) <= pauli_pruning_rtol*max abs(c)` are dropped,
-            and their L1 mass is counted against each power's error
-            allowance.
+            and the sum of their absolute coefficients is counted against the
+            error allowed for each power.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the bytes of the input and analysis arrays whose sizes
             are known in advance, and on a coarse estimate of a circuit's
@@ -1631,13 +1666,7 @@ class _QPEMethod(Method):
             built. It does not bound the process memory.
         max_work: Default `None`, no limit. Optional limit on the work
             units of each planning stage whose work grows faster than its
-            arrays: the SVD that forms the polar factor of a dense unitary
-            input, each dense block, the pair scan of the Pauli commutation
-            table and the commutator count, the analysis of QCELS, SPE and
-            RFE, the classical routine and the dense-to-Pauli conversion.
-            Each stage is compared before it runs, and their sum is not
-            compared. A work unit is one scalar operation in a count
-            derived from the problem sizes by formula, not a measured time.
+            arrays. See `max_work` above.
         max_power: Default `None`, no limit. Optional positive limit on the
             largest absolute evolution time in units of tau, including the
             non-integer times of RWPE.
@@ -1720,7 +1749,7 @@ class _QPEMethod(Method):
                 raise ApplicabilityError("QPE requires an eigenvalue or phase output")
             operator, state = problem.operator, problem.initial_state
         else:
-            raise ApplicabilityError("QPE requires Eigenproblem or SpectralEstimation")
+            raise other_problem("QPE requires Eigenproblem or SpectralEstimation", problem)
         unitary = isinstance(problem, SpectralEstimation) and problem.unitary is not None
         if unitary and (
             isinstance(output, Eigenvalue) or self.tau is not None
@@ -1986,7 +2015,8 @@ class _QPEMethod(Method):
             error_model=model,
             assumptions=(
                 "estimate concerns the explicitly prepared spectral population; no ground identity guarantee",
-            ),
+            ) + (("shot-based inference treats distinct acquired populations as independent",)
+                 if execution == "quantum" and shots is not None else ()),
         )
         if declaration is not None:
             blocks = (_bind_host(selected, data, declaration),)
@@ -2151,45 +2181,48 @@ def _estimator_integer(value, info):
 
 
 class QCELS(_QPEMethod):
-    """QCELS method for an eigenvalue or eigenphase, by a single-mode complex least-squares fit.
+    """Quantum complex exponential least-squares (QCELS) method for an eigenvalue or eigenphase, by a single-mode complex least-squares fit.
+
+    The result is a [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis]
+    whose `value` comes from the single mode `a*exp(-i*p*theta)`, with
+    `theta = E*tau`, that best fits the signals `z_p = <psi|U^p|psi>` of a
+    schedule of integer powers p.
 
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=QCELS(initial_state=psi))`. An
     `Eigenproblem` needs `initial_state`, and a `SpectralEstimation`
     supplies its own state. The other arguments are optional, and the
-    [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply too. The
-    result is a [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis]
-    whose `value` comes from the single mode `a*exp(-i*p*theta)`, with
-    `theta = E*tau`, that best fits the signals `z_p = <psi|U^p|psi>` of a
-    schedule of integer powers p.
+    [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply too.
 
-    The fit minimizes the QCELS objective of Ding and Lin,
-    arXiv:2211.11973v2, Eq. (2). Their accuracy theorems, Theorems 1 and 2
-    (p. 14), assume `p0 > 0.71` for the squared overlap
-    `p0 = |<psi|psi_0>|**2` of the prepared state psi with the target
-    eigenvector psi_0, and NWQLib does not check p0. Smaller overlaps need
-    the Fourier-filtered variant of their Sec. IV (p. 15). Neither that
-    variant nor the multi-level schedule of their Algorithm 1 (p. 13) is
-    implemented. The finite grid search and bracket refinement have no
-    global-optimum or uncertainty guarantee, and `interval` is None.
+    The fit minimizes the QCELS objective of Ding and Lin (2023), Eq. (2).
+    Their accuracy theorems, Theorems 1 and 2 (p. 14), assume `p0 > 0.71`
+    for the squared overlap `p0 = |<psi|psi_0>|**2` of the prepared state
+    psi with the target eigenvector psi_0, and NWQLib does not check p0.
+    Smaller overlaps need the Fourier-filtered variant of their Sec. IV
+    (p. 15). Neither that variant nor the multi-level schedule of their
+    Algorithm 1 (p. 13) is implemented.
+
+    The finite grid search and bracket refinement have no global-optimum or
+    uncertainty guarantee, and `interval` is None.
     `result.analyze(grid_size=...)` fits the same signals on another grid.
     The [QPE guide](../../algorithms/qpe.md) describes the search and its
     aliasing limits.
 
+    `num_times`. For maximum power P (set by `max_time`), `num_times >= P`
+    gives the consecutive powers 0 through P, the form of the data set of
+    Ding and Lin (2023), Eq. (6). Otherwise power 0 is kept and `num_times`
+    integer powers are spread over 1 through P. Their Theorems 1 and 2 do
+    not describe that schedule, and its fit can land on a replica of the
+    energy ([QPE guide](../../algorithms/qpe.md#qcels-schedule)).
+
     Attributes:
         num_times: Default `16`. Upper bound on the number of positive
             sampling times. The zero-power quadratures are added separately.
-            For maximum power P (set by `max_time`), `num_times >= P` gives
-            the consecutive powers 0 through P, the form of the data set of
-            Ding and Lin, arXiv:2211.11973v2, Eq. (6). Otherwise power 0 is
-            kept and `num_times` integer powers are spread over 1 through P,
-            a schedule their Theorems 1 and 2 do not describe and whose fit
-            can land on a replica of the energy
-            ([QPE guide](../../algorithms/qpe.md#qcels-schedule)).
+            See `num_times` above.
         max_time: Default `None`, which selects maximum integer power 10,
-            independent of units. Otherwise the positive maximum physical
-            sampling time, which selects maximum power `floor(max_time/tau)`,
-            or `floor(max_time)` for a unitary.
+            independent of units. Otherwise it is the positive maximum
+            physical sampling time, which selects maximum power
+            `floor(max_time/tau)`, or `floor(max_time)` for a unitary.
         grid_size: Default `4096`, at least 8. Requested minimum number of
             phase-grid points. The effective grid is
             `max(grid_size, 8*(max(p) - min(p)) + 1)`, so it also resolves
@@ -2218,44 +2251,53 @@ class QCELS(_QPEMethod):
 
 
 class SPE(_QPEMethod):
-    """SPE method for the lowest eigenvalue or eigenphase in the spectrum of the prepared state.
+    """Statistical phase estimation (SPE) method for the lowest eigenvalue or eigenphase in the spectrum of the prepared state.
+
+    The result is a [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis]
+    whose estimate comes from a finite-grid threshold crossing. For a
+    Hamiltonian the target is the lowest energy with weight in the prepared
+    state. For a unitary it is the lowest signed eigenangle theta in the
+    prepared support, with `U v = exp(i*theta) v`. The scan covers
+    `[-pi/2, pi/2)` and the phase output wraps the estimate into [0, 1)
+    turns. Accuracy depends on spectral support, overlap, the filter and
+    sampling.
+
+    When tau is positive and `tau*|E| < pi/2` for every prepared energy E of
+    `U = exp(-i*tau*H)`, `theta = -tau*E`, so the lowest phase corresponds
+    to the highest energy of the prepared support. Supplying H targets its
+    lowest prepared energy directly. Supplying `U^dagger = exp(i*tau*H)`
+    targets the signed angle tau times that energy.
 
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=SPE(initial_state=psi, overlap_lower_bound=0.5))`.
     `overlap_lower_bound` is required, and an `Eigenproblem` also needs
     `initial_state`. The other arguments are optional, and the
-    [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply too. The
-    result is a [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis]
-    whose `value` estimates the lowest value in the prepared spectral
-    support through a finite-grid threshold crossing. For a Hamiltonian
-    the target is the lowest energy. For a unitary the target is the lowest
-    principal eigenphase angle theta, with `U v = exp(i*theta) v` and theta
-    scanned on `[-pi/2, pi/2)`. When `tau*|E| < pi/2` for every prepared
-    energy E of `U = exp(-i*tau*H)`, `theta = -tau*E`, so the lowest phase
-    corresponds to the highest energy of the prepared support. Supplying H,
-    or `U^dagger = exp(i*tau*H)`, instead targets its lowest energy. The
-    crossing alone does not establish the accuracy of this estimate.
+    [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply too.
 
-    Statistical phase estimation locates the first crossing of `eta/2` by a
-    Fourier-filtered approximate cumulative distribution function (CDF) of
-    the prepared state's spectrum, scanned on a finite grid. The filter and
-    the `eta/2` threshold come from Wan, Berta and Campbell,
-    arXiv:2110.12071v2, PDF Eqs. (A1)-(A2) (HTML Eqs. (16)-(17)) and
-    Algorithm 1. Positive odd frequencies are drawn by their PDF Eq. (A2)
-    Fourier weights, numbered Eq. (17) in the HTML version. Both
-    quadratures of the controlled evolution are measured for each draw, and
-    conjugation supplies the negative-frequency contribution. Repeated
-    draws of one frequency share one setting per quadrature. With counts,
-    that setting requests `shots` times the number of draws as fresh shots.
-    The finite filter and sample defaults do not enforce the paper's
-    precision theorem. A scan over `grid_size` thresholds replaces
-    its O(log(1/delta)) binary-search decisions, and the sample count is not
-    derived from its Eq. (11), so its Theorem 1 does not apply. The chosen
-    controlled-evolution construction sets its own approximation,
-    independently of the paper's randomized compiler. `interval` is None,
-    and `result.analyze(grid_size=...)` scans the same signals on another
-    grid. The [QPE guide](../../algorithms/qpe.md) lists each departure from
-    the paper.
+    SPE locates the first crossing of `eta/2` by a Fourier-filtered
+    approximate cumulative distribution function (CDF) of the prepared
+    state's spectrum, scanned on a finite grid. The filter and the `eta/2`
+    threshold come from Wan et al. (2022), PDF Eqs. (A1)-(A2)
+    (HTML Eqs. (16)-(17)) and Algorithm 1. Positive odd frequencies are
+    drawn by the Fourier weights of PDF Eq. (A2), numbered Eq. (17) in the
+    HTML version.
+
+    Both quadratures of the controlled evolution are measured for each draw,
+    and conjugation supplies the negative-frequency contribution. Repeated
+    draws of one frequency share one [setting](../../glossary.md#setting)
+    per quadrature. When `shots` is given, that setting requests `shots`
+    times the number of draws as fresh shots.
+
+    The finite filter and sample defaults do not enforce the precision
+    theorem of Wan et al. (2022). A scan over `grid_size` thresholds
+    replaces the O(log(1/delta)) binary-search decisions of the paper. The
+    sample count is not derived from its Eq. (11), so its Theorem 1 does not
+    apply. The chosen controlled-evolution construction sets its own
+    approximation, independently of the randomized compiler of the paper.
+
+    `interval` is None, and `result.analyze(grid_size=...)` scans the same
+    signals on another grid. The [QPE guide](../../algorithms/qpe.md) lists
+    each departure from Wan et al. (2022).
 
     Attributes:
         overlap_lower_bound: Required, in (0, 1]. Caller-declared lower bound
@@ -2300,33 +2342,39 @@ class SPE(_QPEMethod):
 
 
 class RFE(_QPEMethod):
-    """RFE method for an eigenvalue or eigenphase, from the largest sampled Fourier coefficient.
+    """Randomized Fourier estimation (RFE) method for an eigenvalue or eigenphase, from the largest sampled Fourier coefficient.
+
+    The result is a
+    [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis] whose `phase`
+    is `j/K` turns for the index j of the largest-magnitude sampled Fourier
+    coefficient among the K. For a Hamiltonian its energy is `-phi/tau`,
+    where `phi` is `2*pi*j/K` reduced to the principal branch `[-pi, pi)`.
 
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=RFE(initial_state=psi))`. An
     `Eigenproblem` needs `initial_state`. The other arguments are optional,
     and the [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply
-    too. The result is a
-    [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis] whose `phase`
-    is `j/K` turns for the index j of the largest-magnitude sampled Fourier
-    coefficient among the K. For a Hamiltonian its energy is `-phi/tau`, where `phi` is
-    `2*pi*j/K` reduced to the principal branch `[-pi, pi)`.
+    too.
 
-    In randomized Fourier estimation, each of M independent draws picks a
-    uniform integer power in `[0, K)` and measures the real and imaginary
-    Hadamard tests of Kshirsagar, Katabarwa and Johnson, arXiv:2209.11322v3
-    (Eqs. (1)-(6), p. 4).
-    Algorithm 1 and Eq. (7), p. 5, define the sampled Fourier coefficients.
+    In RFE, each of M independent draws picks a uniform integer power in
+    `[0, K)` and measures the real and imaginary Hadamard tests of
+    Kshirsagar et al. (2024), Eqs. (1)-(6), p. 4. Their Algorithm 1 and
+    Eq. (7), p. 5, define the sampled Fourier coefficients.
+
     The default exact readout computes expectations without shot sampling,
-    subject to numerical rounding. It reads the same quadratures as the ancilla X
-    and Y expectations at each power of one controlled trajectory, and
-    sampled readout keeps the paired tests. Repeated draws of one power
-    share one setting per quadrature. With counts, that setting requests
-    `shots` times the number of draws as fresh shots. The precision theorem,
-    Theorem 2.1 (p. 6), assumes an eigenstate and enough draws, and the
-    default M is far below the count it requires. `interval` is None.
-    Changing K needs a new Plan. The [QPE guide](../../algorithms/qpe.md)
-    gives the sign convention and the sample bound.
+    subject to numerical rounding. Exact readout reads the same quadratures
+    as the ancilla X and Y expectations at each power of one controlled
+    trajectory. Sampled readout keeps the paired tests. Repeated draws of
+    one power share one [setting](../../glossary.md#setting) per quadrature.
+    When `shots` is given, that setting requests `shots` times the number of
+    draws as fresh shots.
+
+    The precision theorem of Kshirsagar et al. (2024), Theorem 2.1 (p. 6),
+    assumes an eigenstate and enough draws, and the default M is far below
+    the count it requires. `interval` is None. Changing K needs a new
+    [Plan](../../glossary.md#plan). The
+    [QPE guide](../../algorithms/qpe.md) gives the sign convention and the
+    sample bound.
 
     Attributes:
         num_samples: Default `97`. Number M of independent power draws, each
@@ -2357,34 +2405,37 @@ class RFE(_QPEMethod):
 
 
 class RWPE(_QPEMethod):
-    """RWPE method for an eigenvalue, by a Gaussian random walk with one measured bit per step.
+    """Random-walk phase estimation (RWPE) method for an eigenvalue, by a Gaussian random walk with one measured bit per step.
+
+    The result is a
+    [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis] whose energy
+    is `-mean/tau` for the posterior mean of the phase `phi = -tau*E`, with
+    the nominal 95-percent interval of the Gaussian model in `interval` and
+    the posterior moments in `gaussian`.
 
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=RWPE(initial_state=psi))`. An
     `Eigenproblem` needs `initial_state`. The other arguments are optional,
     and the [shared settings][nwqlib.algorithms.qpe.method._QPEMethod] apply
-    too. The result is a
-    [`QPEAnalysis`][nwqlib.algorithms.qpe.records.QPEAnalysis] whose energy
-    is `-mean/tau` for the posterior mean of the phase `phi = -tau*E`, with
-    the nominal 95-percent interval of the Gaussian model in `interval` and
-    the posterior moments in `gaussian`. The input must be a Hamiltonian,
-    because the method needs continuous evolution times, which the integer
-    powers of a bare unitary do not supply. It uses exactly one shot per
-    step. Because each feedback angle depends on the outcomes before it,
-    `prepare(plan, settings="all")` is rejected, and `prepare(plan)` prepares
-    the next query.
+    too. The input must be a Hamiltonian, because the method needs
+    continuous evolution times, which the integer powers of a bare unitary
+    do not supply.
 
-    The random-walk phase estimation update is the basic walk of Granade and
-    Wiebe, arXiv:2208.04526v1, Eq. (7) and Algorithm 1: one bit at time
-    `1/sigma`, a mean shift of `+/-sigma/sqrt(e)` and a width shrink by
-    `sqrt((e-1)/e)`. The likelihood is Eq. (2) of Granade and Wiebe,
-    arXiv:2208.04526v1 (p. 2). The feedback sign follows that likelihood
-    and the positive outcome-zero update in Eq. (7a), correcting the
-    opposite sign printed in Algorithm 1. The
-    consistency checks and unwinding of their Algorithm 2 are not
-    implemented. The Gaussian interval is a model output, not a coverage
-    guarantee. The [QPE guide](../../algorithms/qpe.md) describes the finite
-    range that the walk can explore.
+    RWPE uses exactly one shot per step. Because each feedback angle depends
+    on the outcomes before it, `prepare(plan, settings="all")` is rejected,
+    and `prepare(plan)` prepares the next query.
+
+    The update is the basic walk of Granade and Wiebe (2022), Eq. (7) and
+    Algorithm 1: one bit at time `1/sigma`, a mean shift of
+    `+/-sigma/sqrt(e)` and a width shrink by `sqrt((e-1)/e)`. The
+    likelihood is their Eq. (2), p. 2. The feedback sign follows that
+    likelihood and the positive outcome-zero update in Eq. (7a), correcting
+    the opposite sign printed in Algorithm 1. The consistency checks and
+    unwinding of their Algorithm 2 are not implemented.
+
+    The Gaussian interval is a model output, not a coverage guarantee. The
+    [QPE guide](../../algorithms/qpe.md) describes the finite range that the
+    walk can explore.
 
     Attributes:
         max_steps: Default `14`, nonnegative. Largest number of feedback

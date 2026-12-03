@@ -9,7 +9,6 @@ docs_dir: docs
 site_dir: site
 exclude_docs: |
   scripts/
-  ENVIRONMENT_LOCK.txt
 
 theme:
   name: material
@@ -90,6 +89,7 @@ nav:
   - User guides:
       - Plan, compare and solve: scientist.md
       - Choose a problem and output: problems.md
+      - Energy of an oscillator network: oscillators.md
       - Supply inputs: inputs.md
       - Estimate resources: resources.md
       - Estimate fault-tolerant resources: fault-tolerant-resources.md
@@ -113,6 +113,7 @@ nav:
       - QLS: algorithms/qls.md
       - GCiM: algorithms/gcim.md
       - QFD: algorithms/qfd.md
+      - QSCI: algorithms/qsci.md
       - QHD: algorithms/qhd.md
   - Backends:
       - Choose a backend: backends.md
@@ -138,6 +139,7 @@ nav:
           - QLS: api/algorithms/qls.md
           - GCiM and ADAPT: api/algorithms/gcim.md
           - QFD: api/algorithms/qfd.md
+          - QSCI: api/algorithms/qsci.md
           - QHD: api/algorithms/qhd.md
           - QHD constrained problems and box refinement: api/algorithms/qhd_constrained.md
       - Subroutines:

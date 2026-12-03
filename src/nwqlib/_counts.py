@@ -12,18 +12,25 @@ from nwqlib._limits import memory_limit
 from nwqlib.execution import PreparedArtifact
 
 
+_CLOUD_PROVIDERS = {"ibm", "ionq", "nexus"}
+
+
 @dataclass(frozen=True)
 class CountsSource:
     """Identifier of one set of counts and of its fixed sampling stream, if any.
 
     ``kind`` is ``fixed_seed`` when the preparation record fixes the sampler
     seed, ``unknown`` when sampling semantics are not recorded, or the
-    record's own sampling kind otherwise.
+    record's own sampling kind otherwise. ``identified`` records whether
+    the preparation or completed acquisition has the required provenance.
+    ``cloud`` identifies an acquisition with a cloud provider's job coordinates.
     """
 
     identity: str
     stream: str | None
     kind: str
+    identified: bool = True
+    cloud: bool = False
 
 
 class CountsSources:
@@ -81,7 +88,8 @@ class CountsSources:
             if receipt is not None and (type(receipt) is not PreparedArtifact or receipt.observation.kind != "counts"):
                 raise ValueError("counts source requires its actual counts preparation receipt")
             if receipt is None or receipt.counts_sampling.kind != "fixed_seed":
-                cached = CountsSource("", None, "unknown" if receipt is None else receipt.counts_sampling.kind)
+                cached = CountsSource("", None, "unknown" if receipt is None else receipt.counts_sampling.kind,
+                                      identified=receipt is not None)
             else:
                 # Only effective seed and actual producer context determine the
                 # stream. Runtime ancestry and fresh preparation UUIDs do not.
@@ -96,10 +104,12 @@ class CountsSources:
             self.preparations[prepared_id] = cached
         return cached
 
-    def admit_preparation(self, prepared_id):
+    def admit_preparation(self, prepared_id, *, provider=None):
         """Reject likelihood input already known to be unusable before a new submission."""
         source = self._preparation(prepared_id)
-        if source.kind == "unknown":
+        if not source.identified:
+            raise ValueError("count likelihood updates require an identified preparation")
+        if source.kind == "unknown" and provider not in _CLOUD_PROVIDERS:
             raise ValueError("independent count likelihoods require known sampling preparation semantics")
         if source.kind == "fixed_seed" and (source.identity in self.counted or source.stream in self.streams):
             raise ValueError("one fixed sampling stream cannot supply another independent likelihood population")
@@ -133,12 +143,14 @@ class CountsSources:
             raise ValueError("counts source differs from its actual submission item")
         # An unresolved intent is a gap, never a fresh observed population.
         if submission.locator is None:
-            return CountsSource(self._identity(("nwqlib.unresolved-counts/1", submission.run_id, attempt)), None, "unknown")
+            return CountsSource(self._identity(("nwqlib.unresolved-counts/1", submission.run_id, attempt)),
+                                None, "unknown", identified=False)
         locator = submission.locator
         identity = self._identity(("nwqlib.acquired-counts/1", locator.provider, locator.account,
             locator.instance, locator.project, locator.region, locator.cluster, locator.host,
             locator.job_id, item.child_job, item.item, item.result_key))
-        return CountsSource(identity, None, cached.kind)
+        return CountsSource(identity, None, cached.kind, identified=cached.identified,
+                            cloud=locator.provider in _CLOUD_PROVIDERS)
 
     def observation(self, chunk):
         """Return the CountsSource of an observed chunk after checking its preparation record.
@@ -154,7 +166,7 @@ class CountsSources:
         return self.resolve(chunk.prepared_id, chunk.attempt)
 
     def require_independent(self, chunk):
-        """Refuse likelihood data known to be reused, or of unknown sampling, before a caller uses it.
+        """Require an attributable acquisition and reject known reuse before a likelihood update.
 
         Reading the same data collection again is allowed when a pending job is
         recovered. It does not permit a second likelihood update, a saved
@@ -162,9 +174,8 @@ class CountsSources:
         collections still need the model's assumptions.
         """
         source = self.observation(chunk)
-        if source.kind == "unknown":
-            raise ValueError("count likelihood updates require known sampling semantics "
-                             "and an identified source of count data")
+        if not source.identified or (source.kind == "unknown" and not source.cloud):
+            raise ValueError("count likelihood updates require an identified source of count data")
         previous = self.counted.get(source.identity)
         if previous is not None and previous != chunk.acquisition_key:
             raise ValueError("one frozen counts source cannot supply independent likelihood populations")

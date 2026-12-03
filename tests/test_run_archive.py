@@ -227,6 +227,50 @@ print("fresh-process binary array and original acquisition preserved")
     assert "original acquisition preserved" in child.stdout
 
 
+@pytest.mark.parametrize("shots", [None, 64])
+def test_forty_qubit_adapt_commutators_reopen_from_their_saved_arrays(shots, tmp_path):
+    """A 40-qubit quantum ADAPT Plan screens with the hand-derived [H, A_i] and reopens them from the saved arrays.
+
+    With H = 0.1 I + Z_0 + 0.5 X_1 Z_33 + 0.25 Y_32 X_39 and the pool i Y_0,
+    i Y_33, i Z_20, an anticommuting pair gives [P, iQ] = 2i PQ, so
+    [H, iY_0] = 2i Z_0 Y_0 = 2 X_0, [H, iY_33] = i X_1 Z_33 Y_33 = X_1 X_33
+    and i Z_20 commutes with every term. The sorted labels put X_0 first,
+    because X_1 X_33 has its X of qubit 33 in the seventh character, and a
+    sampled Plan measures both in one qubit-wise commuting group. Planning
+    forms no 2**40-entry state. A Run folder saves the table once as arrays,
+    and the reopened Plan maps them read-only and screens the members left
+    after selecting member 0 with the same labels and coefficients.
+    """
+    from nwqlib.algorithms.gcim.adapt_records import AdaptCommutatorTable
+    from nwqlib.problems.inputs import ingest_occupation
+
+    q = 40
+
+    def word(letters):
+        return "".join(letters.get(q - 1 - j, "I") for j in range(q))
+
+    h = ingest_pauli((("I" * q, .1), (word({0: "Z"}), 1.0), (word({1: "X", 33: "Z"}), .5),
+                      (word({32: "Y", 39: "X"}), .25)), num_qubits=q)
+    pool = tuple(ingest_pauli(((word({b: p}), 1j),), num_qubits=q) for b, p in ((0, "Y"), (33, "Y"), (20, "Z")))
+    plan = nwqlib.plan(Eigenproblem(A=h), method=ADAPT(initial_state=ingest_occupation((0,) * q, num_qubits=q),
+                                                       pool=pool, max_iterations=2),
+                       execution="quantum", shots=shots, seed=7)
+    x0, x1x33 = word({0: "X"}), word({1: "X", 33: "X"})
+    rec = plan.reconstruction
+    assert rec.commutators == AdaptCommutatorTable(labels=2, rows=2)
+    assert [m.commutator_rows for m in rec.pool] == [1, 1, 0]
+    assert rec.groups == (((0, 1),) if shots else ())
+    with Run(plan, directory=tmp_path / "run"):
+        pass
+    with nwqlib.load_run(tmp_path / "run") as restored:
+        table = restored.plan._native["inputs"].commutators
+        assert isinstance(table.rows.base, np.memmap) and not table.rows.flags.writeable
+        assert table.labels() == (x0, x1x33)
+        assert [(table.member(i)[0].tolist(), table.member(i)[1].tolist()) for i in range(3)] == [
+            ([0], [2.0]), ([1], [1.0]), ([], [])]
+        assert table.active_labels({0}) == ((x1x33,), frozenset((x1x33,)))
+
+
 def _two_qubit_adapt(execution, max_iterations, shots=None, basis_growth=None, sampling=None):
     x = np.array([[0, 1], [1, 0]])
     y = np.array([[0, -1j], [1j, 0]])

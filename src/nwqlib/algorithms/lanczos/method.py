@@ -26,6 +26,18 @@ returns one signed outcome. Kirby's Section 3.1, step 3 instead measures one
 term, or one group of compatible Pauli bases, per setting. Both estimate the
 same <U>. The cost is the label-controlled basis change, whose table-size
 limit is in ENGINEERING_CONSTANTS "Chebyshev Lanczos defaults".
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Kirby, W., Motta, M., & Mezzacapo, A. (2023). Exact and efficient Lanczos method on
+    a quantum computer. Quantum, 7, 1018. arXiv:2208.00567v4
+    doi:10.22331/q-2023-05-23-1018
+
+    Oumarou, O., Ollitrault, P. J., Polla, S., & Gogolin, C. (2026). Optimizing and
+    Comparing Quantum Resources of Statistical Phase Estimation and Krylov Subspace
+    Diagonalization. arXiv:2603.15552v1
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
@@ -125,21 +137,28 @@ class ChebyshevSubspace(Record):
 class SensitivitySampling(_ConstructorDisplay, Record):
     """Two-stage shot allocation for `Lanczos`, weighted by each moment's effect on the energy.
 
+    A pilot stage spends about `pilot_fraction` of the shots uniformly. One
+    allocation decision then weights the main stage by each moment's
+    absolute energy derivative times its estimated single-shot standard
+    deviation. Oumarou et al. (2026), Section 3.3.2, p. 29 after Eq. (60),
+    suggest measuring preliminary moments on hardware. Their simulation
+    weights only by the absolute derivative at noiseless moments. NWQLib
+    estimates the weights from pilot data and uses only main-stage moments
+    for the final estimate.
+
     Build it with keyword arguments, for example
     `SensitivitySampling(total_shots=1400, pilot_fraction=0.2)`, and pass it
     as `Lanczos(sampling=...)`. Both arguments are required. It replaces
     `shots=`, which must then be omitted, and it conflicts with classical
-    execution. A pilot stage spends about `pilot_fraction` of the shots
-    uniformly. One allocation decision then weights the main stage by each
-    moment's pilot energy sensitivity, following the measured-pilot
-    suggestion of Oumarou et al., arXiv:2603.15552v1, Section 3.3.2. Only
-    main-stage moments enter the final estimate. The weights
-    `abs(g_k)*sqrt(v_k)`, the pilot floor and the fallback rules are NWQLib's
-    choices, described in the [Lanczos guide](../../algorithms/lanczos.md).
-    The allocation is an empirical rule, not a proven optimum. Because the
-    main stage allocates its shots from the pilot,
+    execution. Because the main stage allocates its shots from the pilot,
     `prepare(plan, settings="all")` is rejected, and `prepare(plan)` prepares
-    the next setting.
+    the next [setting](../../glossary.md#setting).
+
+    The weights `abs(g_k)*sqrt(v_k)`, the pilot floor and the fallback rules
+    are NWQLib's choices, described in the
+    [Lanczos guide](../../algorithms/lanczos.md). Here g_k is the local
+    energy derivative and v_k the per-shot variance of moment k. The
+    allocation is an empirical rule, not a proven optimum.
 
     Attributes:
         total_shots: Required. Positive number of shots across both stages
@@ -656,20 +675,24 @@ def _trajectory_program(reference, select_operator, *, n, a, degrees, max_bytes)
 class Lanczos(Method):
     """Chebyshev Lanczos method for the smallest eigenvalue of an `Eigenproblem`.
 
-    Build it with keyword arguments and pass it as `method=`, for example
-    `solve(Eigenproblem(A=matrix), method=Lanczos(krylov_dimension=4))`.
-    Every argument is optional. The result is a
+    The result is a
     [`LanczosResult`][nwqlib.algorithms.lanczos.records.LanczosResult] whose
     `eigenvalue` is the lowest Ritz value of the target in the trial space
-    `span{T_k(K)|psi>, k<m}` (Kirby, Motta and Mezzacapo, arXiv:2208.00567v4,
-    Section 3.1). Here `|psi>` is the initial state, and
-    `K = (A - center*I) / alpha` is `A` shifted and scaled so that its
-    spectrum lies in [-1, 1] (Oumarou et al., arXiv:2603.15552v1, Section 2,
-    Eqs. (1) and (4)). A projected Ritz value does not identify the ground
-    state. Quantum execution obtains the moments through the
-    qubitized walk, and classical execution evaluates the same moments with
-    the three-term recurrence. Both feed one projected solve. The settings
-    `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
+    `span{T_k(K)|psi>, k<m}` (Kirby et al. (2023), Section 3.1). Here
+    `|psi>` is the initial state, and `K = (A - center*I) / alpha` is `A`
+    shifted and scaled so that its spectrum lies in [-1, 1]
+    (Oumarou et al. (2026), Section 2, Eqs. (1) and (4)). A projected Ritz
+    value does not identify the ground state.
+
+    Build it with keyword arguments and pass it as `method=`, for example
+    `solve(Eigenproblem(A=matrix), method=Lanczos(krylov_dimension=4))`.
+    Every argument is optional.
+
+    Quantum execution obtains the moments through the qubitized walk, and
+    classical execution evaluates the same moments with the three-term
+    recurrence. Both feed one projected solve.
+
+    The options `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
     `overlap_fail_prob` can be changed after the run with
     `result.analyze(...)`, which reuses the same moments. The
     [Lanczos guide](../../algorithms/lanczos.md) describes the construction,
@@ -677,11 +700,12 @@ class Lanczos(Method):
 
     Attributes:
         initial_state: Default `None`. Reference state `|psi>`. `None` draws
-            a random reference state from the Plan's method random stream, a
-            random product state when the dimension is a power of two and a
-            random complex Gaussian vector otherwise, so the same seed
-            reproduces it. A Problem with an explicit `sector` requires a
-            supplied state.
+            a random reference state from the method random-number stream of
+            the [Plan](../../glossary.md#plan), so the same seed reproduces
+            it. The drawn state is a random product state when the dimension
+            is a power of two and a random complex Gaussian vector otherwise.
+            A [Problem](../../glossary.md#problem) with an explicit `sector`
+            requires a supplied state.
         krylov_dimension: Default `None`, which selects `min(8, d)` for
             problem dimension d. Trial dimension m, a positive integer that
             must not exceed d.
@@ -690,7 +714,7 @@ class Lanczos(Method):
         overlap_cutoff: Default `None`. Positive cutoff on the Gram (overlap)
             eigenvalues. `None` uses `cutoff_policy`, or the
             numerical floor `1e-12` for exact moments.
-        cutoff_policy: Default `"empirical"`, empirical noise
+        cutoff_policy: Default `"empirical"`, which selects empirical noise
             filtering. `"confidence"` selects explicit confidence
             regularization. Neither establishes the accuracy of the Ritz
             energy.

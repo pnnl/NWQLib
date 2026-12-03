@@ -16,7 +16,7 @@ These steps give you a development checkout of NWQLib in which the tests, lint a
     conda activate nwqlib
     ```
 
-3. Install NWQLib in editable mode with the extras the test suite uses, constrained to the package versions of the stable CI environment in `docs/ENVIRONMENT_LOCK.txt`. This is the install of the stable Full CI job without its coverage plugin. The last argument installs `scikit_tt`, which the MPS state-preparation route needs and which is not on PyPI, at the commit the lock file records.
+3. Install NWQLib in editable mode with the extras the test suite uses, constrained to the package versions of the stable CI environment in `docs/ENVIRONMENT_LOCK.txt`. This is the install of the stable [Full CI](../MAINTENANCE.md#support-and-external-data-validation) job without its coverage plugin. The last argument installs `scikit_tt`, which the MPS state-preparation route needs and which is not on PyPI, at the commit the lock file records.
 
     ```bash
     python -m pip install --upgrade -c docs/ENVIRONMENT_LOCK.txt pip
@@ -27,7 +27,20 @@ These steps give you a development checkout of NWQLib in which the tests, lint a
     python -m pip check
     ```
 
-    `dev` installs pytest, pytest-xdist, Ruff and jsonschema. `aer` installs Qiskit, which test collection needs, and Qiskit Aer. `qasm`, `docs` and `notebook` add the OpenQASM parser and importer, MkDocs, and the Jupyter tools that the notebook tests use. `chemistry`, `ibm` and `ionq` add PySCF and OpenFermion and the IBM Runtime and IonQ SDKs, whose tests run without credentials. The tests for Nexus, the NWQEC compiler and QDK are skipped when their packages are missing. [Support and external-data validation](../MAINTENANCE.md#support-and-external-data-validation) describes both CI environments.
+    The extras install these packages:
+
+    | Extra | Installs |
+    | --- | --- |
+    | `dev` | pytest, pytest-xdist, Ruff and jsonschema |
+    | `aer` | Qiskit, which test collection needs, and Qiskit Aer |
+    | `qasm` | The OpenQASM parser and importer |
+    | `docs` | MkDocs |
+    | `notebook` | The Jupyter tools that the notebook tests use |
+    | `chemistry` | PySCF and OpenFermion |
+    | `ibm` | The IBM Runtime SDK |
+    | `ionq` | The IonQ SDK |
+
+    The tests of the IBM Runtime and IonQ SDKs run without credentials. The tests for Nexus, the NWQEC compiler and QDK are skipped when their packages are missing. [Support and external-data validation](../MAINTENANCE.md#support-and-external-data-validation) describes both CI environments.
 
 4. Check that `nwqlib` imports from your checkout. The printed path ends in `src/nwqlib/__init__.py` inside the clone.
 

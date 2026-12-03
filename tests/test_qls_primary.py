@@ -558,12 +558,13 @@ def test_default_inverse_error_is_raw_error_over_polynomial_and_phase_allowance(
     assert rows[name].fact.value.value == raw / allowance <= 1.0
     # A branch error delta contributes k*rescale*delta/||y|| after recovery, and the polynomial term
     # is its check value e=.008, not the target epsilon_inv=.01.
-    rec = SimpleNamespace(alpha=2.0, kappa_be=2.0, polynomial_kappa=2.0, phase_error=0.004,
+    rec = SimpleNamespace(alpha=2.0, kappa_be=2.0, polynomial_kappa=2.0,
                           polynomial=SimpleNamespace(kind="inverse", residual_check_value=.008, rescale=1.25))
     for norm, expected in ((1.0, .018), (2.0, .013)):
         # k=2, s=1.25, delta=.004: .008 + 2*1.25*.004/||y|| separates k, s, ||y|| and e from epsilon_inv.
         values = _comparisons(
-            SimpleNamespace(reconstruction=rec, method=QLS(), execution="quantum"), None,
+            SimpleNamespace(reconstruction=rec, method=QLS(), execution="quantum"),
+            SimpleNamespace(phase_error=0.004),
             QLSVerification(comparisons=("inverse_relative_error",)),
             bounds=(1.0, 2.0), norm=norm, discrepancy=0.003, parameters={},
         )
@@ -573,11 +574,11 @@ def test_default_inverse_error_is_raw_error_over_polynomial_and_phase_allowance(
     # With k=10, s=1 and ||y||=1 the exact branch amplitude is .1.
     # Relative polynomial error .01 permits amplitude error .001, hence
     # probability error at most (.101)^2-(.1)^2=.000201.
-    rec = SimpleNamespace(alpha=1.0, kappa_be=10.0, polynomial_kappa=10.0, phase_error=0.0,
+    rec = SimpleNamespace(alpha=1.0, kappa_be=10.0, polynomial_kappa=10.0,
                           polynomial=SimpleNamespace(kind="inverse", residual_check_value=.01, rescale=1.0))
     values = _comparisons(
         SimpleNamespace(reconstruction=rec, method=QLS(), execution="quantum"),
-        SimpleNamespace(returned_shots=None, algorithm_success_mass=0.011),
+        SimpleNamespace(returned_shots=None, algorithm_success_mass=0.011, phase_error=0.0),
         QLSVerification(comparisons=("inverse_success",)),
         bounds=(0.1, 1.0), norm=1.0, discrepancy=None, parameters={},
     )

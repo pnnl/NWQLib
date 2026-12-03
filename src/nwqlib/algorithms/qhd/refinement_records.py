@@ -1,4 +1,13 @@
-"""Options and records of QHD box refinement (``refinement.refine_box``)."""
+"""Options and records of QHD box refinement (``refinement.refine_box``).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
+"""
 
 from typing import Annotated, Literal
 
@@ -64,16 +73,19 @@ UNRESOLVED_ROUNDING_SCALE = 1
 
 
 class BoxRefinement(Record):
-    """Options of a box refinement, the finite-grid search of Wu et al. arXiv:2605.12066v1, Sec. V.
+    """Options of a box refinement, the finite-grid search of Wu et al. (2026), Sec. V.
+
+    Every level solves QHD on its box, keeps on each axis the index interval that holds
+    the conditional marginal mass `mass_threshold`, and solves the next level on the box
+    those intervals represent.
 
     Build it with keyword arguments, for example
     `BoxRefinement(max_levels=6, mass_threshold=0.9)`, and pass it to
     `refine_box(..., options=...)` or `solve_augmented_lagrangian(..., refinement=...)`.
-    Every argument is optional. Every level solves QHD on its box, keeps on each axis
-    the index interval that holds the conditional marginal mass `mass_threshold`, and
-    solves the next level on the box those intervals represent. The defaults are
-    registered as "Box refinement defaults", "Box refinement scaling and potential_gain"
-    and "Box refinement stall split" in the
+    Every argument is optional.
+
+    The defaults are listed as "Box refinement defaults", "Box refinement scaling and
+    potential_gain" and "Box refinement stall split" in the
     [engineering constants](../../ENGINEERING_CONSTANTS.md#safety-factors-and-workflow-defaults),
     and the guide's [box refinement](../../algorithms/qhd.md#box-refinement) section
     gives the evidence behind them.
@@ -103,9 +115,9 @@ class BoxRefinement(Record):
             otherwise. The Point rules note below gives the details.
         potential_gain: Default `None`, which selects 8 for the search model. kappa > 0,
             the dimensionless strength of the search model's normalized potential. The
-            physical model has no gain and rejects any explicit value. The property
-            `gain` gives the value that each level solves. The Scaling note below gives
-            the level Hamiltonian.
+            physical model has no gain, and an explicit value with `scaling="physical"`
+            raises ValueError. The property `gain` gives the value that each level
+            solves. The Scaling note below gives the level Hamiltonian.
         stall_split: Default `"none"`, which stops the refinement with `box_unchanged`
             when a level's next box equals its box. `"best_region"` instead splits the
             level at a resolved valley of an axis marginal and continues on one side,
@@ -113,31 +125,44 @@ class BoxRefinement(Record):
             rule and its requirements.
         max_splits: Default `1`. Largest number of stall splits in one refinement, a
             nonnegative integer. A stall after the last one stops with `split_limit`,
-            whether or not its level has a valley, and with `max_splits=0` the first
-            stall does. It must keep its default with `stall_split="none"`. In the
-            augmented-Lagrangian layer the budget holds for each round's refinement.
+            whether or not its level has a valley. With `max_splits=0` the first stall
+            stops with `split_limit`. It must keep its default with
+            `stall_split="none"`. In the augmented-Lagrangian layer the budget holds for
+            each round's refinement.
         level_initial_state: Default `"configured"`, which plans every level with
             `QHD.initial_state`. `"best_point_gaussian"` starts every level after the
             first from a `GaussianState` at the refinement's best point so far, each
             such level recording it in `RefinementLevel.initial_state`. The Level
             initial state note below gives the details.
-        level_gaussian_width: Default `None`, which selects 1/6 with
+        level_gaussian_width: Default `None`, which selects 1/6 when
             `level_initial_state="best_point_gaussian"`. Width sigma of the best-point
             Gaussian as a fraction of each side of the level box, which is its width in
-            the search model's unit coordinates. `"configured"` rejects any value.
-            The property `gaussian_width` gives the width used.
+            the search model's unit coordinates. With `level_initial_state="configured"`
+            any value raises ValueError. The property `gaussian_width` gives the width
+            used.
 
     Scaling:
-        `"search_model"` solves on the unit box `u in [0, 1]^d` the normalized objective
-        `(F(a + D u) - c)/E`, the same dimensionless model at every level, with a the
-        lower corner and D the diagonal matrix of side lengths of the level box. Each
-        level solves `a(t) T_u + kappa b(t) V_z` with `V_z = (F - c_z)/E_z`, so kappa
-        (`potential_gain`) multiplies V_z after E_z is formed. `"physical"` solves the
-        original objective on the level box in original coordinates, the same physical
-        Hamiltonian on a smaller box. Every level plans its problem with the QHD
-        configuration, so under the search model the center and widths of a
-        `GaussianState` given as `QHD.initial_state` are unit coordinates of each level
-        box, not original ones.
+        `"search_model"` solves the normalized objective `(F(a + D u) - c)/E` on the unit
+        box `u in [0, 1]^d`. It is the same dimensionless model at every level. Here:
+
+        - F is the original objective.
+        - a is the lower corner and D the diagonal matrix of side lengths of the level
+          box.
+        - c (`RefinementLevel.energy_shift`) is the constant term of the unscaled level
+          objective plus the minima of its stored support tables, summed exactly and
+          rounded once to binary64.
+        - E (`RefinementLevel.energy_scale`) is the sum of the ranges of those tables,
+          rounded up.
+
+        Each level solves `a(t) T_u + kappa b(t) V_z` with `V_z = (F - c_z)/E_z`, so kappa
+        (`potential_gain`) multiplies V_z after E_z is formed.
+
+        `"physical"` solves the original objective on the level box in original
+        coordinates, the same physical Hamiltonian on a smaller box.
+
+        Every level plans its problem with the QHD configuration, so under the search
+        model the center and widths of a `GaussianState` given as `QHD.initial_state` are
+        unit coordinates of each level box, not original ones.
 
     Masses:
         The reported union-bound formula is `max(0, 1 - sum_j(1 - m_j))` for the
@@ -148,29 +173,37 @@ class BoxRefinement(Record):
         samples.
 
     Point rules:
-        `"most_probable"` is the most probable valid grid point of the level's QHD
-        result. `"best_observed"` is the observed valid point with positive weight and
-        the least evaluated binary64 value of the objective solved by that level
-        (`QHDAnalysis.candidate`). `"mode_or_mean"` is the conditional mean position
-        when its relative objective is strictly smaller than the most probable point's,
-        and that point otherwise. In the augmented-Lagrangian layer
-        (`solve_augmented_lagrangian(refinement=...)`) the objective is the round's inner
-        objective, L_k under the PHR policy and L(x, s) with an inequality
-        representation, compared before projection onto the original variables. This
-        rule reads every level of the round, and it must equal
-        `AugmentedLagrangian.inner_point`, so that one rule describes every point of the
-        run.
+        The three rules give these points:
+
+        - `"most_probable"` is the most probable valid grid point of the level's QHD
+          result.
+        - `"best_observed"` is the observed valid point with positive weight and the
+          least evaluated binary64 value of the objective solved by that level
+          (`QHDAnalysis.candidate`).
+        - `"mode_or_mean"` is the conditional mean position when its relative objective
+          is strictly smaller than the most probable point's, and that point otherwise.
+
+        In the augmented-Lagrangian layer (`solve_augmented_lagrangian(refinement=...)`)
+        the objective is the round's inner objective, compared before projection onto the
+        original variables. The inner objective is L_k under the PHR policy, or L(x, s)
+        when the round has an inequality representation. This rule reads every level of
+        the round, and it must equal `AugmentedLagrangian.inner_point`, so that one rule
+        describes every point of the run.
 
     Stall split:
-        `"best_region"` finds the resolved valley with the largest smaller-peak/valley
-        ratio of an axis marginal, scores each strict side of it by the objective at the
-        side's most probable joint grid point, and continues on the lower-scoring side
-        only, together with the valley cell. A level without a resolved valley still
-        stops with `box_unchanged`. A periodic grid with a positive split budget is
-        rejected. The other side's probability is given up, so the kept box no longer
-        holds `mass_threshold` of that level's distribution. Classical execution needs
-        `QHD(keep_state=True)` for it, since the scores read the joint distribution. The
-        guide states the rule's cost and risk.
+        `"best_region"` finds the [resolved valley](../../algorithms/qhd.md#terms) of an
+        axis marginal with the largest ratio of its smaller peak to the valley. It scores
+        each strict side of that valley by the objective at the side's most probable
+        joint grid point, and continues on the lower-scoring side only, together with the
+        valley cell.
+
+        A level without a resolved valley still stops with `box_unchanged`. The other
+        side's probability is given up, so the kept box no longer holds `mass_threshold`
+        of that level's distribution. The guide states the rule's cost and risk.
+
+        A periodic grid with a positive split budget is rejected. Classical execution
+        needs `QHD(keep_state=True)` for the split, since the scores read the joint
+        distribution.
 
     Level initial state:
         `"best_point_gaussian"` plans the first level with `QHD.initial_state` and every
@@ -282,7 +315,7 @@ class BoxRefinement(Record):
 
     @property
     def gaussian_width(self):
-        """Return the width fraction w of the best-point Gaussian, or None with `level_initial_state="configured"`.
+        """Return the width fraction w of the best-point Gaussian, or None when `level_initial_state="configured"`.
 
         It is `level_gaussian_width`, or 1/6 when that is None.
         """
@@ -319,28 +352,45 @@ class BoxRefinement(Record):
 class RefinementResources(Record):
     """Counted work of one refinement level, or of a whole refinement.
 
-    `RefinementLevel.resources` holds a level's, and `BoxRefinementResult.resources` the
-    refinement's totals. The fields below are read-only. Measurement (circuit
-    preparations and attempts, shots, stored Run data) and classical work (planning
-    tables, classical evolution runs, construction, exact synthesis and the refinement's
-    own evaluations) are separate counts and are never added to each other. Each work
-    field has its own unit, so the classical-work fields are not summed either. A search-model
-    level plans twice: once for the unscaled level objective, whose support tables give
-    E and c (`table_evaluations`), and once for the normalized objective it solves
-    (`support_evaluations`). A physical level plans once. A count is None when it is
-    unknown, and `unavailable` names each such field with its reason. Unknown is never
-    replaced by zero, so a total is None when any level's count is. The counts are the
-    work of the algorithm, each counted once as in an uninterrupted refinement, and not
-    the wall time spent across the calls of a saved refinement
-    (`resume_box_refinement`), whose completed levels keep their recorded counts and
-    whose continued Run keeps the counts of its own run log. A resumed search-model
-    level whose table stage had completed reads its saved unscaled support tables and
-    their evaluation count instead of evaluating them again.
+    `RefinementLevel.resources` holds the counts of a level, and
+    `BoxRefinementResult.resources` holds the totals of the refinement. The fields below
+    are read-only.
+
+    Measurement (circuit preparations and attempts, shots, stored
+    [Run](../../glossary.md#run) data) and classical work (planning tables, classical
+    evolution runs, construction, exact synthesis and the refinement's own evaluations)
+    are separate counts and are never added to each other. Each work field has its own
+    unit, so the classical-work fields are not summed either.
+
+    A search-model level plans twice: once for the unscaled level objective, whose
+    support tables give E (`RefinementLevel.energy_scale`) and c
+    (`RefinementLevel.energy_shift`), counted in `table_evaluations`, and once for the
+    normalized objective it solves, counted in `support_evaluations`. A physical level
+    plans once.
+
+    A count is None when it is unknown, and `unavailable` names each such field with its
+    reason. Unknown is never replaced by zero, so a total is None when the count of any
+    level is None.
+
+    The counts are the work of the algorithm, each counted once as in an uninterrupted
+    refinement, and not the wall time spent across the calls of a saved refinement
+    (`resume_box_refinement`). The completed levels of a saved refinement keep their
+    recorded counts, and its continued Run keeps the counts of its own
+    [run log](../../glossary.md#run-log).
+
+    A resumed search-model level whose first planning, of the unscaled level objective,
+    had completed reads its saved unscaled support tables and their evaluation count
+    instead of evaluating them again.
+
+    `arbitrary_rotations`. The classified numbers are in `circuit_resources`. For
+    quantum execution the field equals `arbitrary_rotations` of
+    [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources], the body total
+    that counts each compiled circuit once, not multiplied by shots.
 
     Attributes:
         circuit_preparations: Circuit preparations of the level Runs.
         circuit_attempts: Circuit attempts, of any status.
-        completed_circuit_attempts: Those of them that completed with an observation.
+        completed_circuit_attempts: Circuit attempts that completed with an observation.
         shots: Raw shots set aside by the attempts of every status.
         completed_shots: Raw shots of the completed attempts.
         data_bytes: Run data bytes recorded by the level Runs.
@@ -359,37 +409,39 @@ class RefinementResources(Record):
         objective_evaluations: Evaluations of the original objective by the refinement
             itself, at the level's own coordinates (`RefinementLevel.objective`),
             including the two scores of a stall split.
-        joint_mass_reads: Joint-observation read count, in full-state-equivalent units,
-            not measured memory traffic. The Read and circuit counts note below gives
-            what each readout adds.
+        joint_mass_reads: Number of reads of the joint observations, in
+            full-state-equivalent units, not measured memory traffic. The Read and
+            circuit counts note below gives what each readout adds.
         cx: Sum of the CX upper bounds of the circuits that the level Runs prepared, one
             circuit per level Run at most, not multiplied by shots. The Read and circuit
             counts note below says when a level counts 0 and when the value is unknown.
-        arbitrary_rotations: Sum of the recorded rotation counts of the same circuits,
-            counted as `cx` is. In both encodings each count is an upper bound on the
+        arbitrary_rotations: Sum of the recorded rotation counts of the circuits that the
+            level Runs prepared, counted as `cx` is. In both encodings each count is an upper bound on the
             arbitrary rotations, because it includes every rotation gate before angle
-            classification, Clifford, exact T and zero angles too. The classified numbers
-            are in `circuit_resources`. For quantum execution it equals
-            `arbitrary_rotations` of
-            [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources], the body
-            total that counts each compiled circuit once, not multiplied by shots.
+            classification, Clifford, exact T and zero angles too. See
+            `arbitrary_rotations` above.
         unavailable: `(field, reason)` for every count that is None.
 
     Read and circuit counts:
-        `joint_mass_reads` counts count and exact-bin entries when the observations are
-        decoded, and their decoded data are reused. A kept-state dense grid is counted
-        once by the kept-state length. A streamed kept-state readout counts that length
-        for each started probability pass, one per joint request and two for the paired
-        split modes, even when only valid one-hot entries are gathered or the final pass
-        stops early. These kept-state units are full-state-equivalent counts, not
-        measured memory traffic.
+        `joint_mass_reads` adds the number of count entries and exact-bin entries when
+        the observations are decoded, and their decoded data are reused. A kept-state
+        dense grid is counted once by the kept-state length. A streamed kept-state
+        readout counts that length for each started probability pass, one per joint
+        request and two for the paired split modes, even when only valid one-hot entries
+        are gathered or the final pass stops early. These kept-state units are
+        full-state-equivalent counts, not measured memory traffic.
 
-        A level that prepared no circuit, such as one that stopped before its
-        preparation, whose Run's creation raised before its run-log header or that ran
-        classically, contributes 0 to `cx` and `arbitrary_rotations`, and one whose
-        preparation raised after that header or whose preparation count is unknown makes
-        the value unknown. `run_resources` also multiplies each level's circuit by its
-        shots and adds T estimates.
+        A level contributes to `cx` and `arbitrary_rotations` according to its circuit
+        preparation:
+
+        - A level that prepared no circuit contributes 0. Examples are a level that
+          stopped before its preparation, a level whose Run's creation raised before its
+          run-log header, and a level that ran classically.
+        - A level whose preparation raised after that header, or whose preparation count
+          is unknown, makes the value unknown.
+
+        `run_resources` also multiplies each level's circuit by its shots and adds T
+        estimates.
     """
 
     circuit_preparations: Count | None = 0
@@ -440,17 +492,17 @@ Box = tuple[tuple[Real, Real], ...]
 
 
 class StallSplit(Record):
-    """One stall split of `BoxRefinement(stall_split="best_region")`.
+    """One stall split of `BoxRefinement(stall_split="best_region")`, made when a level's next box equals its box.
 
     `RefinementLevel.split` holds it for a level that split. The fields below are
     read-only. Masses are conditional on a valid one-hot outcome of the stalled level's
     distribution. Index 0 of each pair is the lower region, whose side on `axis` ends at
-    `coordinate`, and index 1 the upper region, whose side starts there. Every other
+    `coordinate`, and index 1 is the upper region, whose side starts there. Every other
     side of both regions is the level box's side.
 
     Attributes:
         axis: Variable index of the split axis.
-        valley: Grid index of the valley minimum on that axis.
+        valley: Grid index of the valley minimum on the split axis.
         coordinate: Original coordinate of the split, the face of the valley's centered
             cell toward the discarded side, so that the valley cell stays in the chosen
             region.
@@ -459,7 +511,7 @@ class StallSplit(Record):
             side of the valley, the indices below it and those above it on `axis`, in
             the level's distribution. The chosen region also holds the valley column, so
             its most probable point can lie there instead.
-        points: Those grid points in original coordinates, given as
+        points: The grid points of `point_indices` in original coordinates, given as
             `RefinementLevel.point` gives a grid point, so for the search model the
             rounded image `a + D u` of the unit point, a display value.
         scores: Original objective F at each grid point, evaluated in the level's own
@@ -470,7 +522,7 @@ class StallSplit(Record):
         region_masses: Conditional probability each region held.
         chosen: 0 or 1, the region the refinement continues in. It is the one whose side
             has the lower relative score, on equal relative scores the one whose side
-            holds more probability, then the lower one.
+            holds more probability, then the lower region.
         discarded_mass: Conditional probability of the other region, which the
             refinement gives up.
     """
@@ -523,6 +575,15 @@ class RefinementLevel(Record):
     coordinates. The guide's [box refinement](../../algorithms/qhd.md#box-refinement)
     section defines the intervals, axis masses, joint bound and next box.
 
+    `split_declined`. With ``stall_split="best_region"``, a level whose box rule returned
+    the level box itself and that did not split records one of these reasons:
+
+    - the level is the last of ``max_levels``
+    - the split budget is spent
+    - the next level cannot run
+    - the readout has no tie window
+    - no valley passes the [resolution screen](../../algorithms/qhd.md#terms)
+
     Attributes:
         level: Level number, starting at 1.
         box: The level's box, one ``(lower, upper)`` pair per variable.
@@ -539,32 +600,33 @@ class RefinementLevel(Record):
             minima of its stored support tables, summed exactly and rounded once to
             binary64. None for the physical model. The Points and objectives note below
             says how the search model uses it.
-        table_magnitude: Sum over those support tables of their largest absolute value.
-            The ratio to ``energy_scale`` is ``conditioning``.
+        table_magnitude: Sum over the unscaled level objective's stored support tables
+            of their largest absolute value. The ratio to ``energy_scale`` is
+            ``conditioning``.
         spawn_key: Spawn key of the level's child of the refinement's
             ``numpy.random.SeedSequence``.
         plan_id: Content hash of the level's QHD Plan.
         result_id: Content hash of the level's QHD result.
-        run_id: Identifier of the Run that produced it.
+        run_id: Identifier of the Run that produced the level's QHD result.
         logical_width: Register width of the level's Plan, ``d*K`` for the one-hot
             encoding and ``d*b`` with ``K = 2**b`` for the binary one.
         restricted_dimension: Valid grid size ``K**d``.
         valid_mass: Unconditional valid mass of the level's result.
         valid_count: The result's ``valid_count`` for counts, the integer number S_z of
-            valid decoded outcomes of the finite-shot statement of
-            [Proposition 49](../../mathematics.md#r49), or None for exact readout.
+            valid decoded outcomes, or None for exact readout. The finite-shot
+            statement of [Proposition 49](../../mathematics.md#r49) uses S_z.
         returned_shots: The result's ``returned_shots`` for counts, the raw number of
             returned draws among which ``valid_count`` decoded to a grid point, or None
             for exact readout.
         region_axis_counts: Integer counts of valid draws in each axis interval of the
             selected region, or None for exact readout. For a split, the split axis
             keeps its chosen side including the valley. Every other axis is whole.
-        region_count: Integer count of valid draws in the intersection of those axis
-            intervals, or None for exact readout. These counts describe the selected
+        region_count: Integer count of valid draws in the intersection of the axis
+            intervals of the selected region, or None for exact readout. These counts describe the selected
             split region when a split replaces the ordinary interval box.
         mode_status: Mode-resolution status of this level's QHD readout among its
             positive observed valid points. Copied from the inner Result regardless of
-            point_rule. It describes the readout's tie representative, including when
+            `point_rule`. It describes the readout's tie representative, including when
             this level reports a best-observed point or a mean instead. It does not
             certify the choice of marginal intervals or a stall-split region.
         point_indices: Grid indices of the reported point, or None when ``mode_or_mean``
@@ -573,17 +635,17 @@ class RefinementLevel(Record):
             physical model and a display value for the search model, where it is the
             image `a + D u` of `unit_point` rounded once. F at this rounded point can
             differ from `objective` or be undefined.
-        unit_point: Search model only: the unit coordinates u of the reported grid point
-            or mean position, at which the level objective ``F(a + D u)`` was evaluated
-            and whose grid point carries ``point_probability``. None for the physical
-            model.
+        unit_point: For the search model only, the unit coordinates u of the reported
+            grid point or mean position, at which the level objective ``F(a + D u)`` was
+            evaluated and whose grid point carries ``point_probability``. None for the
+            physical model.
         point_probability: Unconditional probability of the reported grid point, or None
             for the mean position.
         objective: Original objective F at the reported location, read from the level's
             stored tables at a grid point and evaluated term by term at an off-grid
             mean. The Points and objectives note below gives the location and its
             rounding.
-        relative_objective: F - C at the same location, the value by which the
+        relative_objective: F - C at the reported location, the value by which the
             refinement compares points, with C one exact constant for the whole
             refinement. The Points and objectives note below defines C.
         mean_unavailable: Why ``mode_or_mean`` kept the grid point because the objective
@@ -599,22 +661,20 @@ class RefinementLevel(Record):
             describe the level box, and ``split.region_masses`` gives the chosen
             region's probability.
         joint_mass_kind: ``"exact"`` for exact probabilities or amplitudes,
-            ``"empirical"`` for counts, or None with ``joint_mass``.
+            ``"empirical"`` for counts, or None when ``joint_mass`` is None.
         next_box: Box of the next level under the box rule, or the region that ``split``
             chose.
         split: The stall split of this level, or None. A level splits only when its box
             rule returned the level box itself.
         split_declined: With ``stall_split="best_region"``, why a level whose box rule
-            returned the level box itself did not split: the level is the last of
-            ``max_levels``, the split budget is spent, the next level cannot run, the
-            readout has no tie window, or no valley passes the resolution screen. None
-            otherwise, and always None with ``stall_split="none"``. It explains the stop
-            and does not replace ``BoxRefinementResult.termination``.
+            returned the level box itself did not split. It is None otherwise, and
+            always None when ``stall_split="none"``. It explains the stop and does not
+            replace ``BoxRefinementResult.termination``. See `split_declined` above.
         initial_state: With ``level_initial_state="best_point_gaussian"``, the
             ``GaussianState`` that this level's Plan started from, in the coordinates of
             the level problem, the unit coordinates for the search model. None for the
-            first level and with ``"configured"``, where the level started from
-            ``QHD.initial_state``.
+            first level and when ``level_initial_state="configured"``, where the level
+            started from ``QHD.initial_state``.
         resources: Counted work of this level, including the two objective evaluations
             of a split.
 
@@ -631,12 +691,13 @@ class RefinementLevel(Record):
         are evaluated term by term.
 
         `relative_objective` is F - C. C is one exact constant for the whole refinement,
-        the constant term of the first level's decomposition of the objective. Each
-        level forms its own constant term minus C exactly and adds it to the term values
-        once, so a large constant of F, which can round the objective's variation out of
-        `objective`, does not reach this value when every coefficient of F is an exact
-        SymPy number. A binary64 `Float` coefficient makes SymPy round each constant
-        term at the size of that constant first.
+        the constant term of the first level's decomposition of the objective.
+
+        A large constant of F can round the objective's variation out of `objective`.
+        When every coefficient of F is an exact SymPy number, such a constant does not
+        reach `relative_objective`, because each level forms its own constant term minus
+        C exactly and adds it to the term values once. A binary64 `Float` coefficient
+        makes SymPy round each constant term at the size of that constant first.
 
         The search model subtracts the exact value of `energy_shift`, so that
         `(F - c)/E` lies in [0, 1] on the grid and the solved potential
@@ -753,10 +814,12 @@ class RefinementLevel(Record):
         The search model divides tables of size up to `table_magnitude` by `energy_scale`,
         so an evaluation error of a few `u` relative to the table values becomes an error of
         about `4 u` times this factor in its normalized potential, with `u = 2**-53`. That
-        estimate illustrates simple expressions and is not a bound. The resolution stop does
-        not bound this factor either, so a level can pass it with a factor near `1/u`. For
-        the physical model it measures how much of the level's potential variation can be
-        rounding.
+        estimate illustrates simple expressions and is not a bound. The
+        `unresolved_objective` stop does not bound this factor either, so a level can pass
+        that stop's test with a factor near `1/u`.
+
+        For the physical model the factor measures how much of the level's potential
+        variation can be rounding.
         """
         return self.table_magnitude / self.energy_scale
 
@@ -768,9 +831,11 @@ class RefinementLevel(Record):
         `4 u kappa conditioning` relative to the recorded objective, reaches the whole range
         `[0, kappa]` of a search-model potential, so the potential can be entirely rounding. For
         a physical level it reaches the objective's variation over the level grid. Rounding of
-        that size can create or remove ties. The flag is a scale diagnostic of the recorded
-        `conditioning`, not an error bound in either direction, and it neither stops the
-        refinement nor changes which level it selects.
+        that size can create or remove ties.
+
+        The flag is a scale diagnostic of the recorded `conditioning`, not an error bound in
+        either direction, and it neither stops the refinement nor changes which level it
+        selects.
         """
         from fractions import Fraction
 
@@ -849,16 +914,21 @@ class BoxRefinementResult(Record):
     answer is `candidate`, the best point in original coordinates, with `objective`, the
     original objective there, and `termination`, why the refinement stopped.
     `print(result)` summarizes it, `report()` returns it as JSON-ready data, and
-    `save(path)` writes it with its level Results. The fields below are read-only.
+    `save(path)` writes it with its level [Results](../../glossary.md#result). The
+    fields below are read-only.
 
-    ``best_level`` is the completed level with the least recorded relative objective
-    (``RefinementLevel.relative_objective``), the earlier level on ties. ``objective``
-    reports its original objective. Levels completed before a stop stay in ``levels``.
-    ``resources`` adds the work of every completed level and of the level that stopped
-    the refinement (``stopped_resources``), so what a failed level's tables and Run
-    counted is included. A planning that raises reports no work, so its partial work is
-    not counted. ``results`` gives the QHD results of the completed levels. They are
-    objects held in memory, outside the record's content hash.
+    These fields are formed as follows:
+
+    - ``best_level`` is the completed level with the least recorded relative objective
+      (``RefinementLevel.relative_objective``), the earlier level on ties.
+      ``objective`` reports its original objective.
+    - ``levels`` keeps the levels completed before a stop.
+    - ``resources`` adds the work of every completed level and of the level that
+      stopped the refinement (``stopped_resources``), so what a failed level's tables
+      and [Run](../../glossary.md#run) counted is included. A planning that raises
+      reports no work, so its partial work is not counted.
+    - ``results`` gives the QHD results of the completed levels. They are objects held
+      in memory, outside the record's content hash.
 
     The reported points are finite-grid search results. Neither the joint mass bound nor
     a small box certifies that the global minimizer lies in the box or that the best
@@ -877,7 +947,7 @@ class BoxRefinementResult(Record):
         seed_entropy: Entropy of the ``numpy.random.SeedSequence`` whose children seed
             the levels.
         levels: Completed levels in order.
-        best_level: Level number of the best point, or None without a completed level.
+        best_level: Level number of the best point, or None when no level completed.
         termination: Why refinement stopped, such as `level_limit`, `box_unchanged` or
             `no_improvement`. The Stopping reasons note below lists every reason in the
             order of the checks.
@@ -892,37 +962,55 @@ class BoxRefinementResult(Record):
             The Planning bound note below gives the bound it implies.
 
     Stopping reasons:
-        Before each level the refinement checks, in this order, ``level_limit``
-        (``max_levels`` levels completed), ``box_unchanged`` (the next box equals the
-        last box, which with ``stall_split="best_region"`` means that no axis of the
-        last level had a resolved valley), ``split_limit`` (the next box equals the last
-        box after ``max_splits`` stall splits), ``width_floor`` (the box to solve has a
-        side at or below its width floor, or for the physical model a box that the grid
-        rejects), ``no_improvement`` (``max_no_improve`` consecutive levels without a
-        strict decrease of the best relative objective) and ``budget_exhausted`` (the
-        remaining cumulative limits cannot cover a level), and reports the first that
-        holds. With ``stall_split="best_region"`` a stalled last level whose next level
-        could not run records no split and reports ``no_improvement`` or
+        Before each level the refinement checks these reasons in this order and reports
+        the first that holds:
+
+        1. ``level_limit``: ``max_levels`` levels completed.
+        2. ``box_unchanged``: the next box equals the last box. With
+           ``stall_split="best_region"`` this means that no axis of the last level had a
+           resolved valley.
+        3. ``split_limit``: the next box equals the last box after ``max_splits`` stall
+           splits.
+        4. ``width_floor``: the box to solve has a side at or below its width floor, or,
+           for the physical model, the grid rejects the box.
+        5. ``no_improvement``: ``max_no_improve`` consecutive levels gave no strict
+           decrease of the best relative objective.
+        6. ``budget_exhausted``: the remaining cumulative limits cannot cover a level.
+
+        With ``stall_split="best_region"`` a stalled last level whose next level could
+        not run records no split and reports ``no_improvement`` or
         ``budget_exhausted``, or ``width_floor`` when neither region of its resolved
-        valley passes the width floor. Within a level, ``flat_objective`` means that the
-        level objective's tables show no variation (E = 0), ``unresolved_objective``
-        that their ranges sum to a positive value at most the units in the last place of
-        the tables' largest values, too small to tell from evaluation error, a
-        resolution rule, ``inner_failed`` that planning or solving a level after the
-        first raised (the first level's error propagates), and ``no_valid_point`` that
-        the level's QHD result has no valid grid point.
+        valley passes the width floor.
+
+        Within a level, these reasons stop the refinement:
+
+        - ``flat_objective``: the level objective's tables show no variation (E = 0).
+        - ``unresolved_objective``: the ranges of those tables sum to a positive value at
+          most the units in the last place of the tables' largest values. This
+          resolution rule treats such a value as too small to tell from evaluation
+          error.
+        - ``inner_failed``: planning or solving a level after the first raised. The
+          first level's error propagates.
+        - ``no_valid_point``: the level's QHD result has no valid grid point.
 
     Planning bound:
         `max_plannings` is the largest number of QHD plannings that ``options`` allows,
         two per search-model level (the table stage and the solved objective) and one
-        per physical level, known before the first level. Each operation that one
-        planning checks, namely the symbolic expansion, the running total of the initial
-        state and tables, a kept state, a classical evolution and a circuit construction,
-        is at most ``qhd.max_work`` units and ``qhd.max_bytes`` bytes, so the table,
-        support, evolution and construction work fields of ``resources`` are each at most
-        ``max_plannings * qhd.max_work``. The refinement's own objective evaluations and
-        joint-mass reads, and the second expansion of each level objective that those
-        evaluations use, are outside this bound.
+        per physical level, known before the first level.
+
+        Each operation that one planning checks is at most ``qhd.max_work`` units and
+        ``qhd.max_bytes`` bytes. These operations are:
+
+        - the symbolic expansion
+        - the running total of the initial state and tables
+        - a [kept state](../../algorithms/qhd.md#terms)
+        - a classical evolution
+        - a circuit construction
+
+        The table, support, evolution and construction work fields of ``resources`` are
+        therefore each at most ``max_plannings * qhd.max_work``. The refinement's own
+        objective evaluations and joint-mass reads, and the second expansion of each
+        level objective that those evaluations use, are outside this bound.
 
     Record size:
         The bounds on the scalar JSON leaves of this record, with their derivation, are
@@ -1179,19 +1267,27 @@ class BoxRefinementResult(Record):
         """Return a JSON-ready report of the refinement built only from its stored fields.
 
         It performs no planning, objective evaluation, measurement or loading, reconstructs
-        no state and calls no resource estimate. `levels` gives each level's readout kind, counts, intervals,
-        masses and the event they describe, its chosen split-region mass, its readout
-        mode status, its `conditioning` and whether it is numerically unresolved
-        (`RefinementLevel.numerically_unresolved`). `resources` gives each count with its unavailable reason and its
-        meaning. By default, `confidence` gives a lower bound on the mass of each
-        selected region in the level's backend-sampled distribution conditioned on valid
-        decoding, with simultaneous 95% confidence over the configured maximum
-        number of levels. Hoeffding and one-sided Clopper–Pearson bounds each receive
-        half the failure budget, and the larger available bound is reported. A split
-        uses its chosen side including the valley. The bounds use stored integer counts
-        and the sampling assumptions of [Proposition 49](../../mathematics.md#r49).
-        They are binary64 evaluations, not directed-rounding enclosures. Exact readout,
-        no completed counts levels, or explicit `None` gives `confidence=None`.
+        no state and calls no resource estimate. The returned dictionary holds these
+        entries, among others:
+
+        - `levels` gives each level's readout kind, counts, intervals, masses and the
+          event they describe (`interval_event`), its chosen split-region mass, its
+          readout mode status, its `conditioning` and whether it is numerically
+          unresolved (`RefinementLevel.numerically_unresolved`).
+        - `resources` gives each count with its unavailable reason and its meaning.
+        - `confidence` gives, by default, a lower bound on the mass of each selected
+          region in the level's backend-sampled distribution conditioned on valid
+          decoding, with simultaneous 95% confidence over the configured maximum number
+          of levels.
+
+        Hoeffding and one-sided Clopper–Pearson bounds each receive half of the total
+        failure probability, and the larger available bound is reported. A split uses its
+        chosen side including the valley. The bounds use stored integer counts and the
+        sampling assumptions of [Proposition 49](../../mathematics.md#r49). They are
+        binary64 evaluations, not directed-rounding enclosures.
+
+        `confidence` is None for exact readout, when no level with counts completed, or
+        with `failure_probability=None`.
 
         Args:
             failure_probability (float | None): Default `0.05`. Total failure probability
@@ -1234,17 +1330,23 @@ class BoxRefinementResult(Record):
     def save(self, path):
         """Write this refinement and its completed level Results to a new directory.
 
-        The directory holds `refinement.json` (format `qhd.refinement/5`) with the portable
-        refinement record and the problem record, which keeps the bounds, units and content
-        hash of the original problem, and `problem.pickle` with its SymPy objective and
-        variables. Each completed level z keeps its Result, saved by its own archive with
-        its own Plan, under `levels/<z>/result/`. A refinement without a completed level has
-        no `levels/` folder. Saving requires the problem with its SymPy expressions and the
-        level Results named by the record, and a record without them is rejected before the
-        directory is created. It
-        performs no planning, objective evaluation or measurement. A failed save removes the
-        directory. This is a result archive, which `load_box_refinement` reads back, not a
-        directory that `resume_box_refinement` continues.
+        The directory is a result archive, which `load_box_refinement` reads back, not a
+        directory that `resume_box_refinement` continues. It holds these files:
+
+        - `refinement.json` (format `qhd.refinement/5`), with the refinement record as
+          JSON and the problem record, which keeps the bounds, units and content hash of
+          the original problem
+        - `problem.pickle`, with the SymPy objective and variables of that problem
+        - `levels/<z>/result/` for each completed level z, with the
+          [Result](../../glossary.md#result) of that level, saved by its own archive with
+          its own [Plan](../../glossary.md#plan)
+
+        A refinement without a completed level has no `levels/` folder.
+
+        Saving requires the problem with its SymPy expressions and the level Results named
+        by the record, and a record without them is rejected before the directory is
+        created. Saving performs no planning, objective evaluation or measurement. A failed
+        save removes the directory.
 
         Args:
             path (str | Path): A directory that does not exist yet.

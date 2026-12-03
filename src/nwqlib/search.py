@@ -42,8 +42,8 @@ class Candidate:
     Build it with the Plan and optional keyword arguments, for example
     `Candidate(plan, allocation=allocation)`, and pass a tuple of them to
     `scan`. A Candidate changes nothing in its Plan. A different Method
-    setting or shot count is a different Plan and needs its own Candidate,
-    and `scan` neither creates nor tunes Method configurations.
+    setting or shot count is a different Plan and needs its own Candidate.
+    `scan` neither creates nor tunes Method configurations.
 
     Args:
         plan: Required, positional. A Plan from [`plan`][nwqlib.scientist.plan].
@@ -54,7 +54,7 @@ class Candidate:
         reference: Target reference (`TargetReference`) to assess with it.
             No reference value is computed.
         prior_work: Records (`Fact`) of work done earlier for this Plan.
-            Each supplied record is kept, repeated ones included. An empty
+            Each supplied record is kept, including repeated ones. An empty
             tuple means that no earlier work is recorded, not that it cost
             nothing.
 
@@ -90,11 +90,11 @@ class Objective(Record):
             `"predicted_seconds"`.
         model_id: Default `None`. Content hash of the timing model whose
             predictions are summed, required for `predicted_seconds`.
-        scope: Default `None`. Timing scope of those predictions:
+        scope: Default `None`. Timing scope of the summed predictions:
             `"selected_acquisition"`, `"acquisition_overhead"` or
-            `"native_call_wall"`. [Check device fit and run
-            time](../profiles.md) says what each scope covers. Required for
-            `predicted_seconds`.
+            `"native_call_wall"`. Required for `predicted_seconds`. The guide
+            [Check device fit and run time](../profiles.md) says what each
+            scope covers.
 
     Raises:
         ValueError: If `predicted_seconds` lacks `model_id` or `scope`, or
@@ -123,8 +123,8 @@ class ObjectiveValue(Record):
     on the assumptions it lists, or `unavailable` with a `reason`. Predicted
     seconds are the correctly rounded binary64 sum (`math.fsum`) of the
     predictions and stay a conditional prediction. The sum does not bound
-    the elapsed time or state that the predictions hold together. The fields
-    below are read-only.
+    the elapsed time. It also does not state that the predictions hold
+    jointly. The fields below are read-only.
 
     Attributes:
         objective_id: Content hash of the [`Objective`][nwqlib.search.Objective]
@@ -136,15 +136,15 @@ class ObjectiveValue(Record):
             `Unit(symbol="s", dimension="time")` for predicted seconds.
         status: `"exact"`, `"conditional"` or `"unavailable"`.
         sources: Content hashes of the resource quantities, experiments or
-            predictions that the value is computed from. Nonempty for an
-            available value.
-        assumptions: Conditions taken over from those sources.
+            predictions that the value is computed from. It is nonempty for
+            an available value.
+        assumptions: Conditions taken over from the sources of the value.
         reason: Why the value is unavailable, or `None` for an available
             value.
         resource_limited: Default `False`. `True` when the row has no Plan
-            because its Method's planning exceeded a memory or work limit.
-            `False` for every other value, including a row whose Method cannot
-            handle the Problem. A value with `True` is unavailable.
+            because its Method's planning exceeded a memory or work limit. It
+            is `False` for every other value, including a row whose Method
+            cannot handle the Problem. A value with `True` is unavailable.
     """
 
     objective_id: ContentID
@@ -184,12 +184,12 @@ class SearchWork(Record):
             `"stored_comparison"` when it rescored a Comparison.
         requested_points: Forecast points that the rows need, equal to
             `assessed_points + reused_points`.
-        assessed_points: Forecast points evaluated by this call. Zero when
-            rescoring.
+        assessed_points: Forecast points evaluated by this call. It is zero
+            when `scan` rescores a Comparison.
         reused_points: Forecast points taken from an identical earlier row
             or from the Comparison being rescored.
         base_folds: Resource estimates or forecasts computed by this call.
-            Zero when rescoring.
+            It is zero when `scan` rescores a Comparison.
         reused_folds: Rows whose estimate or forecast came from an identical
             earlier row or from the Comparison being rescored.
     """
@@ -215,17 +215,21 @@ class SearchWork(Record):
 class SearchSelection(Record):
     """The objective values of every row and the rows on the Pareto front.
 
-    [`scan`][nwqlib.search.scan] returns it in `SearchResult.selection`. Row
-    i dominates row j when every objective of i is at most that of j and at
-    least one is smaller. The Pareto front, `nondominated`, is every row
+    [`scan`][nwqlib.search.scan] returns it in `SearchResult.selection`.
+
+    Row i dominates row j when every objective of i is at most that of j and
+    at least one is smaller. The Pareto front, `nondominated`, is every row
     whose objectives are all available and that no other such row
-    dominates, so equal rows all stay. A row with any unavailable objective
-    is listed in `incomparable` instead of being ranked as zero or infinity,
-    and `ObjectiveValue.resource_limited` marks a row whose planning exceeded
-    a limit. The front holds only within the rows given. It is not a feasibility
-    filter or a global optimum. Validation recomputes both lists from the
-    objective values, comparing the stored values exactly for every ordered
-    pair of rows. The fields below are read-only.
+    dominates, so equal rows all stay. The front holds only within the rows
+    given. It is not a feasibility filter or a global optimum.
+
+    A row with any unavailable objective is listed in `incomparable` instead
+    of being ranked as zero or infinity. `ObjectiveValue.resource_limited`
+    marks a row whose planning exceeded a limit.
+
+    Validation recomputes both lists from the objective values, comparing
+    the stored values exactly for every ordered pair of rows. The fields
+    below are read-only.
 
     Attributes:
         comparison_id: Content hash of the Comparison that this selection
@@ -290,7 +294,7 @@ class SearchSelection(Record):
         )
         comparable = tuple(i for i, row in enumerate(numeric) if None not in row)
         # a strictly dominates b iff every a_j <= b_j and at least one is <.
-        # ponytail: quadratic frontier; a skyline algorithm would serve larger
+        # shortcut: quadratic frontier; a skyline algorithm would serve larger
         # populations if their comparisons become material.
         frontier = tuple(
             i
@@ -577,14 +581,17 @@ def scan(
     and returns a [`SearchResult`][nwqlib.search.SearchResult]. Its
     `selection.nondominated` lists the rows with complete objective values
     for which no other row is at least as good on every objective and
-    strictly better on at least one, and `select(index)` returns a row to
-    run. A ranking that rests
-    on conditional values, such as model predictions, is conditional too.
+    strictly better on at least one. `select(index)` returns a row to run.
+
+    A ranking that rests on conditional values, such as model predictions,
+    is conditional too.
+
     Passing an existing [`Comparison`][nwqlib.scientist.Comparison] rescores
-    the estimates and forecasts that its rows hold, and then nothing is
-    planned, estimated or predicted. Every row is an existing Plan. A
-    different shot count or Method setting is a different Plan, supplied as
-    another Candidate. The
+    the estimates and forecasts that its rows hold. Nothing is then planned,
+    estimated or predicted.
+
+    Every row is an existing Plan. A different shot count or Method setting
+    is a different Plan, supplied as another Candidate. The
     [Rank candidate plans](../search.md) guide describes the objectives.
 
     Args:
@@ -594,14 +601,14 @@ def scan(
         objectives (tuple[Objective, ...]): Distinct objectives, all
             minimized.
         profile (DeviceProfile | None): Device models for time forecasts.
-            Every Candidate then needs an Allocation. Not accepted when
-            rescoring.
+            Every Candidate then needs an Allocation. It is not accepted
+            when a Comparison is rescored.
         context (ResourceContext | None): Counting options for the resource
-            estimates. Omitted, `ResourceContext()` applies. Not accepted when
-            rescoring.
+            estimates. When it is omitted, `ResourceContext()` applies. It is
+            not accepted when a Comparison is rescored.
         assessed_at (datetime | None): Time-zone-aware time of new
-            forecasts. Omitted, the current time is used. Not accepted when
-            rescoring.
+            forecasts. When it is omitted, the current time is used. It is
+            not accepted when a Comparison is rescored.
 
     Returns:
         result (SearchResult): The ranked Comparison and its
@@ -612,9 +619,9 @@ def scan(
             records, or `candidates` is neither a nonempty tuple of Candidate
             records nor a Comparison.
         ValueError: If the objectives are not distinct, the Plans of the
-            Candidates belong to different Problems, a profile is given without an Allocation
-            on every Candidate, or a Comparison is rescored with `profile`,
-            `context` or `assessed_at`.
+            Candidates belong to different Problems, a profile is given
+            without an Allocation on every Candidate, or a Comparison is
+            rescored with `profile`, `context` or `assessed_at`.
 
     Examples:
         Two Plans that differ only in their shots, ranked by requested shots:

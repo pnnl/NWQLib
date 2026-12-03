@@ -243,28 +243,28 @@ def test_following_each_stated_need_from_a_limit_of_one_reaches_a_plan(problem, 
         cap = high
 
 
-def test_a_phase_synthesis_stopped_by_a_limit_gives_a_row_and_one_stopped_by_its_rule_raises():
+def test_a_phase_synthesis_stopped_by_a_limit_and_one_stopped_by_its_rule_raise_distinct_errors_at_preparation():
     """A next FFT that does not fit is capacity. A failed attempt at a length the ideal rule calls sufficient is numerical.
 
-    The residual tolerance 1e-30 lies far below what binary64 attempts reach on this input, which steers the doubling
-    to the ideal rule. It is no practical accuracy request. Under max_bytes=2**16 the doubling stops earlier, at a
-    length that the rule has not called sufficient.
+    QLS synthesizes its phases at the first circuit preparation, so ``compare`` plans every row without one. The
+    residual tolerance 1e-30 lies far below what binary64 attempts reach on this input, which steers the doubling to
+    the ideal rule. It is no practical accuracy request. Under max_bytes=2**20, which admits the circuit, the doubling
+    stops earlier, at a length that the rule has not called sufficient.
     """
     from nwqlib._limits import ResourceLimitError
     from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError
 
     problem = nwqlib.LinearSystem(A=[[1.1, .1], [.1, .9]], b=[1., .25])
     tight = dict(epsilon_inv=.01, phase_tol=1e-30)
-    other = QLS(epsilon_inv=.01)
+    rows = nwqlib.compare(problem, methods=(QLS(**tight), QLS(**tight, max_bytes=2**20), QLS(epsilon_inv=.01)),
+                          seed=7).rows
+    assert all(row.plan is not None and not row.resource_limited for row in rows)
     with pytest.raises(_QSPPhaseConvergenceError) as ruled:
-        nwqlib.compare(problem, methods=(QLS(**tight), other), seed=7)
+        nwqlib.solve(rows[0], progress=False)
     assert not isinstance(ruled.value, ResourceLimitError) and ruled.value.evidence.ideal_rule is not None
-    limited = QLS(**tight, max_bytes=2**16)
-    rows = nwqlib.compare(problem, methods=(limited, other), seed=7).rows
-    assert rows[0].resource_limited and rows[0].plan is None and rows[1].plan is not None
     with pytest.raises(_QSPPhaseConvergenceError) as stopped:
-        nwqlib.plan(problem, method=limited, seed=7)
-    assert isinstance(stopped.value, ResourceLimitError) and rows[0].reason == str(stopped.value)
+        nwqlib.solve(rows[1], progress=False)
+    assert isinstance(stopped.value, ResourceLimitError) and "max_bytes" in str(stopped.value)
     evidence = stopped.value.evidence
     assert evidence.ideal_rule is None and evidence.fft_lengths == ruled.value.evidence.fft_lengths[:len(evidence.fft_lengths)]
     assert len(evidence.fft_lengths) < len(ruled.value.evidence.fft_lengths)

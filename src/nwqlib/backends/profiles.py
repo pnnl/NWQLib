@@ -50,24 +50,27 @@ class DeviceConfiguration(Record):
 
     Build it with keyword arguments and pass it as `configuration=` to
     [`DeviceProfile`][nwqlib.backends.profiles.DeviceProfile]. `name`, `version`,
-    `target`, `hardware`, `runtime` and `build` are required. Its content hash
-    (`content_id`) is what an [`Allocation`][nwqlib.backends.profiles.Allocation]
-    and a [`ModelDomain`][nwqlib.backends.profiles.ModelDomain] name as their
-    `configuration_id`, so a time model can refer to the machine without referring
-    to the profile that contains it. An optional field left `None` stays unknown
-    in an assessment.
+    `target`, `hardware`, `runtime` and `build` are required. The fields
+    `hardware`, `runtime`, `build` and `compiler` are
+    [`Source`](../glossary.md#source) records.
+
+    An [`Allocation`][nwqlib.backends.profiles.Allocation] and a
+    [`ModelDomain`][nwqlib.backends.profiles.ModelDomain] name the machine by
+    its content hash (`content_id`) in their `configuration_id`, so a time
+    model can refer to the machine without referring to the profile that
+    contains it. An optional field left `None` stays unknown in an assessment.
 
     Attributes:
         name: Required. Name of the machine specification.
         version: Required. Version of the machine specification.
         target: Required. The backend target the machine supports, the same
             target record that backend adapters declare.
-        hardware: Required. Source describing the hardware.
-        runtime: Required. Source of the intended runtime. Its `name` must equal
+        hardware: Required. `Source` describing the hardware.
+        runtime: Required. `Source` of the intended runtime. Its `name` must equal
             `target.name`. It describes what preparation is expected to use, not an
             observed preparation record.
-        build: Required. Source of the implementation and build configuration.
-        compiler: Default `None`. Source of the intended compiler.
+        build: Required. `Source` of the implementation and build configuration.
+        compiler: Default `None`. `Source` of the intended compiler.
         precision: Default `None`. `"complex64"`, `"complex128"` or `"float64"`.
         representation: Default `None`. `"statevector"`, `"density_matrix"`,
             `"tensor"`, `"hardware"` or `"classical"`.
@@ -97,12 +100,15 @@ class DeviceConfiguration(Record):
 class Allocation(Record):
     """The resources granted to one workload: locations, their placement and their capacity limits.
 
-    Build it with keyword arguments, for example
-    `Allocation(name=..., configuration_id=configuration.content_id, locations=("logical_device",), topology="single_device", limits=(...), recorded_at=..., valid_until=..., evidence=...)`,
-    and pass it as `allocation=` to `nwqlib.estimate`, `nwqlib.compare` or
-    [`assess`][nwqlib.backends.assessment.assess]. Every field is required. The
-    record states a grant that the caller supplies. NWQLib never queries a
+    Build it with keyword arguments and pass it as `allocation=` to
+    `nwqlib.estimate`, `nwqlib.compare` or
+    [`assess`][nwqlib.backends.assessment.assess], for example
+    `Allocation(name=..., configuration_id=configuration.content_id, locations=("logical_device",), topology="single_device", limits=(...), recorded_at=..., valid_until=..., evidence=...)`.
+    Every field is required.
+
+    The record states a grant that the caller supplies. NWQLib never queries a
     scheduler or device for it, and it never configures ranks, threads or devices.
+
     Capacities are never pooled across locations. For example, two 8-GiB devices
     cannot hold a 10-GiB peak on one device. The
     [device-domain section of the profiles guide](../profiles.md#device-and-physical-model-domains)
@@ -110,13 +116,14 @@ class Allocation(Record):
 
     Attributes:
         name: Required. Name of the grant.
-        configuration_id: Required. `content_id` of the
+        configuration_id: Required. The `content_id` of the
             [`DeviceConfiguration`][nwqlib.backends.profiles.DeviceConfiguration]
             the grant is for. An assessment applies the grant's limits only when it
             matches the profile's configuration.
         locations: Required. Distinct names of the granted locations, the names
-            the [Program](../glossary.md#program)'s registers and workspaces
-            use, such as `"logical_device"`.
+            that the registers and workspaces of the Program use, such as
+            `"logical_device"`. See [Program](../glossary.md#program) in the
+            glossary.
         topology: Required. `"single_device"` (exactly one location),
             `"independent_devices"`, `"distributed"`, or `None` when the placement
             is unknown.
@@ -130,10 +137,13 @@ class Allocation(Record):
         evidence: Required. Evidence describing the grant, not its use.
 
     Raises:
-        ValueError: If the locations are empty or repeated, `"single_device"`
-            has more than one location, two limits share a stage, metric and
-            scope, a `"capacity_stock"` limit names a location outside the grant, or
-            `valid_until` precedes `recorded_at`.
+        ValueError: If one of these holds:
+
+            - the locations are empty or repeated
+            - `"single_device"` has more than one location
+            - two limits share a stage, metric and scope
+            - a `"capacity_stock"` limit names a location outside the grant
+            - `valid_until` precedes `recorded_at`
     """
 
     name: Text
@@ -162,32 +172,43 @@ class ModelDomain(Record):
 
     Build it with keyword arguments and pass it as `domain=` to
     [`TimeModel`][nwqlib.backends.profiles.TimeModel]. Every field except
-    `rotation_precision`, `synthesis` and `bindings` is required. An assessment
-    evaluates the model only for a workload inside every range and list here,
-    and reports the prediction as unavailable otherwise. The record selects,
-    fits and extrapolates nothing. An empty list of selections or gates supports
-    none, never any. Size ranges are inclusive, and `max_resets`,
-    `max_measurements`, `max_classical_work` and `max_adaptive_rounds` each give
-    the inclusive range from 0 to the maximum. A model calibrated without resets,
-    for example, does not apply once resets are added, even when the gate counts
-    match. `basis`, `rotation_precision`, `synthesis` and `batch_schedule` must
-    equal the `basis`, `precision`, `synthesis` and `batch_schedule` of the
+    `rotation_precision`, `synthesis` and `bindings` is required.
+
+    An assessment evaluates the model only for a workload inside every range
+    and list here, and reports the prediction as unavailable otherwise. The
+    record selects, fits and extrapolates nothing. An empty `selection_ids` or
+    `primitive_gates` supports no block or gate, never every one.
+
+    Size ranges are inclusive. `max_resets`, `max_measurements`,
+    `max_classical_work` and `max_adaptive_rounds` each give the inclusive
+    range from 0 to the maximum. For example, a model calibrated without
+    resets does not apply once resets are added, even when the gate counts
+    match.
+
+    Four fields must equal fields of the
     [`ResourceContext`][nwqlib.resources.records.ResourceContext] of the
-    estimate. The [time-model section of the profiles guide](../profiles.md#finite-time-models)
+    estimate:
+
+    - `basis` must equal its `basis`
+    - `rotation_precision` must equal its `precision`
+    - `synthesis` must equal its `synthesis`
+    - `batch_schedule` must equal its `batch_schedule`
+
+    The [time-model section of the profiles guide](../profiles.md#finite-time-models)
     lists every domain check.
 
     Attributes:
-        configuration_id: Required. `content_id` of the
+        configuration_id: Required. The `content_id` of the
             [`DeviceConfiguration`][nwqlib.backends.profiles.DeviceConfiguration]:
             hardware, runtime, build, precision and target.
-        allocation_id: Required. `content_id` of the
+        allocation_id: Required. The `content_id` of the
             [`Allocation`][nwqlib.backends.profiles.Allocation]: every granted
             location, limit and topology.
         basis: Required. Gate basis in which logical operations are counted:
             `"selected_logical"`, `"cx"`, `"clifford_t"` or `"toffoli"`.
         rotation_precision: Default `None`. Positive rotation-synthesis precision
             the operation counts assume.
-        synthesis: Default `None`. Source of the synthesis rule the operation
+        synthesis: Default `None`. `Source` of the synthesis rule the operation
             counts assume.
         batch_schedule: Required. `"unspecified"` or `"serial"`.
         acquisition: Required. `"direct_observation"` for an experiment without
@@ -225,13 +246,14 @@ class ModelDomain(Record):
         max_measurements: Required. Largest supported measurement count.
         max_classical_work: Required. Largest supported `classical_work` count
             of the resource estimate, which covers the classical stages and
-            kernels declared in the Program, not a Method's controller or
-            analysis outside it. This limits where the time model applies, not
-            what a device can do.
+            classical routines declared in the Program, not a Method's
+            iteration code or analysis outside it. This limits where the time
+            model applies, not what a device can do. See
+            [Program](../glossary.md#program) in the glossary.
         max_adaptive_rounds: Required. Largest supported `adaptive_rounds` count
             of the resource estimate, which covers the `AdaptiveLoop` rounds
-            declared in the Program, not a Method's controller outside it. This
-            limits where the time model applies, not what a device can do.
+            declared in the Program, not a Method's iteration code outside it.
+            This limits where the time model applies, not what a device can do.
         bindings: Default `()`. Parameter values the model is restricted to, at
             most one per parameter.
 
@@ -297,9 +319,10 @@ class TimeCoefficient(Record):
         feature: Required. `"invocations"`, `"sampled_shots"`,
             `"exact_evaluations"` or `"logical_operations"`.
         seconds_per_unit: Required. Nonnegative coefficient in `unit`.
-        unit: Required. The one unit of the feature: `"s/invocation"`,
-            `"s/shot"`, `"s/exact_evaluation"` or `"s/logical_operation"`
-            respectively.
+        unit: Required. The one unit of the feature: `"s/invocation"` for
+            `"invocations"`, `"s/shot"` for `"sampled_shots"`,
+            `"s/exact_evaluation"` for `"exact_evaluations"` or
+            `"s/logical_operation"` for `"logical_operations"`.
 
     Raises:
         ValueError: If `unit` is not the unit of `feature`.
@@ -324,16 +347,16 @@ class TimeCoefficient(Record):
 class ModelUncertainty(Record):
     """The supplied uncertainty of a time model, as an additive interval in seconds around its prediction.
 
-    Build it with keyword arguments, for example
-    `ModelUncertainty(kind="future_run_prediction", lower_residual_seconds=-0.25, upper_residual_seconds=0.5, coverage=0.9, source=...)`,
-    and pass it as `uncertainty=` to
-    [`TimeModel`][nwqlib.backends.profiles.TimeModel]. Every field except
-    `coverage` is required, and `coverage` is required for the two statistical
-    kinds. The residuals are added to the central prediction `prediction`, with
-    the lower endpoint clipped at zero, so the example gives the interval
-    `[max(0, prediction - 0.25), prediction + 0.5]` seconds. The
-    interval keeps the meaning its source states and is never an execution
-    guarantee.
+    Build it with keyword arguments and pass it as `uncertainty=` to
+    [`TimeModel`][nwqlib.backends.profiles.TimeModel], for example
+    `ModelUncertainty(kind="future_run_prediction", lower_residual_seconds=-0.25, upper_residual_seconds=0.5, coverage=0.9, source=...)`.
+    Every field except `coverage` is required, and `coverage` is required for
+    the two statistical kinds.
+
+    The residuals are added to the central prediction `prediction`, with the
+    lower endpoint clipped at zero, so the example gives the interval
+    `[max(0, prediction - 0.25), prediction + 0.5]` seconds. The interval keeps
+    the meaning its source states and is never an execution guarantee.
 
     Attributes:
         kind: Required. `"future_run_prediction"` concerns one future run.
@@ -346,7 +369,7 @@ class ModelUncertainty(Record):
             required for `"future_run_prediction"` and `"sample_mean_confidence"`
             and not allowed for `"model_error_envelope"`, because a coverage would
             claim more than an engineering uncertainty supports.
-        source: Required. Source of the stated interval.
+        source: Required. `Source` of the stated interval.
 
     Raises:
         ValueError: If `coverage` is missing for a statistical kind or given for
@@ -376,16 +399,16 @@ class CalibrationReference(Record):
 
     Build it with keyword arguments and pass it as `calibration=` to
     [`TimeModel`][nwqlib.backends.profiles.TimeModel]. Every field is required.
-    Each Source names the exact data or procedure version. NWQLib never opens or
-    fetches a referenced source. A `parent_id`, the content hash of the
-    record a record was revised from, does not establish which workloads
-    trained the model.
+    Each [`Source`](../glossary.md#source) field names the exact data or
+    procedure version. NWQLib never opens or fetches a referenced source. A
+    `parent_id`, the content hash of the record that this one revises, does
+    not establish which workloads trained the model.
 
     Attributes:
-        source: Required. Source of the calibration procedure.
-        training: Required. Source of the training workloads.
-        validation: Required. Source of the held-out validation workloads.
-        validation_errors: Required. Source of the held-out error report.
+        source: Required. `Source` of the calibration procedure.
+        training: Required. `Source` of the training workloads.
+        validation: Required. `Source` of the held-out validation workloads.
+        validation_errors: Required. `Source` of the held-out error report.
     """
 
     source: Source
@@ -414,6 +437,17 @@ class TimeModel(Record):
     calibration data. An expired, future-dated or out-of-domain model gives an
     unavailable prediction with its reason.
 
+    `scope`. The scopes differ in what the seconds include:
+
+    - `"selected_acquisition"` and `"acquisition_overhead"` are scopes that a
+      supplied profile declares for its coefficients. They exclude planning,
+      compilation, queue delay, analysis and whole-run cost.
+    - `"native_call_wall"` covers the synchronous backend call, including
+      waiting and result extraction, and excludes preparation and saving.
+
+    The scopes overlap, so their predictions must not be added, and none
+    covers a whole run.
+
     Attributes:
         name: Required. Model name, unique within the profile.
         kind: Required. `"engineering"` for assumed coefficients or
@@ -422,13 +456,7 @@ class TimeModel(Record):
             (the seconds of the measurement that the Plan chose),
             `"acquisition_overhead"` (the seconds of overhead beyond that
             measurement) or `"native_call_wall"`. The library's own timings carry
-            only `"native_call_wall"`. The first two are scopes that a supplied
-            profile declares for its coefficients, and they exclude planning,
-            compilation, queue delay, analysis and whole-run cost.
-            `"native_call_wall"` covers the synchronous backend call, including
-            waiting and result extraction, and excludes preparation and
-            saving. The scopes overlap, so their predictions must not be added,
-            and none covers a whole run.
+            only `"native_call_wall"`. See `scope` above.
         coefficients: Required. One to four
             [`TimeCoefficient`][nwqlib.backends.profiles.TimeCoefficient] records
             with distinct features.
@@ -491,15 +519,18 @@ class TimeModel(Record):
 class DeviceProfile(Record):
     """A supplied description of one machine: its configuration, advertised limits and named time models.
 
-    Build it with keyword arguments, for example
-    `DeviceProfile(configuration=..., recorded_at=..., valid_until=..., evidence=..., models=(model,))`,
-    and pass it as `profile=` to `nwqlib.estimate`, `nwqlib.compare` or
-    [`assess`][nwqlib.backends.assessment.assess]. `configuration`,
-    `recorded_at`, `valid_until` and `evidence` are required. The profile is data
-    the caller supplies. NWQLib never discovers a machine or refreshes a
-    profile. New calibration makes a new profile with a new content hash, so an
-    earlier assessment is never rewritten. The [profiles guide](../profiles.md)
-    explains the assessment, and the example under
+    Build it with keyword arguments and pass it as `profile=` to
+    `nwqlib.estimate`, `nwqlib.compare` or
+    [`assess`][nwqlib.backends.assessment.assess], for example
+    `DeviceProfile(configuration=..., recorded_at=..., valid_until=..., evidence=..., models=(model,))`.
+    `configuration`, `recorded_at`, `valid_until` and `evidence` are required.
+
+    The profile is data the caller supplies. NWQLib never discovers a machine
+    or refreshes a profile. New calibration makes a new profile with a new
+    content hash, so an earlier assessment is never rewritten.
+
+    The [profiles guide](../profiles.md) explains the assessment, and the
+    example under
     [Forecast cost and feasibility](backends.md#forecast-cost-and-feasibility) builds a
     small profile.
 

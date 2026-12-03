@@ -2,4 +2,5 @@ include LICENSE
 include .python-version mkdocs.yml CONTRIBUTING.md
 recursive-include docs *.md *.txt *.py *.json
 recursive-include examples *.md *.py *.ipynb
+include examples/data/ibm_boston_hubbard_counts.json
 recursive-include tests *.py *.json

@@ -1,4 +1,17 @@
-"""Chebyshev moment reconstruction and scientific results."""
+"""Chebyshev moment reconstruction and scientific results.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Hoeffding, W. (1963). Probability Inequalities for Sums of Bounded Random Variables.
+    Journal of the American Statistical Association, 58(301), 13–30.
+    doi:10.1080/01621459.1963.10500830
+
+    Oumarou, O., Ollitrault, P. J., Polla, S., & Gogolin, C. (2026). Optimizing and
+    Comparing Quantum Resources of Statistical Phase Estimation and Krylov Subspace
+    Diagonalization. arXiv:2603.15552v1
+"""
 
 from typing import Annotated, Literal
 from pydantic import Field
@@ -107,15 +120,15 @@ class MomentStatistics(Record):
 
     `LanczosResult.statistics` pairs each obtained degree with one. The
     property `variance` is the unbiased sample-mean variance
-    `(second_moment - mean**2)/(shots - 1)`, an empirical value only, and
+    `(second_moment - mean**2)/(shots - 1)`, an empirical value only. It is
     `None` without shots or for one shot. The fields below are read-only.
 
     Attributes:
         mean: Mean of the per-shot values of the moment.
         second_moment: Mean of their squares.
         shots: Number of sampled shots behind the mean, or `None` when the
-            moment is computed without shot sampling, from an exact-probability
-            readout or classical execution.
+            moment is computed without shot sampling, from exact readout or
+            classical execution.
     """
 
     mean: Real
@@ -133,20 +146,24 @@ class LanczosResult(Result):
     """Projected estimate of the smallest eigenvalue from a `Lanczos` run.
 
     [`solve`][nwqlib.scientist.solve] returns it for a `Lanczos` method, and
-    `load_result` reopens a saved one. The answer is `eigenvalue`, the lowest
-    physical Ritz value `center + alpha*x`, in the unit of the
-    `Eigenproblem`. Here `center` and `alpha` shift and scale `A` so that
-    `(A - center*I) / alpha` has its spectrum in [-1, 1] (Oumarou et al.,
-    arXiv:2603.15552v1, Section 2, Eqs. (1) and (4)), and x is the lowest
-    Ritz value of that rescaled operator. `eigenvalue` is `None` when no
-    Ritz value is available, and `failure` then gives the reason. The value
-    is a projected estimate with unresolved error sources, and it does not
-    establish the smallest full-space eigenvalue. `print(result)` shows it
-    with its cutoff and rank notes, and `result.analyze(...)` recomputes it
-    from the same moments with other values of `overlap_cutoff`,
-    `cutoff_policy`, `noise_multiplier` and `overlap_fail_prob`. The fields below
-    are read-only. The fields of [`Result`][nwqlib.core.analysis.Result] are
-    present too.
+    `load_result` reopens a saved one. The fields below are read-only. The
+    fields of [`Result`][nwqlib.core.analysis.Result] are present too.
+
+    The answer is `eigenvalue`, the lowest physical Ritz value
+    `center + alpha*x`, in the unit of the `Eigenproblem`. Here `center` and
+    `alpha` shift and scale `A` so that `(A - center*I) / alpha` has its
+    spectrum in [-1, 1] (Oumarou et al. (2026), Section 2,
+    Eqs. (1) and (4)), and x is the lowest Ritz value of that rescaled
+    operator. `eigenvalue` is `None` when no Ritz value is available, and
+    `failure` then gives the reason.
+
+    The value is a projected estimate with unresolved error sources, and it
+    does not establish the smallest full-space eigenvalue.
+
+    `print(result)` shows the value with its cutoff and rank notes.
+    `result.analyze(...)` recomputes it from the same moments with other
+    values of `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
+    `overlap_fail_prob`.
 
     `result.plan.reconstruction` records `center`, `alpha` and the trial
     dimension m as `krylov_dimension`, so `overlap` and `hamiltonian` are m
@@ -154,6 +171,40 @@ class LanczosResult(Result):
     full Hilbert space. Missing moments are `None`. Moments shared by several
     pencil entries make those entries correlated, and `moment_variances` are
     empirical values, not confidence bounds.
+
+    `projected_backward_error`. FixedGCIM and ADAPT state their backward
+    errors on the physical pencil (H, S) instead of the normalized pencil
+    (K_proj, S), so the two values are not comparable. Adding `c_I I` to a
+    Pauli input, or scaling it by a positive factor, leaves K_proj and this
+    value unchanged in exact arithmetic.
+
+    For a matrix input the Gershgorin enclosure that sets center and alpha
+    is widened by a roundoff allowance proportional to `|center|`, so an
+    offset `c_I` changes alpha and `projected_backward_error` by a relative
+    amount of order `eps |c_I| / alpha`.
+
+    `cutoff_source`. The codes name the rule that set the cutoff:
+
+    - `"user_fixed"`, the `overlap_cutoff` that the caller set.
+    - `"deterministic_default"`, the numerical floor for exact moments.
+    - `"empirical_gram_rms"`, the empirical policy.
+    - `"hoeffding_gram_bound"`, the confidence policy.
+    - `"scalar_operator"`, an operator that is a multiple of the identity
+      and needs no solve.
+    - `"not_evaluated"`, missing moments.
+    - `"unavailable_empirical_variance"`, no cutoff, because the empirical
+      policy lacked the variances it needs.
+    - `"unavailable_sampling_population"`, no cutoff, because the confidence
+      policy lacked the shot counts it needs.
+
+    `gram_sampling_bound`. With probability at least `1 - delta`, where
+    delta is `analysis_failure_probability`, the field value `m*e` bounds
+    the spectral norm of the Gram sampling error, provided the shots are
+    independent outcomes in [-1, 1] and the measurements are unbiased
+    (Hoeffding (1963), Theorem 2, Eq. (2.6), p. 16, made two-sided as in
+    Eq. (1.4), p. 13, with a union bound over the r sampled moments).
+    [Proposition 12](../../mathematics.md#r12) derives
+    `||Delta S||_2 <= ||Delta S||_F <= m*e` from the moment errors.
 
     Attributes:
         eigenvalue: Lowest physical Ritz value `center + alpha*x` of the
@@ -179,41 +230,19 @@ class LanczosResult(Result):
             `||K_proj c - x S c|| / ((||K_proj||_F + |x| ||S||_F) ||c||)` of
             the lowest pair (x, c) of the normalized pencil (K_proj, S) that
             the solve uses, with `K_proj = (H - center S) / alpha` and
-            `x = (E - center) / alpha`. Adding `c_I I` to a Pauli input, or
-            scaling it by a positive factor, leaves K_proj and this value
-            unchanged in exact arithmetic. For a matrix input the Gershgorin
-            enclosure that sets center and alpha is widened by a roundoff
-            allowance proportional to `|center|`, so an offset `c_I` changes
-            alpha and the value by a relative amount of order
-            `eps |c_I| / alpha`. FixedGCIM and ADAPT
-            state theirs on the physical pencil (H, S) instead, so the two
-            values are not comparable.
+            `x = (E - center) / alpha`. See `projected_backward_error`
+            above.
         overlap_normalization_error: Defect in `c^dagger S c = 1` for the returned coefficients.
         overlap_spectrum: Eigenvalues of S before thresholding.
         cutoff: Overlap-eigenvalue cutoff that the analysis applied.
-        cutoff_source: Rule that set the cutoff: `"user_fixed"`, the
-            `overlap_cutoff` that the caller set, `"deterministic_default"`,
-            the numerical floor for exact moments, `"empirical_gram_rms"`,
-            the empirical policy, `"hoeffding_gram_bound"`, the confidence
-            policy, `"scalar_operator"`, an operator that is a multiple of
-            the identity and needs no solve, and `"not_evaluated"`, missing
-            moments. `"unavailable_empirical_variance"` and
-            `"unavailable_sampling_population"` mean that the empirical or
-            the confidence policy lacked the variances or shot counts it
-            needs, so no cutoff was set.
+        cutoff_source: Rule that set the cutoff, as a code. See
+            `cutoff_source` above.
         gram_sampling_bound: `m*e` with `e = sqrt(2*log(2*r/delta)/n_min)`,
             where m is `krylov_dimension`, r counts the sampled moments that
             enter S, n_min is the smallest of their shot counts and delta is
-            `analysis_failure_probability`. With probability at least
-            `1 - delta` it bounds the spectral norm of the Gram sampling
-            error, provided the shots are independent outcomes in [-1, 1] and
-            the measurements are unbiased (Hoeffding (1963),
-            doi:10.1080/01621459.1963.10500830, Theorem 2, Eq. (2.6), p. 16,
-            made two-sided as in Eq. (1.4), p. 13, with a union bound over the
-            r moments). [Proposition 12](../../mathematics.md#r12) derives
-            `||Delta S||_2 <= ||Delta S||_F <= m*e` from the moment errors.
-            It is independent of the cutoff policy. It does not bound the
-            error of `eigenvalue`.
+            `analysis_failure_probability`. It is independent of the cutoff
+            policy. It does not bound the error of `eigenvalue`. See
+            `gram_sampling_bound` above.
         empirical_gram_noise_frobenius_rms: Estimate, from sample variances,
             of the root-mean-square Frobenius norm of the same Gram sampling
             error, without a coverage claim. It does not bound the error of

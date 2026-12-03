@@ -1,7 +1,6 @@
 """Original periodic spectral facts, actual rounded gap, and compact Plan."""
 
 from fractions import Fraction
-from types import SimpleNamespace
 import pytest
 import nwqlib
 from nwqlib.algorithms.qls import QLS, method as owner
@@ -68,15 +67,8 @@ def injected_selection(monkeypatch):
         )
 
     monkeypatch.setattr(owner, "select_polynomial", polynomial)
-    monkeypatch.setattr(
-        phases,
-        "solve_wx_qsp_phases",
-        lambda coefficients, **kw: SimpleNamespace(
-            phases=(0.0,) * len(coefficients),
-            residual_sup_bound=0.0,
-            evidence=SimpleNamespace(fft_lengths=(8,)),
-        ),
-    )
+    # Phases are synthesized by the first circuit preparation, never by planning.
+    monkeypatch.setattr(phases, "solve_wx_qsp_phases", forbidden)
     return calls
 
 

@@ -14,6 +14,18 @@ Optimization*, SIAM 2014, doi:10.1137/1.9781611973365 (Algorithm 4.1,
 Eqs. (4.7)-(4.9), the effective objective of Eq. (10.3), Algencan's stopping
 test, Eqs. (10.6)-(10.8), and the assumptions of the book's convergence
 results in Chapters 5-7).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for
+    Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN
+    978-1-611973-35-8. doi:10.1137/1.9781611973365
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from fractions import Fraction
@@ -80,26 +92,29 @@ _REFINEMENT_ONLY = ("flat_objective", "unresolved_objective", "width_floor")
 
 
 class MultiplierBounds(Record):
-    """Safeguard box for the multipliers, Algorithm 4.1 Step 4 of Birgin and Martínez, doi:10.1137/1.9781611973365.
+    """Safeguard box for the multipliers, Algorithm 4.1 Step 4 of Birgin and Martínez (2014).
 
     Build it with keyword arguments, for example
     `MultiplierBounds(equality_lower=-10.0, equality_upper=10.0, inequality_upper=10.0)`,
     and pass it as `AugmentedLagrangian(multiplier_bounds=...)`. All three arguments are
     required. The next round uses `clip(lambda+, equality_lower, equality_upper)` for
     every equality and `min(mu+, inequality_upper)` for every inequality, where lambda+
-    and mu+ are the tentative multipliers of Eqs. (4.7)-(4.8). The bounds are in
-    normalized units, the units of the multipliers of the scaled problem.
+    and mu+ are the tentative multipliers of Eqs. (4.7)-(4.8) of
+    Birgin and Martínez (2014). The bounds are in normalized units, the units of the
+    multipliers of the scaled problem.
 
-    Algorithm 4.1 requires `lambda_min < lambda_max` and `mu_max > 0`. Its Step 4 keeps
-    the multipliers of every round bounded, so that the shifts lambda-bar/rho and
-    mu-bar/rho tend to zero when rho grows (p. 35), and the book's convergence proofs
-    use that boundedness, for example the proof of Theorem 5.1 (pp. 41-42). The book's
-    analysis of the penalty in Chapter 7 also assumes that the true multipliers lie
-    inside the bounds, away from lambda_min, lambda_max and mu_max,
-    `lambda* in (lambda_min, lambda_max)` and `mu* in [0, mu_max)` (Assumption 7.7, Sec.
-    7.5, p. 64), which no default can know. Without that assumption the global
-    convergence results of Chapter 6 still hold, but the penalty may no longer stay
-    bounded (p. 64).
+    Algorithm 4.1 of Birgin and Martínez (2014) requires `lambda_min < lambda_max` and
+    `mu_max > 0`. Its Step 4 keeps the multipliers of every round bounded, so that the
+    shifts lambda-bar/rho and mu-bar/rho tend to zero when rho grows (p. 35). The
+    book's convergence proofs use that boundedness, for example the proof of
+    Theorem 5.1 (pp. 41-42).
+
+    The analysis of the penalty in Chapter 7 of Birgin and Martínez (2014) also assumes
+    that the true multipliers lie inside the bounds, away from lambda_min, lambda_max
+    and mu_max, `lambda* in (lambda_min, lambda_max)` and `mu* in [0, mu_max)`
+    (Assumption 7.7, Sec. 7.5, p. 64). No default can know this. Without that
+    assumption the global convergence results of Chapter 6 still hold, but the penalty
+    may no longer stay bounded (p. 64).
 
     Attributes:
         equality_lower: Required. lambda_min, the lower bound of every equality
@@ -129,57 +144,63 @@ class AugmentedLagrangian(Record):
     Build it with keyword arguments, for example
     `AugmentedLagrangian(max_iterations=20, objective_scale=10.0)`, and pass it as
     `solve_augmented_lagrangian(..., options=...)`. Every argument is optional, but a
-    problem with equality constraints needs an explicit `feasibility_tolerance`. Every
-    tolerance, the penalty measure and the complementarity test act on the normalized
-    quantities `f/s_f`, `h_i/s_{h_i}` and `g_j/s_{g_j}`. The multipliers and their
-    bounds are those of this scaled problem. The defaults and their sources are
-    registered in the
+    problem with equality constraints needs an explicit `feasibility_tolerance`.
+
+    Every tolerance, the penalty measure and the complementarity test act on the
+    normalized quantities `f/s_f`, `h_i/s_{h_i}` and `g_j/s_{g_j}`. The multipliers and
+    their bounds are those of this scaled problem. The defaults and their sources are
+    listed in the
     [engineering constants](../../ENGINEERING_CONSTANTS.md#qhd-augmented-lagrangian-defaults).
 
+    `inequality_form`. See [Proposition 54](../../mathematics.md#r54) for the inner
+    problem. The outer update and the stopping tests are those of the
+    Powell–Hestenes–Rockafellar (PHR) term in every case.
+
     Attributes:
-        initial_penalty: Default `1.0`, from Wu et al., arXiv:2605.12066v1, Sec. VI.B.
-            Positive rho of the first round.
-        penalty_growth: Default `2.0`, from Wu et al., Sec. VI.B. The factor gamma > 1
-            that increases rho.
-        reduction_ratio: Default `0.25`, from the prototype code of the authors of Wu et
-            al., arXiv:2605.12066v1, strictly between 0 and 1. The tau of the penalty
-            test, Birgin and Martínez Eq. (4.9). The book only requires 0 < tau < 1.
-        max_penalty: Default `1e9`, from Wu et al., Sec. VI.B. Upper bound of rho, at
-            least `initial_penalty`.
-        max_iterations: Default `15`, from Wu et al., Sec. VI.B. Largest positive number
-            of rounds, each one inner QHD solve or one box refinement.
+        initial_penalty: Default `1.0`, from Wu et al. (2026), Section VI.B. Positive rho
+            of the first round.
+        penalty_growth: Default `2.0`, from Wu et al. (2026), Section VI.B. The factor
+            gamma > 1 that increases rho.
+        reduction_ratio: Default `0.25`, from the prototype code of the authors of
+            Wu et al. (2026), strictly between 0 and 1. The tau of the penalty test of
+            Birgin and Martínez (2014), Eq. (4.9). The book only requires 0 < tau < 1.
+        max_penalty: Default `1e9`, from Wu et al. (2026), Section VI.B. Upper bound of
+            rho, at least `initial_penalty`.
+        max_iterations: Default `15`, from Wu et al. (2026), Section VI.B. Largest positive
+            number of rounds, each one inner QHD solve or one box refinement.
         objective_scale: Default `1.0`, which assumes a dimensionless objective.
-            Positive s_f. The layer minimizes `f/s_f`.
+            Positive s_f. The function `solve_augmented_lagrangian` minimizes `f/s_f`.
         equality_scales: Default `None`, which selects all ones. Positive s_{h_i} for
             every equality, in the problem's order.
         inequality_scales: Default `None`, which selects all ones. Positive s_{g_j} for
             every inequality, in the problem's order.
         feasibility_tolerance: Default `None`, which selects `1e-9` when the problem has
-            only inequalities and is an error when it has an equality. The nonnegative
+            only inequalities and is rejected when it has an equality. The nonnegative
             epsilon_f of the normalized feasibility test
             `max(||h||_inf, ||g_+||_inf) <= epsilon_f`. With equality constraints there
             is no default, because the residual that a finite grid can reach depends on
             the grid and the constraint.
         complementarity_tolerance: Default `None`, which selects the resolved
             `feasibility_tolerance`. The nonnegative epsilon_c of the normalized
-            complementarity test. The book uses one tolerance for Eqs. (10.7) and
-            (10.8).
-        multiplier_bounds: Default `None`. Safeguard of Algorithm 4.1 Step 4, a
+            complementarity test. Birgin and Martínez (2014) use one tolerance for
+            Eqs. (10.7) and (10.8).
+        multiplier_bounds: Default `None`. Safeguard of Algorithm 4.1 Step 4 of
+            Birgin and Martínez (2014), a
             [`MultiplierBounds`][nwqlib.algorithms.qhd.constrained_records.MultiplierBounds].
             With None the next round uses the tentative multipliers and the result
             states that no safeguard was used.
         equality_multipliers: Default `None`, which starts every equality multiplier at
-            0. Initial normalized lambda for every equality. Algorithm 4.1 starts the
-            multipliers inside `multiplier_bounds`, so `solve_augmented_lagrangian`
-            rejects None for a problem with equalities when the bounds' equality
-            interval excludes zero.
+            0. Initial normalized lambda for every equality. Algorithm 4.1 of
+            Birgin and Martínez (2014) starts the multipliers inside
+            `multiplier_bounds`, so `solve_augmented_lagrangian` rejects None for a
+            problem with equalities when the bounds' equality interval excludes zero.
         inequality_multipliers: Default `None`, which starts every inequality multiplier
             at 0. Initial normalized mu >= 0 for every inequality.
         absorb_bounds: Default `False`. Whether a one-variable linear inequality
             `a x_j + b <= 0` tightens the box of x_j instead of entering the effective
-            objective, when its cut `-b/a` is a binary64 number. A cut without one stays
-            a constraint. Absorption changes the grid and the dynamics, so it is off by
-            default.
+            objective, when its cut `-b/a` is a binary64 number. If `-b/a` is not a
+            binary64 number, the inequality stays a constraint. Absorption changes the
+            grid and the dynamics, so it is off by default.
         inner_point: Default `"most_probable"`. How each round reads its point from the
             inner QHD result: `"most_probable"`, a joint mode, `"best_observed"`, the
             least observed table value, or `"mode_or_mean"`, the joint mode or the
@@ -187,48 +208,58 @@ class AugmentedLagrangian(Record):
             refinement it must equal `BoxRefinement.point_rule`. The Point rules note
             below gives the details.
         termination: Default `"feasibility_and_complementarity"`, which stops when both
-            normalized tests of Algencan's Eqs. (10.7)-(10.8) hold, with status
-            `feasible_complementary`. `"feasibility"` stops on feasibility alone, with
-            status `feasible`, the rule of Wu et al.'s code, which stops when the
-            violation is strictly below the tolerance while this test accepts equality.
-            Neither stop certifies stationarity or optimality.
+            normalized tests of Eqs. (10.7)-(10.8) of Algencan in Birgin and Martínez
+            (2014) hold, with status `feasible_complementary`.
+            `"feasibility"` stops on feasibility alone, with status `feasible`, the rule
+            of the code of Wu et al. (2026), which stops when the violation is strictly
+            below the tolerance, while this test accepts equality. Neither stop
+            certifies stationarity or optimality.
         penalty_update: Default `"on_insufficient_decrease"`, which applies the test of
-            Algorithm 4.1 Step 3, Eq. (4.9). `"every_iteration"` multiplies rho by
-            `penalty_growth` after every round, as Wu et al.'s code does.
+            Algorithm 4.1 Step 3, Eq. (4.9), of Birgin and Martínez (2014).
+            `"every_iteration"` multiplies rho by `penalty_growth` after every round,
+            as the code of Wu et al. (2026) does.
         stationarity: Default `False`. Whether each round reports the projected-gradient
             diagnostic r_stat. It differentiates f, h and g symbolically and does not
             affect stopping.
         inequality_form: Default `"phr"`. How each round represents its kept
             inequalities, those that `absorb_bounds` did not turn into box bounds, in
-            the inner problem
-            ([Proposition 54](../../mathematics.md#r54)): `"phr"`, the PHR term,
-            `"slack"`, a slack variable per inequality with a positive cap, or `"auto"`,
-            chosen by planned cost under quantum execution. The outer update and the
-            stopping tests are those of the PHR term in every case. The Inequality forms
-            note below gives the rules.
+            the inner problem: `"phr"`, the PHR term, `"slack"`, a slack variable per
+            inequality with a positive cap, or `"auto"`, chosen by planned cost under
+            quantum execution. The Inequality forms note below gives the rules. See
+            `inequality_form` above.
 
     Point rules:
-        `"most_probable"` chooses a joint mode, the point that Wu et al. Sec. V read.
-        `"best_observed"` chooses the least observed table value. `"mode_or_mean"`
-        compares the joint mode with the joint conditional mean using the inner
-        objective, with a tie going to the grid point. This is the rule of the code
-        behind Wu et al.'s published results, whose code takes the mean on an exact tie.
-        The round compares its inner objective, L_k under the PHR policy and L(x, s)
-        with an inequality representation. A physical level solves this objective, and a
-        search-model level solves its positive normalization. The point rules act in the
-        inner coordinates. Refinement compares recorded relative values of the inner
-        objective across levels and takes the earlier level on a tie. The outer point is
-        the projection onto the original variables, and `effective_value` is the PHR value
-        L_k evaluated at that projection when a representation is present. With box
-        refinement (`solve_augmented_lagrangian(refinement=...)`) the rule reads every
-        level, so it must equal `BoxRefinement.point_rule`, which applies it, and a run
-        with two different rules is rejected before any work.
+        - `"most_probable"` chooses a joint mode, the point that Wu et al. (2026),
+          Sec. V, read.
+        - `"best_observed"` chooses the least observed table value.
+        - `"mode_or_mean"` compares the joint mode with the joint conditional mean using
+          the inner objective, with a tie going to the grid point. This is the rule of
+          the code behind the published results of Wu et al. (2026). That code takes
+          the mean on an exact tie.
+
+        The round compares points by its inner objective, which is L_k under the PHR
+        policy and L(x, s) with an inequality representation. A physical level solves
+        this objective, and a [search-model](../../algorithms/qhd.md#terms) level solves
+        its positive normalization. The point rules act in the inner coordinates.
+        Refinement compares recorded relative values of the inner objective across
+        levels and takes the earlier level on a tie.
+
+        The outer point is the projection onto the original variables, and
+        `effective_value` is the PHR value L_k evaluated at that projection when a
+        representation is present.
+
+        With box refinement (`solve_augmented_lagrangian(refinement=...)`) the rule is
+        applied at every level, so it must equal `BoxRefinement.point_rule`, which
+        applies it. A run with two different rules is rejected before any work.
 
     Inequality forms:
         `"phr"`, the default, keeps the PHR term of every inequality, whose table spans
         all of the inequality's variables. `"slack"` requests a slack variable for each
         kept inequality with a positive cap after eligible quadratic or constant branch
         tests. The normalized slack term is `mu_j (G_j + s_j) + (rho/2) (G_j + s_j)**2`.
+        [`InnerRepresentation`][nwqlib.algorithms.qhd.constrained_records.InnerRepresentation]
+        gives the quadratic and constant forms and their conditions.
+
         A zero cap adds no axis and keeps PHR when the quadratic branch is ineligible.
         Branch tests run only without refinement and with a grid-point rule. The
         expansion has supports of at most two variables when G_j is additively
@@ -236,14 +267,19 @@ class AugmentedLagrangian(Record):
         supports, and QHD checks the expanded supports against its limits before
         tabulating them.
 
-        `"auto"` keeps PHR without branch tests for classical execution or a user
-        GaussianState. Otherwise it applies the eligible branch tests and considers
-        slack conversions in constraint order. It keeps a trial whose planning passes the
-        limit checks when planned classical work and CX count are both no larger and at
-        least one is smaller, or when the current planning was rejected and the trial has
-        a CX count. A missing CX count prevents the comparison. Evidence on the solution
-        quality of `"auto"` under quantum execution covers only the `n = 3`, `K = 4`
-        cases of the comparison of the three forms in the
+        `"auto"` keeps PHR without branch tests for classical execution or a
+        user-supplied `GaussianState`. Otherwise it applies the eligible branch tests and
+        considers slack conversions in constraint order. It keeps a trial whose planning
+        passes the limit checks in either of these cases:
+
+        - planned classical work and CX count are both no larger, and at least one is
+          smaller
+        - the current planning was rejected and the trial has a CX count
+
+        A missing CX count prevents the comparison.
+
+        Evidence on the solution quality of `"auto"` under quantum execution covers only
+        the `n = 3`, `K = 4` cases of the comparison of the three forms in the
         [QHD guide](../../algorithms/qhd.md#slack-variables-for-inequality-constraints),
         with one affine inequality, `KineticGroundState`, joint-mode readout, no
         refinement and exact noiseless readout under that comparison's fixed schedule and
@@ -254,9 +290,9 @@ class AugmentedLagrangian(Record):
         of the PHR term at the round's point in the original coordinates.
 
     Raises:
-        ValueError: If `max_penalty` is below `initial_penalty`, or the initial
-            multipliers lie outside `multiplier_bounds`, where Birgin-Martínez Algorithm
-            4.1 starts them.
+        ValueError: If `max_penalty` is below `initial_penalty`, or if the initial
+            multipliers lie outside `multiplier_bounds`, where Algorithm 4.1 of
+            Birgin and Martínez (2014) starts them.
     """
 
     # The defaults of initial_penalty through max_iterations come from Wu et al.
@@ -380,11 +416,11 @@ class ConstraintPreprocessing(Record):
         inequality_lower: For each entry of `inequalities`, the lower bound ell =
             `(c0 + sum_A min T_A)/s_g` of the normalized inequality on the grid of
             `bounds` from its support tables, rounded downward, or None outside the
-            binary64 range ([Proposition 54](../../mathematics.md#r54)). It bounds the
-            tabulated representation on that grid, not the continuous box or a
-            refinement level's grid.
-        inequality_upper: The upper bound M = `(c0 + sum_A max T_A)/s_g` on the same
-            grid, rounded upward, or None outside the binary64 range.
+            binary64 range. It bounds the tabulated representation on that grid, not
+            the continuous box or a refinement level's grid. See
+            [Proposition 54](../../mathematics.md#r54).
+        inequality_upper: The upper bound M = `(c0 + sum_A max T_A)/s_g` on the grid of
+            `bounds`, rounded upward, or None outside the binary64 range.
     """
 
     original_bounds: tuple[tuple[Real, Real], ...]
@@ -422,18 +458,23 @@ class SlackAxis(Record):
     """The slack variable of one converted inequality in a round's inner problem ([Proposition 54](../../mathematics.md#r54)).
 
     `InnerRepresentation.slacks` lists one per converted inequality. The fields below
-    are read-only. The inequality `g_j <= 0` enters the round as
-    `mu_j (G_j + s_j) + (rho/2) (G_j + s_j)**2` with `G_j = g_j/s_{g_j}` and
-    `s_j in [0, upper]`, whose minimum over `s_j >= 0` is the PHR term of the effective
-    objective L_k whenever the box contains the minimizer `[-G_j - mu_j/rho]_+`. The
-    slack has the units of the normalized G_j.
+    are read-only.
+
+    The inequality `g_j <= 0` enters the round as the slack term
+
+        mu_j (G_j + s_j) + (rho/2) (G_j + s_j)**2
+
+    with `G_j = g_j/s_{g_j}` and `s_j in [0, upper]`. Its minimum over `s_j >= 0` is
+    the Powell–Hestenes–Rockafellar (PHR) term of the effective objective L_k whenever
+    the box contains the minimizer `[-G_j - mu_j/rho]_+`. The slack has the units of
+    the normalized G_j.
 
     Attributes:
         inequality: Problem position of the converted inequality.
         variable: Name of the slack variable in the inner problem.
         cap: `U_0 = [-ell_j]_+` with ell_j the recorded lower bound of
-            `ConstraintPreprocessing.inequality_lower`, positive. It contains
-            `[-G_j - mu/rho]_+` for every nonnegative multiplier and positive penalty on
+            `ConstraintPreprocessing.inequality_lower`, positive. The interval `[0, U_0]` contains
+            `[-G_j - mu_j/rho]_+` for every nonnegative multiplier and positive penalty on
             the grid of the preprocessed box, for the tabulated representation of G_j
             (scope `grid`).
         upper: The upper end U of the slack box `[0, U]`. It is U_0 on a Dirichlet grid,
@@ -446,16 +487,22 @@ class SlackAxis(Record):
             note below gives its formula and the conditions under which it is a bound.
 
     Slack-grid bound:
-        `error_bound` is `r h + rho h**2/2` with `r = [mu + rho M_j]_+` on the Dirichlet
-        interior grid, and `rho h**2/8` on the endpoint grid and on the periodic grid
-        with its margin. It assumes the exact mesh of spacing h and the assumptions of
-        the cap. Interpreting the formula as a slack-grid excess bound requires the cap
-        and table-arithmetic assumptions and the node coverage used in Proposition 54.
-        The interior formula requires a first node no larger than h and distance at most
-        h from every required slack to the grid. The endpoint and covered periodic
-        formulas require zero and distance at most h/2. Rounding the spacing and
-        coordinates can affect these conditions. This field supplies no separate
-        allowance for that effect.
+        `error_bound` depends on the grid:
+
+        - on the Dirichlet interior grid, `r h + rho h**2/2` with `r = [mu + rho M_j]_+`
+        - on the endpoint grid and on the periodic grid with its margin, `rho h**2/8`
+
+        It assumes the exact mesh of spacing h and the assumptions of the cap.
+        Interpreting the formula as a slack-grid excess bound requires the cap and
+        table-arithmetic assumptions and the node coverage used in Proposition 54:
+
+        - The interior formula requires a first node no larger than h and distance at
+          most h from every required slack to the grid.
+        - The endpoint and covered periodic grids require a node at zero and a grid
+          node within h/2 of each required slack.
+
+        Rounding the spacing and coordinates can affect these conditions. This field
+        supplies no separate allowance for that effect.
     """
 
     inequality: Count
@@ -470,18 +517,21 @@ class FormTrial(Record):
     """One trial conversion of automatic selection, `AugmentedLagrangian(inequality_form="auto")`.
 
     `InnerRepresentation.trials` lists one per trial. The fields below are read-only.
+
     The current representation and the trial with one more slack variable are compared
-    by their planned classical work, the work that QHD's symbolic and table check counts plus
-    the chosen circuit construction's work, and by the CX count of that construction.
+    by their planned classical work and by the CX count of the chosen circuit
+    construction. The planned classical [work](../../glossary.md#work) is the work that
+    QHD's symbolic and table check counts plus the work of the chosen circuit
+    construction.
 
     Attributes:
         inequality: Problem position of the inequality the trial converts.
         current_work: Planned classical work of the current representation, or None when
             its planning was rejected.
-        current_cx: Its CX count per circuit, or None when its planning was rejected or
-            the construction has no CX count.
+        current_cx: CX count per circuit of the current representation, or None when
+            its planning was rejected or the construction has no CX count.
         trial_work: Planned classical work of the trial, or None when rejected.
-        trial_cx: CX count of the trial, or None as for `current_cx`.
+        trial_cx: CX count of the trial, or None in the same cases as `current_cx`.
         accepted: Whether the round keeps the trial. It does when both counts are no
             larger and one is strictly smaller, or when the current planning was rejected
             and the trial's planning passed with a CX count. A missing CX count keeps the
@@ -510,15 +560,23 @@ class InnerRepresentation(Record):
 
     `ALIteration.representation` holds it under `inequality_form="slack"` or `"auto"`,
     and `plan_augmented_lagrangian` returns round 0's. The fields below are read-only.
+
     The round's inner objective is `L(x, s) = A(x) + sum_j T_j` of
     [Proposition 54](../../mathematics.md#r54), with the equality part A of the
-    effective objective L_k and one term T_j per kept inequality. T_j is the PHR term,
-    the slack term `mu_j (G_j + s_j) + (rho/2) (G_j + s_j)**2`, the quadratic
-    `mu_j G_j + (rho/2) G_j**2` when `ell_j + mu_j/rho >= 0`, or the constant
-    `-mu_j**2/(2 rho)` when `M_j + mu_j/rho <= 0`. On the grid of the preprocessed box
-    the last two equal the PHR term for the tabulated representation of G_j, and
-    `min_s L(x, s)` is the PHR objective L_k. The outer update, the stopping tests and
-    the stationarity diagnostic use the PHR term at the projected point x.
+    effective objective L_k and one term T_j per kept inequality. T_j is one of these:
+
+    - the Powell–Hestenes–Rockafellar (PHR) term
+    - the slack term `mu_j (G_j + s_j) + (rho/2) (G_j + s_j)**2`
+    - the quadratic `mu_j G_j + (rho/2) G_j**2` when `ell_j + mu_j/rho >= 0`
+    - the constant `-mu_j**2/(2 rho)` when `M_j + mu_j/rho <= 0`
+
+    On the grid of the preprocessed box the last two equal the PHR term for the
+    tabulated representation of G_j, and `min_s L(x, s)` is the PHR objective L_k. The
+    outer update, the stopping tests and the stationarity diagnostic use the PHR term
+    at the projected point x.
+
+    `table_evaluations`. The round adds the representations that its Plans do not
+    reuse to `ALResources.table_evaluations`.
 
     Attributes:
         policy: `AugmentedLagrangian.inequality_form`.
@@ -537,18 +595,17 @@ class InnerRepresentation(Record):
             refinement levels.
         error_bound: The sum of the slacks' error bounds, rounded upward, a bound on
             `E_max` of Proposition 54 for the round's multipliers and penalty. Zero
-            without slacks.
+            when there are no slacks.
         trials: The trial conversions of automatic selection, in constraint order, empty
             for the other policies.
         selection: Why the policy chose these forms.
-        table_evaluations: Objective-table grid tuples that QHD planning evaluated for
-            the representations that automatic selection planned, each once, the
-            current representation and every trial, whether kept or discarded. Zero for
-            the other policies and when selection planned nothing. The round adds the
-            representations that its Plans do not reuse to
-            `ALResources.table_evaluations`. None when the planning of a representation
-            raised after its tables passed the limit check, so that its partial
-            evaluations are unknown.
+        table_evaluations: Number of objective-table grid tuples that QHD planning
+            evaluated for the representations planned by automatic selection, counting
+            each representation once, the current one and every trial, whether kept or
+            discarded. Zero for the other policies and when selection planned nothing.
+            None when the planning of a representation raised after its tables passed
+            the limit check, so that its partial evaluations are unknown. See
+            `table_evaluations` above.
         table_evaluations_unavailable: Why `table_evaluations` is None, or None.
         inner_objective: Content hash of the inner objective, the SHA-256 of its
             `srepr`, the inner variables' `srepr` and the inner box, which the inner
@@ -591,24 +648,38 @@ class InnerRepresentation(Record):
 class ALResources(Record):
     """Resources of one augmented-Lagrangian round, or of a whole run, with measurement kept apart from classical work.
 
-    `ALIteration.resources` holds a round's, and `ConstrainedQHDResult.resources` the
-    run's totals. The fields below are read-only. A count is None when it is unknown,
-    and `unavailable` names each such field with its reason. Unknown is never replaced
-    by zero. A total sums each count over the rounds, except `width` and
-    `restricted_dimension`, which take the largest round, and is unknown when any
-    round's count is unknown. Measurement counts are what the inner Runs set aside,
+    `ALIteration.resources` holds the resources of a round, and
+    `ConstrainedQHDResult.resources` holds the totals of the run. The fields below are
+    read-only.
+
+    A count is None when it is unknown, and `unavailable` names each such field with its
+    reason. Unknown is never replaced by zero.
+
+    A total sums each count over the rounds, except `width` and `restricted_dimension`,
+    which take the largest round. A total is unknown when any round's count is unknown.
+    A round with box refinement counts every level of its refinement, completed or
+    stopping (`BoxRefinementResult.resources`), and a count is unknown when the count of
+    the refinement is unknown.
+
+    Measurement counts are what the inner [Runs](../../glossary.md#run) set aside,
     including failed attempts and uncertain ones, whose outcome cannot be established,
-    as `ExecutionTrace` counts them. A round with box refinement counts every level of
-    its refinement, completed or stopping
-    (`BoxRefinementResult.resources`), and a count is unknown when the refinement's is.
+    as `ExecutionTrace` counts them.
 
     The counts are the work of the algorithm, each counted once as in an uninterrupted
     run, and not the wall time spent across the calls of a saved run
-    (`resume_augmented_lagrangian`). A resumed run reads the counts of its completed
-    rounds and levels from their records, and a Run that it continues keeps the counts
-    of its own run log. Resume also reads the layer's saved constraint preprocessing and
-    check counts, and the saved unscaled support tables and evaluation count of a
-    search-model level whose table stage had completed, instead of evaluating them again.
+    (`resume_augmented_lagrangian`).
+
+    **Resumed runs.** A resumed run reads the counts of its completed rounds and levels
+    from their records, and a Run that it continues keeps the counts of its own run log.
+    A resumed run also reads the saved constraint preprocessing and check counts of the
+    augmented-Lagrangian layer, and the saved unscaled support tables and evaluation
+    count of a search-model level whose table stage had completed, instead of
+    evaluating them again.
+
+    `arbitrary_rotations`. The classified numbers are in `circuit_resources`. For
+    quantum execution it equals `arbitrary_rotations` of
+    [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources], the body total
+    that counts each compiled circuit once, not multiplied by shots.
 
     Attributes:
         width: Register width of the inner Plan, `D K` one-hot or `D log2 K` binary for
@@ -620,18 +691,15 @@ class ALResources(Record):
             (`ResourceLaw` with metric `cx`), summed over rounds and levels and not
             multiplied by shots. The Circuit counts note below says when a round counts
             0 and when the value is unknown.
-        arbitrary_rotations: Recorded rotation counts of the same circuits, counted as
-            `cx` is. In both encodings each count is an upper bound on the arbitrary
-            rotations, because it includes every rotation gate before angle
-            classification, Clifford, exact T and zero angles too. The classified numbers
-            are in `circuit_resources`. For quantum execution it equals
-            `arbitrary_rotations` of
-            [`run_resources`][nwqlib.algorithms.qhd.resources.run_resources], the body
-            total that counts each compiled circuit once, not multiplied by shots.
+        arbitrary_rotations: Recorded rotation counts of the circuits that each round or
+            refinement level prepared, counted as `cx` is. In both encodings each count
+            is an upper bound on the arbitrary rotations, because it includes every
+            rotation gate before angle classification, including those with Clifford,
+            exact T and zero angles. See `arbitrary_rotations` above.
         circuit_preparations: Circuit preparations.
         circuit_attempts: Circuit attempts of every status.
-        completed_circuit_attempts: Those of them that completed with an observation.
-            The rest are attempts that are reserved, uncertain or failed.
+        completed_circuit_attempts: Circuit attempts that completed with an
+            observation. The rest are attempts that are reserved, uncertain or failed.
         shots: Raw shots set aside by every attempt.
         completed_shots: Raw shots of the completed attempts.
         data_bytes: Recorded Run data bytes.
@@ -647,16 +715,17 @@ class ALResources(Record):
             preparations made, not measured operations or time. Those of controlled
             transformed blocks are also part of `construction_work`.
         layer_evaluations: Scalar expression evaluations by the augmented-Lagrangian
-            layer itself (f, h, g, their gradients and the mean-position value), with
-            refinement also the checks of f, h and g at every point that a level
+            layer itself (f, h, g, their gradients and the mean-position value), and
+            with refinement also the checks of f, h and g at every point that a level
             compares. A run's total also counts the support-table entries and any
             original-expression numerical scans of the grid check before the first
             round.
-        layer_work: Their work, one unit per expression-tree node and per coordinate of
-            each evaluation, and in a run's total the nominal term count of the grid
-            check's expansions (`objective.expansion_term_charge`). Its term-count
-            guarantee applies to numeric constants, symbols, sums, products and
-            nonnegative integer powers, with general SymPy rewriting outside it.
+        layer_work: Work of the evaluations in `layer_evaluations`, one unit per
+            expression-tree node and per coordinate of each evaluation, and in a run's
+            total the nominal term count of the grid check's expansions
+            (`objective.expansion_term_charge`). Its term-count guarantee applies to
+            numeric constants, symbols, sums, products and nonnegative integer powers.
+            General SymPy rewriting lies outside it.
         refinement_evaluations: Evaluations of the round's inner objective by box
             refinement at its level points
             (`RefinementResources.objective_evaluations`), zero without refinement. The
@@ -667,11 +736,15 @@ class ALResources(Record):
         unavailable: `(field, reason)` for every count that is None.
 
     Circuit counts:
-        A round or level that prepared no circuit, including every round of classical
-        execution and one whose Run's creation raised before its run-log header,
-        contributes 0 to `cx` and `arbitrary_rotations`, and one whose preparation
-        raised after that header or whose preparation count is unknown makes the value
-        unknown. A Run prepares at most one circuit, so for quantum execution
+        A round or level contributes to `cx` and `arbitrary_rotations` as follows:
+
+        - 0 when it prepared no circuit, including every round of classical execution
+          and a round or level whose Run's creation raised before the header of its
+          [run log](../../glossary.md#run-log)
+        - an unknown value when its preparation raised after that header or its
+          preparation count is unknown
+
+        A Run prepares at most one circuit, so for quantum execution
         `arbitrary_rotations` equals the body total of `run_resources`, which also
         multiplies each circuit by its shots and adds T estimates.
 
@@ -680,9 +753,9 @@ class ALResources(Record):
         also counts every level's planning and each search-model level's unscaled table
         stage. The count is unavailable when a failed planning attempt's partial
         evaluations are unknown. The count of the selection is
-        `InnerRepresentation.table_evaluations`, and
-        the level counts are `RefinementResources` `table_evaluations` plus
-        `support_evaluations`.
+        `InnerRepresentation.table_evaluations`, and the level counts are
+        `RefinementResources.table_evaluations` plus
+        `RefinementResources.support_evaluations`.
     """
 
     width: PositiveInt | None
@@ -722,14 +795,16 @@ class ALEvaluation(Record):
     `ALIteration.evaluation` holds it, for example `result.best.evaluation` for the best
     point of a `ConstrainedQHDResult`. The fields below are read-only. `infeasibility`
     and `complementarity` are the left sides of the stopping tests, and `objective` is f
-    at `point` in original units. Normalized values divide by the scales of the run.
-    Multipliers are normalized, and `ConstrainedQHDResult.multipliers` converts the last
-    round's multipliers to original units with `lambda_i = (s_f/s_{h_i}) lambda~_i` and
-    `mu_j = (s_f/s_{g_j}) mu~_j`.
+    at `point` in original units.
+
+    Normalized values divide by the scales of the run. Multipliers are normalized, and
+    `ConstrainedQHDResult.multipliers` converts the last round's multipliers to original
+    units with `lambda_i = (s_f/s_{h_i}) lambda~_i` and `mu_j = (s_f/s_{g_j}) mu~_j`.
 
     The round reads its point by the rule of `AugmentedLagrangian.inner_point`, in the
-    inner coordinates of its inner objective, L_k under the PHR policy and L(x, s) with
-    an inequality representation. The Point rules note of
+    inner coordinates of its inner objective. The inner objective is L_k under the
+    Powell–Hestenes–Rockafellar (PHR) policy and L(x, s) with an inequality
+    representation. The Point rules note of
     [`AugmentedLagrangian`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangian]
     describes the rules. The outer point is the projection onto the original variables,
     and `effective_value` is the PHR value L_k evaluated at that projection when a
@@ -738,20 +813,26 @@ class ALEvaluation(Record):
     With box refinement the point is that of the level with the least recorded relative
     value of the inner objective (`ALIteration.refinement`), and the grid and the
     probability are that level's. f, h and g are evaluated at its reported point in the
-    original coordinates. For the search model that point is `a + D u` rounded once to
-    binary64 while the level's objective is evaluated at the exact image `a + D u`, so
-    the two can differ by the rounding of the point (`RefinementLevel.point`).
+    original coordinates.
+
+    For the [search model](../../algorithms/qhd.md#terms) that point is `a + D u`
+    rounded once to binary64, while the level's objective is evaluated at the exact
+    image `a + D u`. The two can therefore differ by the rounding of the point
+    (`RefinementLevel.point`).
 
     With an `InnerRepresentation` the indices, probability, tie deficit, tie window and
     mode status belong to the joint inner grid point, not to the marginal of x summed
-    over the slacks, `inner_value` holds L(x, s) and `effective_value` the PHR objective
-    L_k evaluated at x ([Proposition 54](../../mathematics.md#r54)). A joint mode need
-    not project to the mode of the marginal distribution of x. A joint probability table
-    with rows indexed by x and entries `[[0.30, 0.29], [0.31, 0.10]]` has its unique
-    joint maximum in the second row but its marginal maximum in the first row, and two
+    over the slacks. `inner_value` holds L(x, s), and `effective_value` holds the PHR
+    objective L_k evaluated at x ([Proposition 54](../../mathematics.md#r54)).
+
+    A joint mode need not project to the mode of the marginal distribution of x, and two
     tied joint points can have the same x. An unresolved joint status therefore does not
     imply competing projected x values, and a resolved joint status does not certify a
     unique projected marginal mode.
+
+    For example, a joint probability table with rows indexed by x and entries
+    `[[0.30, 0.29], [0.31, 0.10]]` has its unique joint maximum in the second row but
+    its marginal maximum in the first row.
 
     Attributes:
         rule: The inner-point rule (`AugmentedLagrangian.inner_point`).
@@ -766,55 +847,62 @@ class ALEvaluation(Record):
             `valid_mean`. With slack variables it is the probability of the joint point.
         tie_deficit: For a most probable grid point (`most_probable`, and `mode_or_mean`
             when it takes the grid point), the computed maximum probability minus the
-            chosen point's probability, positive when a point within the tie window, the
-            bound on the numerical error of a computed difference of two probabilities, was
-            preferred by the lexicographic rule. None otherwise. With slack variables it
-            is that of the joint point.
-        tie_window: The inner readout's tie window for such a point, or None when there
-            is none or the window was unavailable.
+            chosen point's probability, positive when the lexicographic rule preferred
+            a point within the tie window, the bound on the numerical error of a
+            computed difference of two probabilities. None otherwise. With slack
+            variables it is that of the joint point.
+        tie_window: The inner readout's tie window for a most probable grid point, or
+            None when there is none or the window was unavailable.
         mode_status: Mode-resolution status of the inner grid representative when this
             evaluation chooses it. With refinement it is copied from the best level's
-            QHD Result. None for best_observed or a chosen valid-mass mean. For a slack
-            representation it describes the joint inner point before projection onto the
-            original variables.
+            QHD Result. None for `best_observed` or a chosen valid-mass mean. For a
+            slack representation it describes the joint inner point before projection
+            onto the original variables.
         mean_unavailable: For `mode_or_mean`, why the valid-mass mean was not compared,
             so that the round took the grid point. That happens when f, h or g was not
-            finite and real there, or with refinement the best level's inner objective
+            finite and real there, or, with refinement, when the inner objective of the
+            best level was not finite and real there
             (`RefinementLevel.mean_unavailable`). None otherwise.
         effective_value: L_k at the point in normalized units. Without a representation
-            it is the inner value, with refinement the best level's recorded objective
-            (`RefinementLevel.objective`). With a representation it is the PHR objective
-            L_k evaluated at `point` from f, h and g, also at a grid point.
-        effective_value_source: `table` when read from the inner Plan's support tables,
-            or with refinement when the level read L_k at its grid point from its
-            tables. `evaluated` when L_k was evaluated at an off-grid mean, from f, h
-            and g by the layer or, with refinement, by the level, and in every round
-            with a representation.
+            it is the inner value, and with refinement it is the recorded objective of
+            the best level (`RefinementLevel.objective`). With a representation it is
+            the PHR objective L_k evaluated at `point` from f, h and g, even when the
+            point is a grid point.
+        effective_value_source: Where `effective_value` comes from, `table` or
+            `evaluated`. This field is:
+
+            - `table` when it is read from the inner Plan's support tables, or with
+              refinement when the level read L_k at its grid point from its tables.
+            - `evaluated` when L_k was evaluated at an off-grid mean, from f, h and g
+              by the layer or, with refinement, by the level, and in every round with
+              a representation.
         inner_value: For a round with a representation, the inner objective L(x, s) at
             the chosen joint point in normalized units, None otherwise. In exact
             arithmetic the slack objective is at least the PHR objective for nonnegative
             slacks. The recorded values can have different evaluation and
             coordinate-transformation errors, which this field does not bound.
         inner_value_source: `table` or `evaluated` for `inner_value`, by the rules of
-            `effective_value_source`, None without it.
+            `effective_value_source`, None when `inner_value` is None.
         slack_indices: Grid index per slack variable of the joint grid point, None for
-            `valid_mean` and without slack variables.
+            `valid_mean` and when there are no slack variables.
         slack_point: The slack coordinates of the joint point, in the order of
-            `InnerRepresentation.slacks`, None without slack variables.
+            `InnerRepresentation.slacks`, None when there are no slack variables.
         objective: f at the point in original units.
         objective_normalized: f/s_f.
         equality_residuals: h_i at the point in original units.
         equality_residuals_normalized: h_i/s_{h_i}.
         inequality_residuals: g_j at the point in original units.
         inequality_residuals_normalized: g_j/s_{g_j}.
-        infeasibility: `max(||h~||_inf, ||g~_+||_inf)`, the left side of Eq. (10.8) on
-            normalized residuals.
+        infeasibility: `max(||h~||_inf, ||g~_+||_inf)`, the left side of Eq. (10.8) of
+            Birgin and Martínez (2014) on normalized residuals.
         complementarity: `max(||h~||_inf, max_j |min(-g~_j, mu+_j)|)`, the left side of
-            Eq. (10.7).
-        measure: `max(||h~||_inf, ||V||_inf)` with `V_j = min(-g~_j, mu-bar_j/rho)`, Eq.
-            (4.9).
-        tentative_equality_multipliers: lambda+ of Eq. (4.7).
-        tentative_inequality_multipliers: mu+ of Eq. (4.8), nonnegative.
+            Eq. (10.7) of Birgin and Martínez (2014).
+        measure: `max(||h~||_inf, ||V||_inf)` with `V_j = min(-g~_j, mu-bar_j/rho)`,
+            Eq. (4.9) of Birgin and Martínez (2014).
+        tentative_equality_multipliers: lambda+ of Eq. (4.7) of
+            Birgin and Martínez (2014).
+        tentative_inequality_multipliers: mu+ of Eq. (4.8) of
+            Birgin and Martínez (2014), nonnegative.
         next_equality_multipliers: The equality multipliers a next round uses, lambda+
             clipped by `multiplier_bounds` when given.
         next_inequality_multipliers: The inequality multipliers a next round uses,
@@ -916,11 +1004,16 @@ class ALIteration(Record):
     """One augmented-Lagrangian round: its multipliers and penalty, the inner QHD solve or box refinement, and the chosen point.
 
     `ConstrainedQHDResult.iterations` lists every started round, and `best` and `last`
-    name two of them. The fields below are read-only. Without refinement the round's
-    single inner QHD solve is named by `plan_id`, `result_id` and `run_id`. With
-    refinement those fields, the masses and the range bound are None, and `refinement`
-    holds the round's whole refinement: its levels with their boxes, masses, Plans,
-    Results and Runs, its best point and level, its stopping reason and its resources.
+    name two of them. The fields below are read-only.
+
+    Without refinement the round's single inner QHD solve is named by `plan_id`,
+    `result_id` and `run_id`. With refinement those fields, `valid_mass`,
+    `invalid_mass` and the range bound are None. `refinement` then holds the
+    round's whole refinement: its levels with their boxes, masses,
+    [Plans](../../glossary.md#plan), [Results](../../glossary.md#result) and
+    [Runs](../../glossary.md#run), its best point and level, its stopping reason and its
+    resources.
+
     Each level's random stream is the child
     `SeedSequence(entropy, spawn_key=level.spawn_key)` with
     `level.spawn_key = spawn_key + (z - 1,)` for level z.
@@ -933,21 +1026,26 @@ class ALIteration(Record):
         effective_objective: Content hash of L_k, the SHA-256 of its `srepr`, the
             variable order and the box.
         entropy: Entropy of the round's child `SeedSequence`.
-        spawn_key: Its spawn key under the run's root seed.
-        plan_id: Content hash of the inner QHD Plan, None when planning raised or with
-            refinement.
+        spawn_key: Spawn key of the round's child `SeedSequence` under the run's root
+            seed.
+        plan_id: Content hash of the inner QHD Plan, None when planning raised or the
+            round uses refinement.
         result_id: Content hash of the inner QHDAnalysis, None when no result was
-            returned or with refinement.
-        run_id: Identifier of the inner Run, None with refinement and when preparation
-            raised without a saved Run whose run log names it.
-        valid_mass: Valid mass of the inner result, None without one.
-        invalid_mass: Invalid mass of the inner result, None without one.
+            returned or the round uses refinement.
+        run_id: Identifier of the inner Run, None when the round uses refinement, and
+            when preparation raised and no saved Run has a run log that names it.
+        valid_mass: Valid mass of the inner result, None when there is no inner result.
+        invalid_mass: Invalid mass of the inner result, None when there is no inner
+            result.
         missing: The inner result's reasons for missing data.
         effective_range_bound: Upper bound on `max L_k - min L_k` over the grid, the sum
-            of the ranges of the inner Plan's support tables. None without a Plan, with
-            refinement (each level records its own `energy_scale`), with a
-            representation, whose Plan solves the inner objective instead, or when that
-            sum exceeds binary64.
+            of the ranges of the inner Plan's support tables. It is None in these cases:
+
+            - the round has no Plan
+            - the round uses refinement (each level records its own `energy_scale`)
+            - the round has a representation, whose Plan solves the inner objective
+              instead
+            - the sum exceeds binary64
         representation: How the round represents its kept inequalities and which inner
             objective its Plans solve, or None under `inequality_form="phr"`, where the
             inner objective is L_k.
@@ -955,7 +1053,8 @@ class ALIteration(Record):
             ranges for the inner objective L(x, s) over the inner Plan's grid, and None
             otherwise, as for `effective_range_bound`.
         refinement: The round's box refinement of its inner objective from the
-            preprocessed box and the round's slack boxes, or None without refinement.
+            preprocessed box and the round's slack boxes, or None when the round has
+            no refinement.
         evaluation: The chosen point and its update, an
             [`ALEvaluation`][nwqlib.algorithms.qhd.constrained_records.ALEvaluation], or
             None when the round produced no point. That happens with no valid point, an
@@ -1068,9 +1167,10 @@ class AugmentedLagrangianRecord(Record):
     Stopping statuses:
 
     - `feasible_complementary`: the last round meets the normalized complementarity and
-      feasibility tests of Algencan's Eqs. (10.7)-(10.8). This is not convergence in
-      Algencan's sense, because the projected stationarity of Eq. (10.6) is not a
-      stopping condition, and it does not assess optimality.
+      feasibility tests of Eqs. (10.7)-(10.8) of Algencan in Birgin and Martínez (2014).
+      This is not convergence in the sense of Algencan, because the
+      projected stationarity of Eq. (10.6) is not a stopping condition. The status does
+      not assess optimality.
     - `feasible`: the last round meets the feasibility test alone
       (`termination="feasibility"`).
     - `iteration_limit`: `max_iterations` rounds ran without stopping.
@@ -1078,30 +1178,34 @@ class AugmentedLagrangianRecord(Record):
     - `budget_exhausted`: the remaining cumulative `limits` could not cover another
       round, possibly after zero rounds.
     - `inner_failed`: the inner planning, preparation or execution of the last round
-      raised, for example because QHD planning rejected a larger penalty or a Run rejected
-      the remaining limits. Before anything has completed, in the first round without
-      refinement or the first level of the first round with refinement,
-      `solve_augmented_lagrangian` raises the original exception instead. The status
-      also ends the run when f, h or g is not finite and real at a round's point, which
-      in the first round raises, or at a point that a refinement level compares, its
-      grid point or a point that a stall split scores, which raises only before anything
-      has completed, as above. A refined round whose point then meets the stopping test
-      ends with that test's status instead. A resume with `end_at_unfinishable=True`
-      records it for a reopened Run that could not finish without new work, with that
-      Run's error as the failure.
-    - `flat_objective`, `unresolved_objective`, `width_floor`: reachable only with
-      refinement. The last round's refinement stopped before its first level, because
-      the inner objective's tables on the initial augmented box show no variation, no
-      variation it can resolve, or a side at its width floor
-      ([`BoxRefinementResult`][nwqlib.algorithms.qhd.refinement_records.BoxRefinementResult]),
-      so the round has no point and no update.
+      raised, for example because QHD planning rejected a larger penalty or a
+      [Run](../../glossary.md#run) rejected the remaining limits. Before anything has
+      completed, in the first round without refinement or the first level of the first
+      round with refinement, `solve_augmented_lagrangian` raises the original
+      exception instead. The status also ends the run in these cases:
+        - f, h or g is not finite and real at a round's point. In the first round this
+          raises.
+        - f, h or g is not finite and real at a point that a refinement level
+          compares, its grid point or a point that a stall split scores. This raises
+          only before anything has completed, as above. A refined round whose point
+          then meets the stopping test ends with that test's status instead.
+        - A resume with `end_at_unfinishable=True` records it for a reopened Run that
+          could not finish without new work, with that Run's error as the failure.
+    - `flat_objective`, `unresolved_objective` and `width_floor`, reachable only with
+      refinement: the last round's refinement stopped before its first level, so the
+      round has no point and no update. The refinement stopped because the inner
+      objective's tables on the initial augmented box show no variation
+      (`flat_objective`), no variation the refinement can resolve
+      (`unresolved_objective`), or a side at its width floor (`width_floor`)
+      ([`BoxRefinementResult`][nwqlib.algorithms.qhd.refinement_records.BoxRefinementResult]).
 
     These statuses update no multiplier in their last round and retry nothing, and the
-    completed rounds stay in `iterations`. With refinement, a round whose refinement
-    completed a level and then stopped with `budget_exhausted`, `inner_failed` or
-    `no_valid_point` keeps its point and update, and the run ends with
-    `feasible_complementary` or `feasible` when that point meets the stopping test and
-    with the refinement's reason otherwise.
+    completed rounds stay in `iterations`.
+
+    With refinement, a round whose refinement completed a level and then stopped with
+    `budget_exhausted`, `inner_failed` or `no_valid_point` keeps its point and update.
+    The run then ends with `feasible_complementary` or `feasible` when that point meets
+    the stopping test, and with the refinement's reason otherwise.
 
     Attributes:
         problem: The portable form of the constrained problem.
@@ -1109,7 +1213,7 @@ class AugmentedLagrangianRecord(Record):
         options: The layer's options.
         refinement: The box-refinement options of every round, or None when each round
             is one QHD solve. With refinement, `options.inner_point` equals
-            `refinement.point_rule`, the rule that reads every level's point.
+            `refinement.point_rule`, the rule that chooses every level's point.
         execution: `quantum` or `classical`, for every round.
         shots: Shots per round, or None for exact readout.
         entropy: Entropy of the run's root `SeedSequence`.
@@ -1125,15 +1229,15 @@ class AugmentedLagrangianRecord(Record):
             below defines a, t_W, M and L and what the bound covers.
         admitted_bytes_bound: `(a * M * L + t_B * M) * qhd.max_bytes`, the sum of the byte
             allowances over the attempted Plans, levels and trials, or None when
-            `qhd.max_bytes` is None, the physical memory, which the record does not fix. It bounds neither
-            process memory nor the outer records' content-hash JSON. The Work and byte
-            bounds note below gives the details.
+            `qhd.max_bytes` is None, which means the physical memory, a value the record
+            does not fix. It bounds neither process memory nor the outer records'
+            content-hash JSON. The Work and byte bounds note below gives the details.
         iterations: Every started round, in order, each an
             [`ALIteration`][nwqlib.algorithms.qhd.constrained_records.ALIteration].
         termination: One of the statuses above.
         failure: Exception type and message for `inner_failed`, the reason for
             `budget_exhausted`, otherwise None. When the last round's refinement caused
-            either status, its `failure` text.
+            either status, the field holds the refinement's `failure` text.
         best: Round of the reported best point, the round with the least f among rounds
             whose normalized infeasibility is at most `feasibility_tolerance`, ties to
             the earliest. Without such a round, the round with the least infeasibility,
@@ -1142,39 +1246,61 @@ class AugmentedLagrangianRecord(Record):
             and penalty, or None.
         resources: Totals of the rounds plus the layer's preprocessing evaluations.
 
-
     Work and byte bounds:
         `admitted_work_bound` is fixed before the first round and bounds the nominal QHD
-        work categories and the layer's own counted work. The symbolic category uses a
-        nominal term count that bounds the formal number of terms for numeric constants,
-        symbols, sums, products and nonnegative integer powers. It does not bound general
-        SymPy rewriting, coefficient storage or symbolic temporaries. Write M for
-        `options.max_iterations`, L for `refinement.max_levels`, and `a = 6` for
-        search-model or `a = 4` for physical refinement. The bound is
-        `(a * M * L + t_W * M + 1) * qhd.max_work`. Without refinement, L = 1 and a = 4.
-        An ordinary Plan has at most four category bounds: the nominal symbolic term count, the
-        running total (the initial state's evaluation and the table, compiled-block
-        and schedule-integral work), the optional kept state (the final state that
-        `keep_state=True` saves), and the classical evolution or circuit construction.
-        Planning checks the first part of the running total,
-        the initial state, alone before evaluating it. A search-model level adds the
-        symbolic and running-total bounds of its unscaled table stage. Intermediate checks of one
-        category are not counted separately. Each representation that automatic
-        inequality selection plans under quantum execution reuses its symbolic and
-        running-total admission in its Plan, so it adds at most four work categories, and
-        three byte categories, since construction bytes are checked only when a kept
-        Plan's circuit is built. The trials therefore add `t_W = 4 m` work and
-        `t_B = 3 m` byte categories per round without refinement, where the round reuses
-        the Plan of the representation kept, and `t_W = 4 (m + 1)` and
-        `t_B = 3 (m + 1)` with it, for m kept inequalities, and none otherwise. The layer counts the work of its support-table check of f, h and g,
-        which also gives the inequality ranges, and of its evaluations once for the
-        whole run. At most M L levels are attempted, an attempted level that stops or
-        fails included. Refinement geometry, marginal and joint-mass processing, the
-        refinement's repeated objective decomposition and point evaluation, the symbolic
-        construction of the inner objectives, and library internals such as SymPy, SciPy
-        and the simulators lie outside these limit checks. Each category is checked
-        against `qhd.max_work` or `qhd.max_bytes` when it runs, and that check refuses a
-        run. The recorded bounds are nominal sums of those limits and refuse nothing.
+        work categories and the layer's own counted work. The bound is
+        `(a * M * L + t_W * M + 1) * qhd.max_work`, with these symbols:
+
+        - M, `options.max_iterations`
+        - L, `refinement.max_levels`, and L = 1 without refinement
+        - a, with `a = 6` for search-model refinement and `a = 4` for physical
+          refinement or without refinement
+        - t_W, the work categories of automatic inequality selection given below
+
+        The symbolic category uses a nominal term count that bounds the formal number of
+        terms for numeric constants, symbols, sums, products and nonnegative integer
+        powers. It does not bound general SymPy rewriting, coefficient storage or
+        symbolic temporaries.
+
+        An ordinary Plan has at most four category bounds:
+
+        - the nominal symbolic term count
+        - the running total (the initial state's evaluation and the table,
+          compiled-block and schedule-integral work)
+        - the optional kept state (the final state that `keep_state=True` saves)
+        - the classical evolution or circuit construction
+
+        Planning checks the first part of the running total, the initial state, alone
+        before evaluating it. A search-model level adds the symbolic and running-total
+        bounds of its unscaled table stage. Intermediate checks of one category are not
+        counted separately.
+
+        Each representation that automatic inequality selection plans under quantum
+        execution reuses its symbolic and running-total checks in its Plan. It therefore
+        adds at most four work categories, and three byte categories, since construction
+        bytes are checked only when a kept Plan's circuit is built. For m kept
+        inequalities the trials therefore add these work and byte categories per round:
+
+        - without refinement, where the round reuses the Plan of the representation
+          kept, `t_W = 4 m` and `t_B = 3 m`
+        - with refinement, `t_W = 4 (m + 1)` and `t_B = 3 (m + 1)`
+        - when the policy makes no trials, `t_W = t_B = 0`
+
+        The layer counts the work of its support-table check of f, h and g, which also
+        gives the inequality ranges, and of its evaluations once for the whole run. At
+        most M L levels are attempted, including an attempted level that stops or fails.
+
+        These lie outside the limit checks:
+
+        - refinement geometry
+        - marginal and joint-mass processing
+        - the refinement's repeated objective decomposition and point evaluation
+        - the symbolic construction of the inner objectives
+        - library internals such as SymPy, SciPy and the simulators
+
+        Each category is checked against `qhd.max_work` or `qhd.max_bytes` when it runs,
+        and that check rejects a run. The recorded bounds are nominal sums of those
+        limits and reject nothing.
 
         `admitted_bytes_bound` is `(a * M * L + t_B * M) * qhd.max_bytes`, with a, t_B,
         M and L as above. It sums the byte allowances of the QHD categories over the
@@ -1388,9 +1514,10 @@ class AugmentedLagrangianRecord(Record):
 
     @property
     def safeguard_used(self):
-        """Whether `options.multiplier_bounds` applied Algorithm 4.1 Step 4.
+        """Whether the safeguard of Algorithm 4.1 Step 4 of Birgin and Martínez (2014) was applied through `options.multiplier_bounds`.
 
-        The truncation flags of each round show which values changed.
+        The flags `ALEvaluation.equality_truncated` and
+        `ALEvaluation.inequality_truncated` of each round show which values changed.
         """
         return self.options.multiplier_bounds is not None
 
@@ -1402,29 +1529,34 @@ class ConstrainedGridMinimum(Record):
     returns it. The fields below are read-only. The answer is `gap`, the run's recorded
     best objective minus the least evaluated feasible objective `objective`, in original
     units. Computed feasibility uses the run's scales and `feasibility_tolerance` on the
-    normalized residuals. The reference covers the preprocessed box's grid. It bounds
-    neither objective nor constraint evaluation error and does not establish equality of
-    the computed and mathematical feasible sets. A large objective constant can make
-    distinct exact values tie in binary64.
+    normalized residuals.
+
+    The reference covers the preprocessed box's grid. It bounds neither objective nor
+    constraint evaluation error and does not establish equality of the computed and
+    mathematical feasible sets. A large objective constant can make distinct exact
+    values tie in binary64.
 
     Attributes:
         record_id: Content hash of the AugmentedLagrangianRecord of the run.
-        grid_points: `K**d` points evaluated.
+        grid_points: Number of grid points evaluated, `K**d` for K points per axis and
+            d variables.
         feasible_points: Points whose computed normalized infeasibility is at most the
             tolerance.
         indices: Grid index per variable of the point passing the computed feasibility
             test with the least evaluated binary64 objective, ties to the
             lexicographically smallest index, or None when no grid point passes.
-        point: That point in the original coordinates, or None.
-        objective: Its evaluated f in original units, including the constant, or None.
+        point: The point of `indices` in the original coordinates, or None.
+        objective: Evaluated f at the point of `indices`, in original units, including
+            its constant term, or None.
         best_objective: Recorded evaluated f at the run's reported best point, or None
             when the run chose no point.
-        best_feasible: Whether that best point passes the same computed tolerance test,
-            or None. This does not state objective optimality.
+        best_feasible: Whether the run's reported best point passes the computed
+            tolerance test of `feasible_points`, or None. This does not state objective
+            optimality.
         gap: `best_objective - objective` in original units, or None when either is
             None. It compares a recorded value with a freshly evaluated grid minimum and
-            can be negative, including when the point is infeasible or is an off-grid mean
-            chosen by `mode_or_mean`. The Gap note below bounds the exact gap.
+            can be negative, including when the point is infeasible or is an off-grid
+            mean chosen by `mode_or_mean`. The Gap note below bounds the exact gap.
         feasibility_tolerance: The tolerance used.
         work: Work counted before the first evaluation and checked against
             `max_work` when it is given.
@@ -1434,10 +1566,14 @@ class ConstrainedGridMinimum(Record):
         test, and let the reported point a lie in G. Suppose a finite E >= 0 bounds the
         absolute error of the recorded objective at a and every fresh objective on G,
         relative to exact values at the same coordinates. For finite reported gap r and
-        u = 2**-53, the exact gap `F(a) - min_G F` is at most `r/(1-u) + 2*E` if r >= 0,
-        and `r/(1+u) + 2*E` if r < 0. These are real-arithmetic inequalities under
-        round-to-nearest binary64 with gradual underflow. The check establishes neither
-        E nor equality of G with the mathematically feasible grid set.
+        `u = 2**-53`, the exact gap `F(a) - min_G F` is at most:
+
+        - `r/(1-u) + 2*E` if r >= 0
+        - `r/(1+u) + 2*E` if r < 0
+
+        These are real-arithmetic inequalities under round-to-nearest binary64 with
+        gradual underflow. The check establishes neither E nor equality of G with the
+        mathematically feasible grid set.
     """
 
     record_id: ContentID

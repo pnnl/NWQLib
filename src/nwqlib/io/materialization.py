@@ -45,16 +45,21 @@ def materialize_qasm3_file(construction, path, receipt: QasmWriteReceipt, *,
     """Import an OpenQASM 3 file written by `write_qasm3_file` into Qiskit, after checking it against its write record.
 
     Use the unchanged file, construction and receipt from the same writer
-    call. Before the file is opened, the receipt's `construction_id` is
-    compared with `construction.content_id`, and the memory of the import is
-    estimated from the receipt's counts and checked against `max_bytes`. The
-    file's actual size must equal the receipt's `bytes_written`. The text
-    then goes to Qiskit's OpenQASM 3 importer and the `UnrollForLoops` pass.
-    Gate definitions stay logical. Z with more than two controls in total is
-    rejected before import, because the installed importer can synthesize such
-    gates eagerly. It needs the `qasm` extra
-    (`pip install "nwqlib[qasm]"`). The checked combination is OpenQASM parser
-    1.0.1, qiskit-qasm3-import 0.6.0 and Qiskit 2.6.0.
+    call. This function needs the `qasm` extra
+    (`pip install "nwqlib[qasm]"`).
+
+    Before the file is opened, the receipt's `construction_id` is compared
+    with `construction.content_id`. The memory of the import is estimated
+    from the receipt's counts and checked against `max_bytes`. The file's
+    actual size must equal the receipt's `bytes_written`.
+
+    The text then goes to Qiskit's OpenQASM 3 importer and the
+    `UnrollForLoops` pass. Gate definitions stay logical. Z with more than
+    two controls in total is rejected before import, because the installed
+    importer can synthesize such gates eagerly.
+
+    The checked combination is OpenQASM parser 1.0.1, qiskit-qasm3-import
+    0.6.0 and Qiskit 2.6.0.
 
     Args:
         construction (SelectedConstruction): The construction the file was
@@ -62,14 +67,19 @@ def materialize_qasm3_file(construction, path, receipt: QasmWriteReceipt, *,
         path (str | Path): The file.
         receipt (QasmWriteReceipt): The record that `write_qasm3_file` returned
             for `construction`.
-        max_bytes (int | None): Limit on the estimated memory of the import,
-            4096 bytes per top-level instruction after unrolling
-            (`receipt.unrolled_instructions`), 2048 bytes per qubit and bit of
-            the receipt's layouts, 512 bytes per byte of text and 16 MiB.
-            Default `None`, the physical memory.
+        max_bytes (int | None): Limit on the estimated memory of the import.
+            Default `None`, the physical memory. The estimate adds these
+            terms:
+
+            - 4096 bytes per top-level instruction after unrolling
+              (`receipt.unrolled_instructions`)
+            - 2048 bytes per qubit and bit of the receipt's layouts
+            - 512 bytes per byte of text
+            - 16 MiB
 
     Returns:
-        materialization (QasmMaterialization): The imported circuit and its writer's `QasmWriteReceipt`.
+        materialization (QasmMaterialization): The imported circuit and its
+            writer's `QasmWriteReceipt`.
 
     Raises:
         ValueError: If `receipt.construction_id` is not `construction.content_id`,

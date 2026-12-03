@@ -197,8 +197,9 @@ def expand_holding_exponentials(expression: sp.Expr) -> sp.Expr:
 
     Any other power keeps one power through ``power_exp=False`` and has its exponent
     expanded. A positive non-integer Rational base also stays whole, because expansion
-    writes ``(p/q)**g`` as ``p**g*q**(-g)``. Near ``p/q = 1`` the two parts are enormous,
-    and their exponents cancel only in binary64. Such a power is held through the
+    writes ``(p/q)**g`` as ``p**g*q**(-g)``. Near ``p/q = 1``, the log contributions ``g*log(p)`` and ``-g*log(q)``
+    can be much larger than their sum. Rounding them separately can lose the small
+    difference that ``g*log(p/q)`` represents. Such a power is held through the
     expansion and its exponent is expanded on its own, so an exponent in monomials on a
     far box still cancels exactly when it is centered.
 

@@ -10,6 +10,14 @@ from nwqlib.operators import ingest_pauli
 from nwqlib.problems.records import Eigenproblem
 
 
+def commutator_rows(plan, index):
+    """The ``(label, coefficient)`` rows of pool member ``index``'s ``[H, A]``, read from the Plan's shared table."""
+    table = plan._native["inputs"].commutators
+    rows, coefficients = table.member(index)
+    labels = table.labels()
+    return tuple((labels[k], c) for k, c in zip(rows.tolist(), coefficients.tolist(), strict=True))
+
+
 def plan_for(
     *,
     execution="quantum",

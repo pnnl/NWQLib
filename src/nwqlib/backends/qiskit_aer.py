@@ -986,9 +986,11 @@ _PHASE_SUM_OPERATIONS = frozenset({"u", "u2", "u3", "cu", "cu2", "cu3", "mcu", "
 # The Aer releases that the derivation covers. It was read against the fusion
 # pass, kernels and gate matrices of 0.18.0. 0.18.2 leaves src/transpile,
 # src/simulators/statevector, src/simulators/unitary, src/framework/linalg,
-# src/controllers, CMakeLists.txt and cmake/ unchanged. Another installed release
+# src/controllers, CMakeLists.txt and cmake/ unchanged. In 0.18.4 the
+# fusion pass adds an end-index guard. The default CPU statevector kernels,
+# gate matrices and floating-point operations of the fold are unchanged. Another installed release
 # is listed as an exclusion, because a later one can change them.
-_ROUNDOFF_CHECKED_AER_VERSIONS = frozenset({"0.18.0", "0.18.2"})
+_ROUNDOFF_CHECKED_AER_VERSIONS = frozenset({"0.18.0", "0.18.2", "0.18.4"})
 
 
 def _phase_sum(params):

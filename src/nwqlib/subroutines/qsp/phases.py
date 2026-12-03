@@ -1,15 +1,30 @@
-"""Real Wx and complex Laurent phase synthesis with canonical inverse NLFT.
+"""Real Wx and complex Laurent phase synthesis with the canonical inverse nonlinear Fourier transform.
 
 The common solver uses Weiss ratio FFT, causal-prefix divide-and-conquer,
 small peeling leaves, and a fresh balanced reconstruction from the returned
-angles. The reconstructed coefficient one-norm is numerical evidence for
-uniform error. FFT, transcendental and reconstruction arithmetic have no
-complete enclosure, so the result is not a floating-point certificate.
+angles. [Canonical phase synthesis](../../algorithms/qsp_phase_derivation.md)
+gives the derivation.
 
-Wx uses W(x)=[[x,i sqrt(1-x²)],[i sqrt(1-x²),x]] and phases exp(i phi Z).
-General Laurent synthesis uses A0 D ... D Ad iX, D=diag(z,1), with the
-first ell signals replaced by diag(1,z^-1). The adapters differ at their
-endpoints. See docs/algorithms/qsp_phase_derivation.md for the derivation.
+The reconstructed coefficient one-norm is numerical evidence for uniform
+error. FFT, transcendental and reconstruction arithmetic have no complete
+enclosure, so the result is not a floating-point certificate.
+
+The phases follow one of two output conventions:
+
+- Wx uses ``W(x)=[[x,i sqrt(1-x²)],[i sqrt(1-x²),x]]`` and phases
+  ``exp(i phi Z)``.
+- General Laurent synthesis uses ``A0 D ... D Ad iX``, ``D=diag(z,1)``,
+  with the first ell signals (`LaurentQSPPhases.negative_signals`)
+  replaced by ``diag(1,z^-1)``.
+
+The two conventions differ at their endpoints.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Ehlich, H., & Zeller, K. (1964). Schwankung von Polynomen zwischen Gitterpunkten.
+    Mathematische Zeitschrift, 86, 41–44. doi:10.1007/BF01111276
 """
 
 from __future__ import annotations
@@ -72,18 +87,18 @@ def _real_coefficients(values: Any, *, max_bytes=None) -> np.ndarray:
 
 
 def chebyshev_grid(num_points: int) -> np.ndarray:
-    """Return x_j=cos(pi(j+1/2)/N), j=0,...,N-1, for positive N=num_points."""
+    """Return the grid ``x_j=cos(pi(j+1/2)/N)``, ``j=0,...,N-1``, for positive ``N=num_points``."""
     if num_points <= 0:
         raise ValueError("num_points must be positive")
     return np.cos(np.pi * (np.arange(num_points) + 0.5) / num_points)
 
 
 def chebyshev_norming_sup_bound(grid_max: float, *, degree: int, num_points: int) -> float:
-    """Evaluate the Chebyshev-zero norming bound max|p(x_j)|/cos(pi*d/(2N)).
+    """Evaluate the Chebyshev-zero norming bound ``max|p(x_j)|/cos(pi*d/(2N))``.
 
-    The polynomial degree d must be nonnegative and N>d. Ehlich and Zeller
-    (1964), doi:10.1007/BF01111276, Satz 2, give this exact-arithmetic
-    inequality. Its binary64 evaluation here is not an arithmetic enclosure.
+    The polynomial degree d must be nonnegative and ``N>d``. Ehlich and
+    Zeller (1964), Satz 2, give this exact-arithmetic inequality. Its
+    binary64 evaluation here is not an arithmetic enclosure.
     The complex-polynomial extension rotates a maximum to the real axis.
     """
     value = float(grid_max)
@@ -118,10 +133,10 @@ def _chebyshev_norm_bound(coefficients, max_bytes):
 
 
 def chebyshev_polynomial_sup_bound(chebyshev_coefficients: Any, *, max_bytes=None) -> float:
-    """Estimate a real Chebyshev polynomial's norming upper bound on [-1,1].
+    """Estimate the norming upper bound of a real Chebyshev polynomial on [-1,1].
 
-    ``chebyshev_coefficients`` contains c_0,...,c_d in ascending order.
-    The Chebyshev-zero samples use a DCT with N=64(d+1), followed by the
+    ``chebyshev_coefficients`` contains ``c_0,...,c_d`` in ascending order.
+    The Chebyshev-zero samples use a DCT with ``N=64(d+1)``, followed by the
     Ehlich-Zeller factor. The inequality is exact in real arithmetic, but
     this floating-point evaluation has no enclosure. ``max_bytes=None``
     checks the grid arrays against the physical memory.
@@ -145,11 +160,12 @@ def _phase_matrices(phi, count):
 
 
 def evaluate_qsp_polynomial(phases: Any, x_values: Any) -> np.ndarray:
-    """Evaluate P(x)=<0|exp(i phi0 Z) W(x)...W(x)exp(i phid Z)|0>.
+    """Evaluate the Wx polynomial ``P(x)=<0|exp(i phi0 Z) W(x)...W(x)exp(i phid Z)|0>``.
 
-    ``phases`` is the nonempty Wx phase vector and ``x_values`` are points
-    in [-1,1]. Returns complex values, whose real part is the real target.
-    Pointwise evaluation costs O(number of points times degree).
+    ``phases`` is the nonempty Wx phase vector, and ``x_values`` are points
+    in [-1,1]. The function returns complex values, whose real part is the
+    real target. Pointwise evaluation costs O(number of points times
+    degree).
     """
     phases = np.asarray(phases, float).reshape(-1)
     if not len(phases):
@@ -165,10 +181,11 @@ def evaluate_qsp_polynomial(phases: Any, x_values: Any) -> np.ndarray:
 def wx_phases_to_reflection(phases: Any) -> tuple[np.ndarray, float]:
     """Convert Wx phases to reflection phases and the compensating global phase.
 
-    For R=[[x,sqrt(1-x²)],[sqrt(1-x²),-x]], W=i exp(-i pi Z/4)
-    R exp(-i pi Z/4). Subtract pi/4 at both endpoints and pi/2 inside,
-    returning global phase d*pi/2. This preserves the full 2x2 product,
-    including controlled use. A constant sequence needs no conversion.
+    For ``R=[[x,sqrt(1-x²)],[sqrt(1-x²),-x]]``,
+    ``W=i exp(-i pi Z/4) R exp(-i pi Z/4)``. The conversion subtracts pi/4
+    at both endpoints and pi/2 inside, and it returns the global phase
+    ``d*pi/2``. It preserves the full 2x2 product, including controlled use.
+    A constant sequence needs no conversion.
     """
     converted = np.asarray(phases, float).copy().reshape(-1)
     if not len(converted):
@@ -185,25 +202,33 @@ def wx_phases_to_reflection(phases: Any) -> tuple[np.ndarray, float]:
 class PhaseSynthesisEvidence:
     """Numerical synthesis evidence of one fixed target and its FFT doubling.
 
-    The attempts start at N0=next_power_of_two(2d+1) and double.
+    The attempts start at ``N0=next_power_of_two(2d+1)`` and double.
     ``residuals[i]`` is the coefficient one-norm of the polynomial rebuilt
-    from the angles of attempt ``fft_lengths[i]``; a residual that stops
-    decreasing is recorded here as a diagnostic, not used to stop.
-    ``coefficient_residual`` is the last one, which accepted the result when
-    it is at most the requested tolerance. Its exact-arithmetic
+    from the angles of attempt ``fft_lengths[i]``. A residual that stops
+    decreasing is recorded here as a diagnostic and does not stop the
+    doubling.
+
+    ``coefficient_residual`` is the last residual, and the result is
+    accepted when it is at most the requested tolerance. Its exact-arithmetic
     uniform-error relation excludes the unknown arithmetic error of the FFT,
     transcendental and reconstruction steps.
 
     ``ideal_rule`` names the ideal-arithmetic rule (``"generic_sufficient"``,
     ``"real_wx_annulus"``, ``"full_ja_sufficient"`` or ``"constant"``) that
-    calls the last attempted length sufficient for half the tolerance, and
-    ``ideal_aliasing_bound`` is its conditional ideal bound there. Both are
-    None when no rule holds at that length. The rules are evaluated only at
-    attempted lengths, so this evidence does not depend on the memory limit.
-    A failed attempt at a length where a rule holds ends the doubling, as do
-    the explicit ``max_fft`` and an attempt whose arrays would exceed the
-    memory limit. ``known_array_bytes`` estimates the dominant arrays of the
-    longest attempt, excluding FFT library workspace and process memory.
+    calls the last attempted length sufficient for half the tolerance.
+    ``ideal_aliasing_bound`` is the conditional ideal bound of that rule at
+    that length. Both are None when no rule holds at that length. The rules
+    are evaluated only at attempted lengths, so this evidence does not
+    depend on the memory limit.
+
+    Each of these ends the doubling:
+
+    - a failed attempt at a length where a rule holds
+    - the explicit ``max_fft``
+    - an attempt whose arrays would exceed the memory limit
+
+    ``known_array_bytes`` estimates the dominant arrays of the longest
+    attempt, excluding FFT library workspace and process memory.
     """
     norm_bound: float
     norm_bound_qualification: str
@@ -228,9 +253,9 @@ class WxQSPPhases:
     """Real definite-parity Wx phases and their numerical residual evidence.
 
     ``phases`` realizes Re P(x) for the ascending Chebyshev coefficients.
-    ``residual_sup_bound`` carries the reconstructed coefficient one-norm
+    ``residual_sup_bound`` holds the reconstructed coefficient one-norm
     estimate, not a sampled maximum or a certified arithmetic bound.
-    ``evidence`` reports the actual attempts.
+    ``evidence`` records the FFT attempts that were run.
     """
     phases: tuple[float, ...]
     degree: int
@@ -252,13 +277,14 @@ class WxQSPPhases:
 
 @dataclass(frozen=True, kw_only=True)
 class LaurentQSPPhases:
-    """General complex Laurent target synthesized as A0 D ... D Ad iX.
+    """Phases of a general complex Laurent target, synthesized as ``A0 D ... D Ad iX``.
 
-    ``rotation_angles`` gives matrix-order (RZ, RX, RZ) angles for each A.
-    A circuit appends the matrices in reverse order, beginning with
-    RX(``terminal_rx``), and uses the first ``negative_signals`` mathematical
-    signals as diag(1,z^-1). ``target_coefficients`` is indexed from
-    ``minimum_power``. The numerical residual is qualified by ``evidence``.
+    ``rotation_angles`` gives the matrix-order (RZ, RX, RZ) angles of each
+    factor A. A circuit appends the matrices in reverse order, beginning
+    with RX(``terminal_rx``), and uses the first ``negative_signals``
+    mathematical signals as ``diag(1,z^-1)``. ``target_coefficients`` is
+    indexed from ``minimum_power``. ``evidence`` records the numerical
+    residual.
     """
     rotation_angles: tuple[tuple[float, float, float], ...]
     terminal_rx: float
@@ -467,27 +493,34 @@ def solve_wx_qsp_phases(chebyshev_coefficients: Any, *, residual_tolerance=QSP_S
                         max_fft=None, max_bytes=None) -> WxQSPPhases:
     """Synthesize real definite-parity Wx phases with a strict norm margin.
 
-    ``chebyshev_coefficients`` is a finite ascending real vector. Wrong-parity
-    coefficients must be exactly zero and its numerical norming bound must
-    be strictly below one. Constants and zero targets are supported. The
-    target, degree and normalization never change between attempts.
+    ``chebyshev_coefficients`` is a finite ascending real vector.
+    Wrong-parity coefficients must be exactly zero, and the numerical
+    norming bound of the target must be strictly below one. Constants and
+    zero targets are supported. The target, degree and normalization never
+    change between attempts.
 
-    ``residual_tolerance`` defaults to 1e-12 in the normalized target frame.
-    The FFT length doubles from N0=next_power_of_two(2d+1) until the actual
-    coefficient residual is at most that tolerance. Doubling stops after a
-    failed attempt at a length that the real-Wx annulus rule or the generic
-    analytic rule calls sufficient (PhaseSynthesisEvidence), at the explicit
-    ``max_fft`` (default None, no cap), or before an attempt whose dominant
-    arrays exceed ``max_bytes`` (default None, the physical memory).
+    ``residual_tolerance`` defaults to 1e-12 and applies to the normalized
+    target. The FFT length doubles from ``N0=next_power_of_two(2d+1)`` until
+    the coefficient residual of the polynomial rebuilt from the angles is at
+    most that tolerance. Doubling stops in these cases:
 
-    Returns Wx phases and numerical uniform-error evidence. A residual above
-    the tolerance when doubling stops raises ValueError with every attempted
-    length and residual, the last attempted lengths at which no doubling halved
-    the residual, and the available controls. Those attempts do not show
-    whether a longer FFT would reach the tolerance, and a larger
-    ``residual_tolerance`` accepts a larger synthesis error. The coefficient
-    one-norm relation is rigorous in exact arithmetic, but the numerical result
-    has no complete floating-point error enclosure.
+    - after a failed attempt at a length that the real-Wx annulus rule or
+      the generic analytic rule calls sufficient (see
+      [`PhaseSynthesisEvidence`][nwqlib.subroutines.qsp.phases.PhaseSynthesisEvidence])
+    - at the explicit ``max_fft`` (default None, no limit)
+    - before an attempt whose dominant arrays exceed ``max_bytes`` (default
+      None, the physical memory)
+
+    The result holds the Wx phases and numerical uniform-error evidence. The
+    coefficient one-norm relation is rigorous in exact arithmetic, but the
+    numerical result has no complete floating-point error enclosure.
+
+    A residual above the tolerance when doubling stops raises `ValueError`.
+    Its message gives every attempted length and residual, the last
+    attempted lengths at which no doubling halved the residual, and the
+    parameters that set the tolerance and the limits. Those attempts do not
+    show whether a longer FFT would reach the tolerance. A larger
+    ``residual_tolerance`` accepts a larger synthesis error.
     """
     tolerance, max_fft = _controls(residual_tolerance, max_fft)
     return _solve_wx_problem(_prepare_wx_problem(chebyshev_coefficients, max_bytes), tolerance,
@@ -510,24 +543,28 @@ def solve_laurent_qsp_phases(
     norm_bound_qualification="supplied_bound", residual_tolerance=QSP_SOLVER_RESIDUAL_TOLERANCE,
     max_fft=None, max_bytes=None, full_ja_scale: float | None = None, full_ja_error: float | None = None,
 ) -> LaurentQSPPhases:
-    """Synthesize a general complex Laurent polynomial with a known strict cap.
+    """Synthesize a general complex Laurent polynomial with a known strict norm bound below one.
 
-    ``coefficients[j]`` multiplies z**(minimum_power+j), with integer
+    ``coefficients[j]`` multiplies ``z**(minimum_power+j)``, with integer
     ``minimum_power`` (default zero). ``norm_bound`` must satisfy
-    sup_{|z|=1}|f(z)| <= norm_bound < 1. Its qualification is recorded verbatim
-    by ``norm_bound_qualification``. Degree counts the interval containing
-    both the supplied support and zero, including negative signal powers.
+    ``sup_{|z|=1}|f(z)| <= norm_bound < 1``. The description of this bound
+    in ``norm_bound_qualification`` is recorded verbatim. The degree counts
+    the interval that contains both the supplied support and zero,
+    including negative signal powers.
 
-    The normalized residual tolerance defaults to 1e-12. The FFT doubling,
-    ``max_fft`` and ``max_bytes`` act as in `solve_wx_qsp_phases`; the ideal
-    rules are the generic analytic rule and, when supplied, the near-flat
-    rule. The target never changes between attempts.
+    The residual tolerance of the normalized target defaults to 1e-12. The
+    FFT doubling, ``max_fft`` and ``max_bytes`` act as in
+    `solve_wx_qsp_phases`. The ideal rules are the generic analytic rule
+    and, when ``full_ja_scale`` and ``full_ja_error`` are supplied, the
+    near-flat rule. The target never changes between attempts.
 
     ``full_ja_scale`` and ``full_ja_error`` may be supplied together only for
-    a full complex approximation p to a unit-modulus target, f=p/scale,
-    with uniform error <= full_ja_error, including coefficient uncertainty.
-    They enable the separate near-flat ideal rule. They do not apply to
-    individual cosine or sine targets. Failure raises ValueError.
+    a full complex approximation p to a unit-modulus target, ``f=p/scale``,
+    with uniform error ``<= full_ja_error``, including coefficient
+    uncertainty. They enable the separate near-flat ideal rule. They do not
+    apply to individual cosine or sine targets.
+
+    A failed synthesis raises `ValueError`.
     """
     tolerance, max_fft = _controls(residual_tolerance, max_fft)
     try:

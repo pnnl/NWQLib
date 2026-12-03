@@ -41,7 +41,8 @@ class AttemptTiming(Record):
         attempt: Required. ID of the attempt, the `attempt` of one event in
             `run.data.trace.events`.
         prepared_id: Required. Content hash of the preparation record the attempt
-            used, the `prepared_id` of that event.
+            used, the `prepared_id` of the attempt's event in
+            `run.data.trace.events`.
         timing: Required. A `nwqlib.execution.TimingObservation` with `scope` (a
             `TimeModel` scope), `seconds` (nonnegative), `censoring` (`"exact"`,
             the default, or `"right_censored"`), `source` (a `Source`) and
@@ -125,13 +126,18 @@ class PredictionLedger(Record):
     """The forecasts of one Run paired with its observed timings, attempt by attempt.
 
     [`align_telemetry`][nwqlib.backends.telemetry.align_telemetry] returns it. The
-    fields below are read-only. Each row holds one attempt's execution event, its
-    timings, the observations it collected and its forecast comparisons, where
-    `residual_seconds` is the signed `observed - predicted` seconds or `None`
+    fields below are read-only.
+
+    Each row holds one attempt's execution event, its timings, the
+    observations it collected and its forecast comparisons. In a comparison,
+    `residual_seconds` is the signed `observed - predicted` seconds, or `None`
     with the reasons. Collected observations and the contributions of the
-    Result stay separate lists. Use `revise` to record a new version of supplied
-    data. Neither `PredictionLedger` nor `revise` fits coefficients or changes the
-    original assessments, model domains, calibration status or coverage. A forecast is
+    Result, the collected observations that the Result used, stay separate
+    lists.
+
+    Use `revise` to record a new version of supplied data. Neither
+    `PredictionLedger` nor `revise` fits coefficients or changes the original
+    assessments, model domains, calibration status or coverage. A forecast is
     valid at its original assessment time, and a historical residual does not
     establish that calibration was valid when the job ran.
 
@@ -142,8 +148,8 @@ class PredictionLedger(Record):
         assessment_ids: Content hashes of the forecasts used.
         predictions: The original
             [`TimePrediction`][nwqlib.backends.assessment.TimePrediction] records.
-        rows: One row per attempt, failures, partial collections and
-            right-censored timings included. Each row has `event` (the
+        rows: One row per attempt, including failures, partial collections and
+            right-censored timings. Each row has `event` (the
             attempt's execution event), `timings`, `collected_observation_ids`,
             `contribution_ids` (the collected observations that the Result used),
             `comparisons` and `reasons`. Each comparison has `prediction_id`,
@@ -254,18 +260,25 @@ def align_telemetry(
 
     Pass a Run or a completed Result, for example `align_telemetry(run)`, to read
     its execution record, preparation records, observations and the forecast it
-    was prepared with. The returned `PredictionLedger` keeps every attempt, failures and
-    partial collections included. A residual `observed_seconds - predicted_seconds`
-    is formed only when the attempt was bound to its forecast before it started,
-    its data collection completed, and an exact timing of the forecast's scope
-    exists. Every other attempt keeps its forecast with the reason it has no
+    was prepared with. The returned `PredictionLedger` keeps every attempt,
+    including failures and partial collections.
+
+    A residual `observed_seconds - predicted_seconds` is formed only when all
+    of these hold:
+
+    - the attempt was bound to its forecast before it started
+    - its data collection completed
+    - an exact timing of the forecast's scope exists
+
+    Every other attempt keeps its forecast with the reason it has no
     residual, so a runtime or compiler mismatch, a missing scope or preparation
     record, a failed collection or a right-censored timing stays visible. A
-    right-censored timing is a lower bound, never an exact residual. Nothing is
-    executed, assessed again or fitted, no provider is contacted, and no
-    histogram or backend payload is copied into it. A residual makes no
-    coverage claim, and a historical residual does not establish that the device
-    calibration was valid when the job ran. The
+    right-censored timing is a lower bound, never an exact residual.
+
+    Nothing is executed, assessed again or fitted, no provider is contacted,
+    and no histogram or backend payload is copied into the returned record. A
+    residual makes no coverage claim, and a historical residual does not
+    establish that the device calibration was valid when the job ran. The
     [telemetry section of the profiles guide](../profiles.md#original-forecasts-and-observed-telemetry)
     describes the pairing rules.
 
@@ -274,8 +287,8 @@ def align_telemetry(
             `None`, pass `trace` and the other records explicitly.
         trace (ExecutionTrace | None): Execution record, when no Run or Result is
             given.
-        assessments (tuple[ProfileAssessment, ...]): Forecasts to pair. Empty
-            uses the forecast the Run was prepared with.
+        assessments (tuple[ProfileAssessment, ...]): Forecasts to pair. When
+            empty, the forecast that the Run was prepared with is used.
         receipts (tuple[PreparedArtifact, ...]): Preparation records, when no Run
             or Result is given.
         observations (ObservationView | None): Observations, when no Run or Result
@@ -293,9 +306,12 @@ def align_telemetry(
 
     Raises:
         TypeError: If no execution record or `RunData` is available.
-        ValueError: If a Run or Result is mixed with explicit records, a timing
-            or record belongs to another run, attempt or Plan, content hashes
-            conflict, or the pairs exceed `max_comparisons`.
+        ValueError: If one of these holds:
+
+            - a Run or Result is mixed with explicit records
+            - a timing or record belongs to another run, attempt or Plan
+            - content hashes conflict
+            - the pairs exceed `max_comparisons`
     """
     if type(max_comparisons) is not int or max_comparisons < 1:
         raise ValueError("max_comparisons must be a positive integer")

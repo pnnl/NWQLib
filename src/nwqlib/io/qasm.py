@@ -47,11 +47,12 @@ def export_qasm(
     Without `path` it returns the text. With `path` it writes a temporary file in
     the same directory and replaces the destination only after the export
     succeeds, so a failed export leaves an earlier file unchanged. It does not
-    transpile or simulate. Qiskit's OpenQASM 3 exporter streams the text but still
-    builds a complete syntax tree, and its OpenQASM 2 exporter builds the whole
-    string first, so for OpenQASM 2 `max_text_bytes` limits only the returned or
-    written text. Neither limit bounds expanded gate definitions or Qiskit's
-    workspace.
+    transpile or simulate.
+
+    For OpenQASM 3, `max_text_bytes` limits the UTF-8 output as Qiskit streams
+    it. Qiskit also builds a complete syntax tree in memory. For OpenQASM 2,
+    Qiskit builds the whole string before NWQLib checks its size. The text
+    limit does not bound Qiskit's workspace or the size of expanded gates.
 
     Args:
         circuit (qiskit.QuantumCircuit): The circuit to export.
@@ -59,14 +60,14 @@ def export_qasm(
         path (str | Path | None): A file path whose parent directory exists, or
             `None` to return the text.
         max_text_bytes (int | None): Positive limit on the UTF-8 bytes of the
-            exported text. Default `None`: the physical memory of this
-            computer for returned text, and no limit for a file.
+            exported text. Default `None`, which means the physical memory of
+            this computer for returned text and no limit for a file.
         max_operations (int | None): Default `None`, no limit. Positive limit
             on the top-level instructions of `circuit`, checked before export.
 
     Returns:
-        output (str | Path): The OpenQASM text, or the destination path when `path` is
-            given.
+        output (str | Path): The OpenQASM text, or the destination path when
+            `path` is given.
 
     Raises:
         ValueError: If `format` is not `"qasm2"` or `"qasm3"`, a limit is neither

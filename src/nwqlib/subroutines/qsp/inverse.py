@@ -1,83 +1,115 @@
-"""Relative minimax ``1/x`` polynomial for QSVT matrix inversion.
+"""Relative minimax ``1/x`` polynomial for matrix inversion by quantum singular value transformation.
 
-QLS needs an odd polynomial ``P`` with ``|kappa x P(x) - 1| <= epsilon_inv``
+The quantum linear system solver [`QLS`][nwqlib.algorithms.qls.method.QLS]
+needs an odd polynomial ``P`` with ``|kappa x P(x) - 1| <= epsilon_inv``
 on the domain ``D(a) = {x : a <= |x| <= 1}``, ``a = 1/kappa``.
 
 The domain parameter ``kappa`` must exceed 1. QLS passes its
-``polynomial_kappa``, the encoding's ``kappa_be`` raised to at least
-``QLS_POLYNOMIAL_KAPPA_FLOOR = 1.01`` so that a perfectly conditioned A
-still gives a domain with ``a < 1``. ``kappa_be`` is
-``max(1, alpha / sigma_min(A))`` for ``kappa="auto"`` and otherwise the
-supplied ``kappa``, which must cover that value. With ``kappa="auto"``, the
-analytic periodic encoding passes ``alpha / min(sigma_min, encoded gap)``,
-rounded outward (QLS periodic encoding). Every ``kappa`` below is
-that domain parameter.
+``polynomial_kappa``, the encoding's ``kappa_be`` raised to at least 1.01
+so that a perfectly conditioned A still gives a domain with ``a < 1``
+(constant ``QLS_POLYNOMIAL_KAPPA_FLOOR``).
+
+``kappa_be`` is ``max(1, alpha / sigma_min(A))`` for ``kappa="auto"`` and
+otherwise the supplied ``kappa``, which must cover that value. With
+``kappa="auto"``, the analytic periodic encoding passes
+``alpha / min(sigma_min, encoded gap)``, rounded outward (see
+[Compact periodic stencil](../../algorithms/qls.md#compact-periodic-stencil)
+in the QLS guide). Every ``kappa`` below is that domain parameter.
 
 The criterion is a relative residual. For each eigenvalue (Hermitian
 ``A``) or singular value (general ``A``, through its odd singular-value
 transform) ``s`` of ``A/alpha`` in ``D``,
-``|P(s) - 1/(kappa s)| <= epsilon_inv / (kappa |s|)``. Summing over
-components, the transformed vector ``y`` of ``b`` satisfies
-``||y - (kappa A/alpha)^{-1} b|| <= epsilon_inv ||(kappa A/alpha)^{-1} b||``.
-Childs, Kothari, and Somma [CKS], arXiv:1511.02306v2, and Sunderhauf,
-Nemeth, Walayat, Patterson, and Berntson [SNWPB], arXiv:2507.15537v1,
-instead bound the absolute error ``|p(x) - 1/x|``.
 
-Construction. An odd ``P`` of degree at most ``2m - 1`` is ``x q(x^2)``
-with ``deg q <= m - 1``, so ``R(y) = 1 - kappa y q(y)``, ``y = x^2``, has
-degree at most ``m`` and ``R(0) = 1``; conversely every such ``R`` gives
-``P(x) = (1 - R(x^2)) / (kappa x)``. The map
-``t(y) = (1 + a^2 - 2y) / (1 - a^2)`` sends ``[a^2, 1]`` onto ``[-1, 1]``
-and ``y = 0`` to ``cosh(beta)``, ``beta = 2 atanh(a)``. The residual
-``R_m(y) = T_m(t(y)) / cosh(m beta)`` alternates ``m + 1`` times with
-magnitude ``delta_m = sech(m beta)`` on ``[a^2, 1]``. A degree-``m``
-residual with ``R(0) = 1`` and a smaller maximum would differ from ``R_m``
-by a polynomial with a zero between each pair of successive extrema and
-another at ``y = 0``, which is impossible at degree ``m``. Hence
-``delta_m`` is the smallest relative residual of any odd polynomial of
-degree ``2m - 1``, and since it decreases strictly with ``m`` the smallest
-odd degree meeting ``epsilon_inv`` in exact arithmetic is ``2m - 1`` with
+    |P(s) - 1/(kappa s)| <= epsilon_inv / (kappa |s|).
+
+Summing over components, the transformed vector ``y`` of ``b`` satisfies
+
+    ||y - (kappa A/alpha)^{-1} b|| <= epsilon_inv ||(kappa A/alpha)^{-1} b||.
+
+Childs et al. (2017) and Sünderhauf et al. (2025) instead bound the
+absolute error ``|p(x) - 1/x|``.
+
+**Construction.** An odd ``P`` of degree at most ``2m - 1`` is
+``x q(x^2)`` with ``deg q <= m - 1``, so ``R(y) = 1 - kappa y q(y)``,
+``y = x^2``, has degree at most ``m`` and ``R(0) = 1``. Conversely, every
+such ``R`` gives ``P(x) = (1 - R(x^2)) / (kappa x)``.
+
+The map ``t(y) = (1 + a^2 - 2y) / (1 - a^2)`` sends ``[a^2, 1]`` onto
+``[-1, 1]`` and ``y = 0`` to ``cosh(beta)``, ``beta = 2 atanh(a)``. The
+residual ``R_m(y) = T_m(t(y)) / cosh(m beta)`` alternates ``m + 1`` times
+with magnitude ``delta_m = sech(m beta)`` on ``[a^2, 1]``.
+
+A degree-``m`` residual with ``R(0) = 1`` and a smaller maximum would
+differ from ``R_m`` by a polynomial with a zero between each pair of
+successive extrema and another at ``y = 0``, which is impossible at degree
+``m``. Hence ``delta_m`` is the smallest relative residual of any odd
+polynomial of degree ``2m - 1``.
+
+Since ``delta_m`` decreases strictly with ``m``, the smallest odd degree
+meeting ``epsilon_inv`` in exact arithmetic is ``2m - 1`` with
 ``m = max(1, ceil(acosh(1/epsilon_inv) / beta))``. The ceiling of a
 rounded quotient can land on either side of an integer, so the neighbors
-of this ``m`` are compared by ``delta_m`` itself. This choice minimizes the
-relative residual, not the QSP rescale, the phase synthesis or the
-success probability.
+of this ``m`` are compared by ``delta_m`` itself. This choice minimizes
+the relative residual, not the quantum signal processing (QSP) rescale,
+the phase synthesis or the success probability.
 
-Coefficients. ``P`` has degree ``d = 2m - 1``, so its values at the
+**Coefficients.** ``P`` has degree ``d = 2m - 1``, so its values at the
 ``d + 1`` Chebyshev zeros determine its Chebyshev coefficients by the
 DCT-II divided by ``d + 1`` in exact arithmetic. Odd parity sets every
 even coefficient to zero.
 
-Check of the stored table. For the stored coefficients ``p``,
+**Check of the stored table.** For the stored coefficients ``p``,
 ``E(x) = kappa x p(x) - (1 - R_m(x^2))`` is a polynomial of degree
 ``d + 1`` on all of ``[-1, 1]``. Its values at ``M = 4(d + 2)`` Chebyshev
-zeros and the Ehlich-Zeller factor ``1/cos(pi (d + 1)/(2M))``
-(doi:10.1007/BF01111276, Satz 2) bound ``max |E|`` in exact arithmetic,
-and on ``D(a)`` ``|kappa x p(x) - 1| <= delta_m + max |E|``. Evaluated in
-binary64, the same formula gives the formation term ``F``, an estimate of
-``max |E|`` that can fall below it (0.79 times a 40-digit evaluation at
-``kappa = 1.01`` and degree 13). ``F`` is rounding noise that grows with
-``kappa`` and differs from one degree to the next. The check value of a
-table is ``delta_m + 2F + R``, computed in binary64 as
-``(delta_m + F) + (F + R)``, where ``R = 4 eps b`` is the evaluation
+zeros and the Ehlich-Zeller factor ``1/cos(pi (d + 1)/(2M))`` (Ehlich and
+Zeller (1964), Satz 2) bound ``max |E|`` in exact arithmetic, and on
+``D(a)`` ``|kappa x p(x) - 1| <= delta_m + max |E|``.
+
+Evaluated in binary64, the same formula gives the formation term ``F``, an
+estimate of ``max |E|`` that can fall below it (0.79 times a 40-digit
+evaluation at ``kappa = 1.01`` and degree 13). ``F`` is rounding noise
+that grows with ``kappa`` and differs from one degree to the next.
+
+The check value of a table is ``delta_m + 2F + R``, computed in binary64
+as ``(delta_m + F) + (F + R)``, where ``R = 4 eps b`` is the evaluation
 resolution, with ``eps`` the binary64 machine epsilon and ``b`` the bit
 length of ``M``. The second ``F`` and ``R`` allow for the error of the
 estimate. A table is used only when its check value is at most
-``epsilon_inv``. When the check value exceeds ``epsilon_inv``, one
-refinement takes the smallest ``m`` above the first with
-``delta_m <= epsilon_inv - 8F - R``, which leaves room for a refined
-formation term up to four times the first, and checks it the same way. When
-that right side is not positive, or the refined table also misses, the
-request is refused as unresolved. Raising the degree lowers ``delta_m`` but
-not ``F + R``, so the refusal means that this binary64 check cannot decide
-the table for ``epsilon_inv``, not that ``epsilon_inv`` is unattainable. At
-``kappa = 1.01`` the degree-13 table has check value 6.9e-15, and an exact
-rational bound limits its residual to 1.03e-15, so ``epsilon_inv = 3e-15``
-is refused although the table meets it. The check value has no arithmetic
-enclosure, so it is a numerical check of the table and not a bound on its
-residual.
+``epsilon_inv``.
 
-The work and storage are ``O(d log d)`` and ``O(d)``.
+The check value has no arithmetic enclosure, so it is a numerical check
+of the table and not a bound on its residual.
+
+When the check value exceeds ``epsilon_inv``, one refinement takes the
+smallest ``m`` above the first with ``delta_m <= epsilon_inv - 8F - R``,
+which leaves room for a refined formation term up to four times the
+first, and checks it the same way. When that right side is not positive,
+or the refined table also misses, the request is rejected as unresolved.
+
+Raising the degree lowers ``delta_m`` but not ``F + R``, so the rejection
+means that this binary64 check cannot decide the table for
+``epsilon_inv``, not that ``epsilon_inv`` is unattainable.
+
+For example, at ``kappa = 1.01`` the degree-13 table has check value
+6.9e-15, and an exact rational bound limits its residual to 1.03e-15, so
+``epsilon_inv = 3e-15`` is rejected although the table meets it.
+
+**Cost.** The work and storage are ``O(d log d)`` and ``O(d)``.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Childs, A. M., Kothari, R., & Somma, R. D. (2017). Quantum algorithm for systems of
+    linear equations with exponentially improved dependence on precision. SIAM Journal
+    on Computing, 46(6), 1920–1950. arXiv:1511.02306v2
+
+    Ehlich, H., & Zeller, K. (1964). Schwankung von Polynomen zwischen Gitterpunkten.
+    Mathematische Zeitschrift, 86, 41–44. doi:10.1007/BF01111276
+
+    Sünderhauf, C., Németh, Z., Walayat, A., Patterson, A., & Berntson, B. K. (2025).
+    Matrix inversion polynomials for the quantum singular value transformation.
+    arXiv:2507.15537v1
 """
 
 from __future__ import annotations
@@ -114,8 +146,20 @@ _REFINEMENT_FORMATION_RESERVE = 4
 class InverseChebyshevPolynomial:
     """Odd Chebyshev table of the relative minimax approximation to `1/(kappa x)` on `a <= |x| <= 1`, `a = 1/kappa`.
 
-    The QLS Method computes it while it chooses its polynomial. The fields
-    are read-only.
+    [`QLS`][nwqlib.algorithms.qls.method.QLS] computes it while it chooses
+    its polynomial. Its fields are read-only.
+
+    `residual_check_value`. `F` is the binary64 evaluation of the
+    Chebyshev-zero bound on the largest difference between `kappa x P(x)`
+    for the stored coefficients and for the exact minimax polynomial. `R` is
+    the evaluation resolution `4 eps b`, with `eps` the binary64 machine
+    epsilon and `b` the bit length of the number `M` of Chebyshev zeros of
+    the check.
+
+    The second `F` and `R` allow for the error of that evaluation. The
+    value has no arithmetic enclosure. In the cases checked it exceeds
+    `max |kappa x P(x) - 1|` over the domain, but no proof shows that it
+    always does.
 
     Attributes:
         coefficients: Chebyshev coefficients `c_0, ..., c_d` of `P`. Even
@@ -135,15 +179,7 @@ class InverseChebyshevPolynomial:
         residual_check_value: The value compared with `epsilon_inv`,
             `minimax_error + 2F + R`, computed in binary64 as
             `(minimax_error + F) + (F + R)`. The table is used only when it
-            is at most `epsilon_inv`. `F` is the binary64 evaluation of the
-            Chebyshev-zero bound on the largest difference between
-            `kappa x P(x)` for the stored coefficients and for the exact
-            minimax polynomial, and `R` is the evaluation resolution
-            `4 eps b` of the module docstring. The second `F` and `R` allow
-            for the error of that evaluation. The value has no arithmetic
-            enclosure. In the cases checked it exceeds
-            `max |kappa x P(x) - 1|` over the domain, but no proof shows that
-            it always does.
+            is at most `epsilon_inv`. See `residual_check_value` above.
     """
 
     coefficients: tuple[float, ...]

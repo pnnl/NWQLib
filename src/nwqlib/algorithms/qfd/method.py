@@ -10,6 +10,13 @@ lowest Ritz value of ``H f = E S f`` is reported with the reference energy.
 This is the Hamiltonian pencil of Parrish and McMahon, arXiv:1909.08925v1,
 Sec. II.C, Eqs. (5)-(8), with the time-evolved trial states of one fixed
 step instead of exact evolution.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Parrish, R. M., & McMahon, P. L. (2019). Quantum Filter Diagonalization: Quantum
+    Eigendecomposition without Full Quantum Phase Estimation. arXiv:1909.08925v1
 """
 
 from typing import Annotated, ClassVar, Literal
@@ -19,7 +26,7 @@ from pydantic import Field, model_validator
 
 from nwqlib._limits import ResourceLimitError
 from nwqlib._validation import reanalysis_settings
-from nwqlib.algorithms._eigen_inputs import eigen_operator, eigen_state
+from nwqlib.algorithms._eigen_inputs import eigen_operator, eigen_state, require_eigenproblem
 from nwqlib.algorithms._eigen_support import matched_chunks
 from nwqlib.algorithms.gcim.fixed_basis import (
     FixedGCIMReconstruction,
@@ -132,88 +139,163 @@ def _sector_statement(reference):
 class QFD(Method):
     """Quantum filter diagonalization: the lowest Ritz energy of A in the basis of integer powers of one fixed product-formula step V.
 
+    Write `A = c_I I + A0`, with `c_I I` the identity term of A. The basis
+    state of power p is `phi_p = V**p |psi>` for the reference psi
+    (`initial_state`) and one fixed step V. V applies r substeps
+    (`steps_per_time_step`) of a product formula, each for `time_step/r`,
+    with order 2 (the default) or order 1.
+    The product formula is of `A0` by default, or of the fermionic blocks of
+    `B0` with `evolution="fermionic_blocks"`.
+
+    A negative power applies the exact adjoint of V, its rotations in
+    reverse order with negated angles. V is built once, and its rotation
+    angles are saved with the [Plan](../../glossary.md#plan).
+
+    The result is a [`QFDResult`][nwqlib.algorithms.qfd.records.QFDResult].
+    Its `eigenvalue` is the lowest kept Ritz value of `H f = E S f`, with
+    `H_jk = <phi_j|A|phi_k>` and `S_jk = <phi_j|phi_k>` obtained for the
+    original A. Its `reference_energy` is `<psi|A|psi>`. `overlap_cutoff`
+    can be changed after the run with `result.analyze(overlap_cutoff=...)`,
+    which reuses the same matrix elements.
+
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=QFD(initial_state=psi, time_step=0.5,
     powers=(0, 1, 2)), shots=1000)`. `initial_state`, `time_step` and
-    `powers` are required. Write `A = c_I I + A0`. The basis state of power
-    p is `phi_p = V**p |psi>` for one fixed step V, which applies
-    `steps_per_time_step = r` substeps of a product formula for
-    `time_step/r`, of `A0` by default or of the fermionic blocks of `B0`
-    with `evolution="fermionic_blocks"`, with order 2 (the default) or
-    order 1. A negative power applies the exact adjoint of V, its rotations
-    in reverse order with negated angles. The result is a
-    [`QFDResult`][nwqlib.algorithms.qfd.records.QFDResult] whose
-    `eigenvalue` is the lowest kept Ritz value of `H f = E S f`, with
-    `H_jk = <phi_j|A|phi_k>` and `S_jk = <phi_j|phi_k>` measured for the
-    original A, and whose `reference_energy` is `<psi|A|psi>`. This is the
-    Hamiltonian pencil of Parrish and McMahon, arXiv:1909.08925v1,
-    Sec. II.C, Eqs. (5)-(8), with the states of one fixed step in place of
-    exact time evolution. The step, its order and r define the trial
-    space, so changing them changes the basis, and none of them is an
-    accuracy setting. A projected Ritz value does not certify the
-    full-space ground energy.
+    `powers` are required. QFD runs only with quantum execution.
 
-    V is built once, and its emitted angles are saved with the Plan. With
-    the default `evolution="pauli_terms"` its factors are the nonidentity
-    Pauli terms of `A0` in the Plan's label order. Each factor is the
-    rotation `exp(-i theta P/2)`: order 1 applies every term for the
-    substep `dt = time_step/r`, with `theta = 2 c dt` for the coefficient
-    c, and order 2 applies every term for `dt/2` and then every term again
-    in reverse order, with `theta = c dt`. The identity term contributes
-    only a global phase and is left out of V, and the solve adds `c_I`
-    back to the Ritz values.
+    The time step, the formula order and r define the trial space. Changing
+    them changes the basis, and none of them is an accuracy parameter. A
+    projected Ritz value does not certify the full-space ground energy.
 
-    With `evolution="fermionic_blocks"` V comes instead from an explicit
-    fermionic generator `B = c_B I + B0` in `evolution_terms`, while H, S
-    and the energies remain those of A. B is split into complete Hermitian
-    blocks, one for the real and one for the imaginary part of each pair of
-    adjoint ladder terms, or one for a self-adjoint term. The blocks are
-    number, hopping, density, hopping times a spectator number, and
-    double-excitation terms. A block maps under Jordan-Wigner to commuting
-    Pauli words, so the rotations of its words give its exponential
-    exactly. Order 1 applies every block once, and order 2 applies every
-    block for half the substep and then every block again in reverse
-    order. Each block conserves the particle number, and V applies the
-    exponential of every block whole, never split or interleaved with
-    another, so V conserves it as well. A product formula of the Pauli
-    terms of A in their label order need not conserve it even when A does.
+    This is the Hamiltonian pencil of Parrish and McMahon (2019), Sec. II.C,
+    Eqs. (5)-(8), with the states of one fixed step in place of exact time
+    evolution.
+
+    **Step from Pauli terms.** With the default `evolution="pauli_terms"`,
+    the factors of V are the nonidentity Pauli terms of `A0` in the Plan's
+    label order. Each factor is the rotation `exp(-i theta P/2)` for a Pauli
+    word P with coefficient c, and the substep is `dt = time_step/r`:
+
+    - Order 1 applies every term for `dt`, with `theta = 2 c dt`.
+    - Order 2 applies every term for `dt/2` and then every term again in
+      reverse order, with `theta = c dt`.
+
+    The identity term contributes only a global phase and is left out of V.
+    The solve adds `c_I` back to the Ritz values.
+
+    **Step from fermionic blocks.** With `evolution="fermionic_blocks"`, V
+    comes instead from an explicit fermionic generator `B = c_B I + B0` in
+    `evolution_terms`, while H, S and the energies remain those of A. B is
+    split into complete Hermitian blocks, one for the real and one for the
+    imaginary part of each pair of adjoint ladder terms, or one for a
+    self-adjoint term. The blocks are number, hopping, density, hopping
+    times a spectator number, and double-excitation terms.
+
+    A block maps under Jordan-Wigner to commuting Pauli words, so the
+    rotations of its words give its exponential exactly. Order 1 applies
+    every block once, and order 2 applies every block for half the substep
+    and then every block again in reverse order.
+
+    Each block conserves the particle number. V applies the exponential of
+    every block whole, never split or interleaved with another, so V
+    conserves it as well. A product formula of the Pauli terms of A in their
+    label order need not conserve it even when A does.
+
     The constant `c_B` is left out of V and never enters an energy, so a B
-    without nonidentity terms gives V = I and a basis of copies of psi. The
-    Plan's `assumptions` state the upper bounds
-    `delta_gen_0 = sum_{P != I} |a_P - b_P|` on `||A0 - B0||` and
-    `delta_gen_full = |c_I - c_B| + delta_gen_0` on `||A - B||`, which do
-    not bound the distance of V from `exp(-i tau A0)`, and they state
-    whether the basis lies in the particle-number sector of the reference.
-    That needs an occupation reference or a product of computational basis
+    without nonidentity terms gives V = I and a basis of copies of psi.
+
+    The Plan's `assumptions` state two upper bounds, with a_P and b_P as
+    defined in the
+    [QFD guide](../../algorithms/qfd.md#evolve-with-fermionic-blocks-from-chemistry-integrals):
+
+    - `delta_gen_0 = sum_{P != I} |a_P - b_P|` on `||A0 - B0||`
+    - `delta_gen_full = |c_I - c_B| + delta_gen_0` on `||A - B||`
+
+    Neither of them bounds the distance of V from `exp(-i tau A0)`, where
+    tau is `time_step`.
+
+    The Plan's `assumptions` also state whether the basis lies in the
+    particle-number sector of the reference. The Plan states this sector
+    only for an occupation reference or a product of computational basis
     states. With exact H and S, the Ritz value is then a Rayleigh-quotient
-    value of A on a state of that sector, and so an upper bound on the
-    smallest eigenvalue of A and, when A itself conserves the particle
-    number, which QFD does not check, on the smallest eigenvalue of A in
-    that sector. Spin projection and total spin are not qualified, since
+    value of A on a state of that sector, and so an upper bound on:
+
+    - the smallest eigenvalue of A
+    - the smallest eigenvalue of A in that sector, when A itself conserves
+      the particle number, which QFD does not check
+
+    The Plan makes no statement about spin projection or total spin, since
     `evolution_terms` has no spin labels.
 
-    Quantum execution only. A pair `i < j` prepares the joint state
+    **How H and S are obtained.** A pair `i < j` prepares the joint state
     `(|0>|phi_i> + |1>|phi_j>)/sqrt(2)` of one ancilla and the system. With
-    the default `pair_preparation="prefix"` of `acquisition`, the end of
-    smaller absolute power b (the smaller index on a tie) runs the
-    reference and `V**b` once without control, and the remaining power
-    difference is controlled on the ancilla, so only the difference costs
-    controlled steps. With `"controlled"` both complete preparations are
-    controlled. With `shots=None` (exact readout) every pair is reduced to
-    `H0_ij` and `S_ij` from its simulated state. With `shots=n` each pair
-    and each of the G qubit-wise commuting groups of terms is one setting,
-    off-diagonal pairs in both the X and Y ancilla bases, so a basis of M
-    powers has `M**2 G` settings and `n M**2 G` shots. The quadratures are
-    always complex, even for a real A, because the time-evolved states are
-    complex in general. With `sampling=PencilSampling(...)` in place of
-    `shots=`, the same settings are measured in a uniform pilot stage and
-    again in a main stage whose shots per setting the pilot pencil decides,
+    the default `pair_preparation="prefix"` of `acquisition`, the reference
+    and `V**b` run once without control for the state of the pair with the
+    smaller absolute power b (the smaller index on a tie). The remaining
+    power difference is controlled on the ancilla, so only the difference
+    costs controlled steps. With `"controlled"`, both complete preparations
+    are controlled.
+
+    With `shots=None`, every pair is reduced to `H0_ij` and `S_ij` from its
+    simulated state by exact readout, that is, without shot sampling,
+    subject to numerical rounding.
+
+    With `shots=n`, a diagonal pair has one
+    [setting](../../glossary.md#setting) for each of the G qubit-wise
+    commuting groups of terms. An off-diagonal pair has two settings for
+    each group, one in the X and one in the Y ancilla basis. A basis of M
+    powers therefore has `M**2 G` settings and `n M**2 G` shots. The
+    quadratures are always complex, even for a real A, because the
+    time-evolved states are complex in general.
+
+    With `sampling=PencilSampling(...)` in place of `shots=`, the same
+    settings are measured in a uniform pilot stage and again in a main
+    stage. The pilot pencil decides the shots per setting of the main stage,
     and only the main-stage measurements form H, S and the reference
-    energy. A setting stops the run when its circuit fails
-    `max_2q_depth`, with the earlier settings' counts kept.
-    `overlap_cutoff` can be changed after the run with
-    `result.analyze(overlap_cutoff=...)`, which reuses the same matrix
-    elements.
+    energy.
+
+    A setting whose circuit fails `max_2q_depth` stops the run, and the
+    counts of the earlier settings are kept.
+
+    `evolution_terms`. Each row is a scalar, `a_p^dagger a_q` or
+    `a_p^dagger a_q^dagger a_r a_s`, written with its creations left of its
+    annihilations. B must be exactly Hermitian, that is, after normal
+    ordering the coefficients of each term and of its adjoint are exact
+    complex conjugates, and that of a self-adjoint term is real. Planning
+    rejects other operators. The content hash of `evolution_terms` is part
+    of the content hash of the [Method](../../glossary.md#method).
+
+    `acquisition`. The ADAPT-GCiM pair preparations `"vacuum_reference"`
+    and `"vacuum_restore"` need a known vacuum phase, and QFD records and
+    computes none for V. Planning therefore raises `ApplicabilityError` for
+    either value whenever the Plan measures anything, that is, for every A
+    that is not a multiple of the identity, including `powers=(0,)`, with
+    exact readout and with shots alike. For a multiple of the identity, the
+    request is kept unused, the resolved `pair_preparation` is None, and no
+    circuit runs.
+
+    A Plan with shots measures complex quadratures and rejects
+    `quadratures="real"` at planning. With exact readout, which measures no
+    quadratures, the requested value has no effect and is recorded as None.
+
+    `max_2q_depth`. The depth is that of the circuit the backend prepared
+    for execution, with the reference preparation, the uncontrolled and
+    controlled powers of V, the measurement basis changes and the backend's
+    qubit routing.
+
+    Each circuit is checked just before its submission. One whose depth
+    exceeds the depth limit D or is unavailable is not submitted, and the
+    run raises `nwqlib.backends.inspection.NativeDepthCapRefusal`. Settings
+    submitted earlier keep their counts and shots in the
+    [Run](../../glossary.md#run). The limit changes no circuit, power or
+    term. Under `sampling` it applies to every pilot and main circuit.
+
+    `sampling`. When it is set, `nwqlib.estimate(plan)` reports the totals
+    of the whole Plan, such as its settings and shots, as unavailable,
+    because each setting is measured in a pilot stage and again in a main
+    stage, and the pilot decides the shots of the main stage. One prepared
+    setting, whose stage and shots are fixed, is estimated normally from its
+    [preparation record](../../glossary.md#preparation-record).
 
     Attributes:
         initial_state: Required. The reference state psi, in a form that
@@ -233,22 +315,16 @@ class QFD(Method):
         formula_order: Default `2`. Product-formula order of each substep,
             1 or 2.
         evolution: Default `"pauli_terms"`, the product formula of the Pauli
-            terms of A above. `"fermionic_blocks"` builds V from the complete
+            terms of A. `"fermionic_blocks"` builds V from the complete
             fermionic blocks of `evolution_terms`.
-        evolution_terms: Default None. Required with
-            `evolution="fermionic_blocks"` and None otherwise: the generator
-            B as a fermionic `OperatorInput` from
+        evolution_terms: Default None. The generator B as a fermionic
+            `OperatorInput` from
             [`ingest_fermion`][nwqlib.operators._fermion.ingest_fermion] or
-            [`chemistry_evolution_terms`][nwqlib.algorithms.qfd.chemistry.chemistry_evolution_terms].
+            [`chemistry_evolution_terms`][nwqlib.algorithms.qfd.chemistry.chemistry_evolution_terms],
+            required with `evolution="fermionic_blocks"` and None otherwise.
             Its coefficients are read in the energy unit of A. Mode j acts
             on qubit j of A, with `|1>` occupied, so B has as many modes as
-            A has qubits. Each row is a scalar, `a_p^dagger a_q` or
-            `a_p^dagger a_q^dagger a_r a_s`, written with its creations left
-            of its annihilations, and B must be exactly Hermitian: after
-            normal ordering the coefficients of each term and of its adjoint
-            are exact complex conjugates, and that of a self-adjoint term is
-            real. Planning refuses other operators. Its content hash is part
-            of the Method's.
+            A has qubits. See `evolution_terms` above.
         evolution_diagnostics: Default None. The
             [`QFDEvolutionDiagnostics`][nwqlib.algorithms.qfd.records.QFDEvolutionDiagnostics]
             that `chemistry_evolution_terms` returned with `evolution_terms`,
@@ -260,8 +336,8 @@ class QFD(Method):
         max_basis_size: Default `64`. Largest accepted number of powers.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the known bytes of conversion, the pair table, the
-            grouped count analysis and the projected solve, on each
-            exact pair reduction's workspace, and on a coarse estimate of a
+            grouped count analysis and the projected solve, on the workspace
+            of each exact pair reduction, and on a coarse estimate of a
             circuit's memory, compared when the circuit is prepared and before
             it is built. It does not bound the process memory.
         max_analysis_work: Default `None`, no limit. Optional limit on the
@@ -277,61 +353,38 @@ class QFD(Method):
             `max_bytes`.
         acquisition: Default `PencilAcquisition()`. QFD measures grouped
             joint states, so `matrix_measurement` must be `"grouped"`, and
-            `pair_preparation` is `"prefix"` or `"controlled"`. ADAPT's
-            `"vacuum_reference"` and `"vacuum_restore"` need a known vacuum
-            phase, and QFD records and computes none for V, so planning
-            raises `ApplicabilityError` for either value whenever the Plan
-            measures anything, that is, for every A that is not a multiple of the
-            identity, `powers=(0,)` included, with exact readout and with
-            shots alike. For a multiple of the identity the request is kept
-            unused, with resolved `pair_preparation` None, and no circuit
-            runs. A Plan with
-            shots measures complex quadratures and rejects
-            `quadratures="real"` at planning. With exact readout, which
-            measures no quadratures, the requested value has no effect and
-            is recorded as None. The Plan records the resolved choices, with
-            the construction of every pair, in
-            `plan.reconstruction.pencil.acquisition`.
+            `pair_preparation` is `"prefix"` or `"controlled"`. The Plan
+            records the resolved choices, with the construction of every
+            pair, in `plan.reconstruction.pencil.acquisition`. See
+            `acquisition` above.
         max_2q_depth: Default `None`, which requests no depth
             limit. A nonnegative integer D requires each submitted circuit,
             every grouped count setting and every exact pair reduction, to
             have a native two-qubit depth of at most D, with D itself
-            allowed. The depth is that of the circuit the backend prepared
-            for execution, with the reference preparation, the uncontrolled
-            and controlled powers of V, the measurement basis changes and
-            the backend's qubit routing. Each circuit is checked just before
-            its submission, and one whose depth exceeds D or is unavailable
-            is not submitted: the run raises
-            `nwqlib.backends.inspection.NativeDepthCapRefusal`. Settings
-            submitted earlier keep their counts and shots in the Run. The
-            limit changes no circuit, power or term. Only IBM Runtime
-            computes this depth, under the conditions that
+            allowed. Only IBM Runtime computes this depth, under the
+            conditions that
             [`FixedGCIM`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIM]
-            describes for the same field. Under `sampling` it applies to
-            every pilot and main circuit.
+            describes for the same field. See `max_2q_depth` above.
         sampling: Default `None`, which measures every setting with the
             `shots=` of the call. A
             [`PencilSampling`][nwqlib.algorithms.gcim.fixed_basis.PencilSampling]
-            replaces `shots=` with a pilot stage and a main stage whose
-            shots per setting the pilot decides, as for `FixedGCIM`. The
-            Result's `shot_allocation` records that decision.
-            `nwqlib.estimate(plan)` then reports the totals of the whole
-            Plan, such as its settings and shots, as unavailable, because
-            each setting is measured in a pilot stage and again in a main
-            stage whose shots the pilot decides. One prepared setting, whose
-            stage and shots are fixed, is estimated normally from its
-            preparation record. The shot budget of a Run is
-            `PencilSampling.total_shots`.
+            replaces `shots=` with a pilot stage and a main stage, and the
+            pilot decides the shots per setting of the main stage, as for
+            `FixedGCIM`. The `shot_allocation` of the
+            [Result](../../glossary.md#result) records that decision. The
+            shot budget of a Run is `PencilSampling.total_shots`. See
+            `sampling` above.
 
     Raises:
         ValueError: If `acquisition` requests termwise measurement, if
-            `evolution_terms` is missing with `"fermionic_blocks"`, set with
-            `"pauli_terms"` or not fermionic, or if `evolution_diagnostics`
-            does not belong to `evolution_terms` on that route.
+            `evolution_terms` is missing with `"fermionic_blocks"`, is set
+            with `"pauli_terms"` or is not fermionic, or if
+            `evolution_diagnostics` does not belong to the `evolution_terms`
+            of the `"fermionic_blocks"` option.
 
     Examples:
-        For `A = -Z` on one qubit, `psi = (|0> + |1>)/sqrt(2)`, a time step
-        of 0.5 and the powers 0 and 1, the two basis states span the qubit,
+        Take `A = -Z` on one qubit, `psi = (|0> + |1>)/sqrt(2)`, a time step
+        of 0.5 and the powers 0 and 1. The two basis states span the qubit,
         so on Aer with exact readout the lowest Ritz value is the ground
         energy -1 up to rounding, which lies 1 below the reference energy
         0:
@@ -413,6 +466,7 @@ class QFD(Method):
 
     def plan(self, problem, *, output, execution, shots, rng):
         """Fix V, the basis powers and the pair constructions, and choose the measurement of H and S."""
+        require_eigenproblem(problem, output)
         if execution != "quantum":
             raise ApplicabilityError("QFD prepares its time-evolved basis on a quantum register; "
                                      "use execution='quantum'")

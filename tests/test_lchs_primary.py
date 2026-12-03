@@ -570,6 +570,139 @@ def _trotter_method(bits=2):
 _PARTIAL_COUNTS = {"0000": 2, "1000": 1, "1100": 1, "0001": 1}
 
 
+@pytest.mark.parametrize("short", [False, True, None])
+def test_sampled_pairs_distinguish_observed_row_means_from_coverage(tmp_path, monkeypatch, short):
+    from dataclasses import replace
+    from nwqlib import NormalizedExpectation, load_result
+    from nwqlib.backends import qiskit_aer
+    from nwqlib.operators import ingest_pauli
+
+    z = ingest_pauli([("Z", 1.)], num_qubits=1)
+    problem = LinearDynamics(A=ingest_pauli([("I", .3), ("X", .25)], num_qubits=1),
+                             initial_state=[1., 0.], time=.7)
+    method = LCHS(estimator=SampledPairs(repeats=4), ham_evo="trotter_error_budgeted")
+    run_plan = plan(problem, method=method, output=NormalizedExpectation(observable=z), shots=8, seed=11)
+    submit = qiskit_aer._submit_aer_execution
+
+    def solved(replies):
+        replies = iter(replies)
+        monkeypatch.setattr(qiskit_aer, "_submit_aer_execution",
+                            lambda prepared: replace(submit(prepared), raw_output={"counts": next(replies)}))
+        return solve(run_plan)
+
+    if short is None:
+        # A first row that returned no shot, with counts that list no outcome or only an outcome of count zero, has
+        # no observed mean. Both leave one completed row of 4 shots and no normalized expectation. The two Runs
+        # differ only in the identities of their observations.
+        empty, zero = solved([{}, {"10": 4}]), solved([{"00": 0}, {"10": 4}])
+        assert (empty.value, empty.returned_shots, empty.pair_moments.completed) == (None, 4, 1)
+        assert all(getattr(zero, name) == getattr(empty, name) for name in (
+            "value", "unavailable", "returned_shots", "selected_shots", "pair_estimate"))
+        identities = {"contribution_ids", "content_id"}
+        assert zero.pair_moments.model_dump(exclude=identities) == empty.pair_moments.model_dump(exclude=identities)
+        return
+    # The branch bit is always zero. Opposite system Z parities in the two rows
+    # separate the equal-row estimator from pooling one positive and three negative shots.
+    result = solved([{"00": 1 if short else 4}, {"10": 3 if short else 4}])
+    a, b = run_plan.reconstruction.pair_rows.score_magnitudes()
+    assert result.value == pytest.approx((a-b)/(a+b), abs=1e-14)
+    assert result.pair_estimate.norm_squared > 0
+    assert result.pair_estimate.ratio_interval is None
+    assert "Empirical ratio only" in str(result)
+    if short:
+        assert (result.returned_shots, result.selected_shots, result.pair_moments.completed) == (4, 4, 0)
+        assert result.pair_estimate.sampling_radius_n is None
+        assert not np.isclose(result.value, (a-3*b)/(a+3*b))
+    else:
+        assert result.pair_estimate.norm_interval[0] == 0
+        assert result.pair_estimate.sampling_radius_n > 0
+    restored = load_result(result.save(tmp_path / "result"))
+    assert restored.analyze().pair_estimate == result.pair_estimate
+
+
+def _two_rows(monkeypatch, replies):
+    """A NormalizedExpectation Plan of two sampled pair rows whose Aer executions return ``replies`` in order."""
+    from dataclasses import replace
+    from nwqlib import NormalizedExpectation
+    from nwqlib.backends import qiskit_aer
+    from nwqlib.operators import ingest_pauli
+
+    z = ingest_pauli([("Z", 1.)], num_qubits=1)
+    problem = LinearDynamics(A=ingest_pauli([("I", .3), ("X", .25)], num_qubits=1),
+                             initial_state=[1., 0.], time=.7)
+    method = LCHS(estimator=SampledPairs(repeats=4), ham_evo="trotter_error_budgeted")
+    submit = qiskit_aer._submit_aer_execution
+    monkeypatch.setattr(qiskit_aer, "_submit_aer_execution",
+                        lambda prepared: replace(submit(prepared), raw_output={"counts": next(replies)}))
+    return plan(problem, method=method, output=NormalizedExpectation(observable=z), shots=8, seed=11)
+
+
+def _row(run_plan, row):
+    from nwqlib.ir import Binding
+    return run_plan.resolve("pairs", bindings=(Binding(parameter="row", value=row),))
+
+
+@pytest.mark.parametrize("direct", [(1, 0), (1,)], ids=["both_reversed", "row_1"])
+def test_sampled_pair_rows_measured_directly_reach_the_reopened_result(tmp_path, monkeypatch, direct):
+    """Rows measured with `submit_experiment` and collected in any order reach the Result, and only a missing row is measured.
+
+    Row 1 returns two shots of each system parity and row 0 four shots of parity +1, so the normalized
+    expectation is a/(a + b) for the rows' score magnitudes a and b, whatever the collection order.
+    """
+    import nwqlib
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+
+    replies = iter([{"00": 2, "10": 2}, {"00": 4}])
+    run_plan = _two_rows(monkeypatch, replies)
+    with Run(run_plan, directory=tmp_path / "run") as run:
+        for row in direct:
+            run.collect(submit_experiment(prepare_experiment(_row(run_plan, row), run=run), run=run))
+        collected = [chunk.attempt for chunk in run.observations.chunks]
+    with nwqlib.load_run(tmp_path / "run") as run:
+        result = run.wait()
+        assert next(replies, None) is None and run.trace.jobs == 2
+        assert [chunk.attempt for chunk in run.observations.chunks][:len(direct)] == collected
+    a, b = run_plan.reconstruction.pair_rows.score_magnitudes()
+    assert result.value == pytest.approx(a/(a+b), abs=1e-14)
+
+
+def test_a_collected_repeat_of_a_measured_row_stops_the_run_before_the_missing_row(tmp_path, monkeypatch):
+    """LCHS analyzes one measurement per row, so a collected repeat of a measured row stops continuation before new work.
+
+    The Run measures row 0 and stops before row 1. A repeat of row 0, collected at its submission, would make
+    the analysis refuse after row 1 was paid for, so the reopened Run refuses at once and measures nothing. Both
+    measurements of row 0 stay readable by their attempts.
+    """
+    import nwqlib
+    from nwqlib import _prepared_execution as acquisition
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+
+    replies = iter([{"00": 4}, {"00": 2, "10": 2}])
+    run_plan = _two_rows(monkeypatch, replies)
+    original, calls = acquisition.submit_experiment, []
+
+    def first_only(*args, **kwargs):
+        if calls:
+            raise RuntimeError("stop before row 1")
+        calls.append(1)
+        return original(*args, **kwargs)
+    with Run(run_plan, directory=tmp_path / "run") as run:
+        with monkeypatch.context() as patch:
+            patch.setattr(acquisition, "submit_experiment", first_only)
+            with pytest.raises(RuntimeError, match="before row 1"):
+                run.resume()
+        (owned,) = run.observations.chunks
+        repeat = submit_experiment(prepare_experiment(_row(run_plan, 0), run=run), run=run, collect=True)
+    with nwqlib.load_run(tmp_path / "run") as run:
+        for call in (run.resume, run.wait):
+            with pytest.raises(RuntimeError, match=rf"setting 'pairs\[row=0\]' has the collected measurement "
+                               rf"{repeat.attempt} besides its own measurement {owned.attempt}, and LCHS analyzes "
+                               "one measurement per setting"):
+                call()
+        assert next(replies, None) is None and run.trace.jobs == 2
+        assert [run.completed_observation(chunk.attempt) for chunk in (owned, repeat)] == [owned, repeat]
+
+
 def _counts_problem():
     return LinearDynamics(A=np.diag([.1, .2, .3]), initial_state=[1., 2., 3.], time=.1)
 
@@ -1019,7 +1152,7 @@ def test_sampled_pair_rows_and_bias_bounds_match_dense_branches(source, options,
     count, B = S*beta bounds E|w|, and P = inner_bias*g**2 is the
     N bias in the physical frame, which must be at most .16 and at least a
     lower value formed here from the problem's coefficients. For
-    Richardson (XS9, `sampled_recipes.select_richardson`) that value is
+    Richardson (`sampled_recipes.select_richardson`) that value is
     B**2 times 4*(5/3)*max(1, A)**2*(A/s)**4 at levels (s, 2s) with
     s > 2A, where A = 4(2L - 1)T_e(lambda_H + K_* lambda_L), L = 3 labels,
     T_e = .7, lambda_H = .2 + .15, lambda_L = .25 and K_* the largest
@@ -1487,7 +1620,7 @@ def _taylor_parts(h_list, l_list, x, k, cutoff):
 
 @pytest.mark.parametrize("k", (-1.3, 0.0))
 def test_sampled_ptsc_segment_law_is_the_taylor_truncation(k):
-    """mu_step*E[C] over the actual integer laws equals I + F_2 + ... + F_sc within mu_step*d_seg (PTSC, XS28e and P4).
+    """mu_step*E[C] over the actual integer laws equals I + F_2 + ... + F_sc within mu_step*d_seg (PTSC and P4 of `sampled_recipes`).
 
     Exhaustive enumeration over the orders 2..s_c, all 2**s fair-bit
     patterns and every list-index sequence, through the production order,

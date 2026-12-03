@@ -1,6 +1,6 @@
 # Run your own circuit
 
-To measure an observable on a circuit you built in Qiskit, pass the circuit as the state of a built-in Problem and run a built-in Method. To get another output, such as the raw counts, or to run your own Program, write a Method.
+To measure an observable on a circuit you built in Qiskit, pass the circuit as the state of a built-in [Problem](glossary.md#problem) and run a built-in [Method](glossary.md#method). To get another output, such as the raw counts, or to run your own [Program](glossary.md#program), write a Method.
 
 ## Measure an observable on your circuit {#measure-an-observable-on-your-circuit}
 
@@ -24,15 +24,23 @@ result = solve(problem, method=ExpectationMethod(), seed=7)
 print(result.value)  # 1.5
 ```
 
-The Bell state has `<ZZ> = 1` and `<XX> = 1`, so the expectation of `ZZ + 0.5 XX` is 1.5. Without `shots`, `ExpectationMethod` evaluates the Pauli expectations without shot sampling, subject to numerical rounding. `solve(problem, method=ExpectationMethod(), shots=2000, seed=7)` measures them and also prints 1.5, because both terms are deterministic for this state.
+The Bell state has $\langle ZZ\rangle = 1$ and $\langle XX\rangle = 1$, so the expectation of $ZZ + 0.5 XX$ is 1.5. Without `shots`, `ExpectationMethod` evaluates the Pauli expectations without shot sampling, subject to numerical rounding. Because both terms are deterministic for this state, measuring them also prints 1.5 with `solve(problem, method=ExpectationMethod(), shots=2000, seed=7)`.
 
-The circuit must be an ordinary `QuantumCircuit` with no classical bits, measurements or free parameters. An object of a subclass, such as Qiskit's `QFT(3)`, raises a `TypeError`, and `QuantumCircuit(c.num_qubits).compose(c)` copies its gates and global phase into an ordinary circuit. Other inputs that take a state accept a circuit the same way, for example `Lanczos(initial_state=qc)` and the basis states of `FixedGCIM` ([accepted input forms](inputs.md)).
+The circuit must be an ordinary `QuantumCircuit` with no classical bits, measurements or free parameters. An object of a subclass, such as Qiskit's `QFT(3)`, raises a `TypeError`. For such an object `c`, `QuantumCircuit(c.num_qubits).compose(c)` copies its gates and global phase into an ordinary circuit. Other inputs that take a state accept a circuit the same way, for example `Lanczos(initial_state=qc)` and the basis states of `FixedGCIM` ([accepted input forms](inputs.md)).
 
 ### Gates to expand first {#gates-to-expand-first}
 
-NWQLib copies your circuit, so that later changes to your objects do not alter the computation, and it uses only the gate definitions the circuit already holds. Qiskit's standard gates and gates that hold a definition, such as the result of `to_gate()`, are copied directly. Some other library gates raise a `ValueError` that names the gate, for example `PauliEvolutionGate`, `PermutationGate`, `PauliGate`, and the gates that `qc.mcp` and a `qc.mcx` with three controls append. A subcircuit added with `qc.append(subcircuit, qubits)` raises one too, because Qiskit stores it as an `Instruction`, unless you append `subcircuit.to_gate()` instead. `qc.decompose()` replaces each gate and subcircuit by its definition and returns a circuit you can pass instead. When a definition holds another refused gate, as a `to_gate()` gate holding a `PauliEvolutionGate` does, use `qc.decompose(reps=2)`. A gate without a definition stays unchanged under `decompose`, and `UnitaryGate(Operator(gate))` holds its matrix.
+NWQLib copies your circuit, so that later changes to your objects do not alter the computation. It uses only the gate definitions the circuit already holds. NWQLib treats the gates of your circuit as follows:
 
-The reference for checking the result depends on that definition. For a circuit small enough to form its matrix, with `expanded` the circuit you pass, the norm of `Operator(expanded).data - Operator(qc).data` shows which of the two cases below applies. Subtract the matrices directly, because `Operator.equiv` ignores a global phase, and a global phase becomes a relative phase when a Method applies the circuit under a control. An exact definition, such as that of `qc.mcp`, keeps the action of the circuit, so your original circuit stays the reference:
+- Qiskit's standard gates and gates that hold a definition, such as the result of `to_gate()`, are copied directly.
+- Some other library gates raise a `ValueError` that names the gate, for example `PauliEvolutionGate`, `PermutationGate`, `PauliGate`, and the gates that `qc.mcp` and a `qc.mcx` with three controls append.
+- A subcircuit added with `qc.append(subcircuit, qubits)` raises a `ValueError` too, because Qiskit stores it as an `Instruction`. Append `subcircuit.to_gate()` instead.
+
+`qc.decompose()` replaces each gate and subcircuit by its definition and returns a circuit you can pass instead. When a definition holds another refused gate, as a `to_gate()` gate holding a `PauliEvolutionGate` does, use `qc.decompose(reps=2)`. A gate without a definition stays unchanged under `decompose`. For such a gate, `UnitaryGate(Operator(gate))` holds its matrix.
+
+The reference for checking the result depends on the definitions that `decompose` puts in place of your gates. For a circuit small enough to form its matrix, with `expanded` the circuit you pass, the norm of `Operator(expanded).data - Operator(qc).data` shows which case applies, an exact definition or an approximate one. Subtract the matrices directly, because `Operator.equiv` ignores a global phase. A global phase becomes a relative phase when a Method applies the circuit under a control.
+
+An exact definition, such as that of `qc.mcp`, keeps the action of the circuit, so your original circuit stays the reference:
 
 ```python
 controlled = QuantumCircuit(3)
@@ -45,7 +53,12 @@ exact_definition = solve(Expectation(state=expanded, observable=parity), method=
 print(exact_definition.value)  # 0.470605, as Statevector(controlled).expectation_value(parity) gives
 ```
 
-An approximate definition changes the action, so two comparisons stay separate. The value NWQLib returns belongs to the decomposed circuit, so check it against that circuit. The difference between that circuit and the propagator you want is the approximation error of the synthesis you chose. With Qiskit 2.6.0, the definition of a `PauliEvolutionGate` is by default one first-order product-formula step, while `Statevector` applies the exact exponential to the gate itself. For noncommuting terms the two differ:
+An approximate definition changes the action, so keep two comparisons separate:
+
+- The value NWQLib returns belongs to the decomposed circuit, so check it against that circuit.
+- The difference between that circuit and the propagator you want is the approximation error of the synthesis you chose.
+
+For example, with Qiskit 2.6.0 the definition of a `PauliEvolutionGate` is by default one first-order product-formula step, while `Statevector` applies the exact exponential to the gate itself. For noncommuting terms the two differ:
 
 ```python
 from qiskit.circuit.library import PauliEvolutionGate
@@ -62,13 +75,18 @@ print(Statevector(expanded).expectation_value(H).real)  # 1.412668, its referenc
 print(Statevector(evolved).expectation_value(H).real)  # 1.415272, the exact exponential
 ```
 
-Here the expectation of the decomposed circuit lies about 2.6e-3 below the exact value, and the matrix of the decomposed gate differs from `scipy.linalg.expm(-0.3j * generator.to_matrix())` by about 0.088 in the spectral norm. Passing `synthesis=SuzukiTrotter(order=2, reps=8)` from `qiskit.synthesis` to `PauliEvolutionGate` gives a different definition, and the difference in this expectation falls to about 4.1e-5.
+Here the expectation of the decomposed circuit lies about 2.6e-3 below the exact value. The matrix of the decomposed gate differs by about 0.088 in the spectral norm from `scipy.linalg.expm(-0.3j * generator.to_matrix())`. Passing `synthesis=SuzukiTrotter(order=2, reps=8)` from `qiskit.synthesis` to `PauliEvolutionGate` gives a different definition, and the difference in this expectation falls to about 4.1e-5.
 
 ## Write a Method {#write-a-method}
 
-A Method needs a `descriptor` and two hooks, functions of your class that NWQLib calls. `plan` builds a [Program](ir.md), NWQLib's description of a circuit as named steps, from your input and returns it in a Plan with the experiments to run, and `analyze` turns the observations into a Result.
+A Method needs a `descriptor` and two hooks, functions of your class that NWQLib calls:
 
-NWQLib's shared steps `plan`, `prepare`, `submit` and `Run.wait` then build the Qiskit circuit, run it, count the work against the Run's limits and attach the observations to the Result. The Method below prepares a GHZ state on the requested number of qubits, measures every qubit and returns the counts. Its input and its output kind are two Records of its own, and its Result holds the counts.
+- The `plan` hook builds a [Program](ir.md), NWQLib's description of a circuit as named steps, from your input. It returns the Program in a [Plan](glossary.md#plan) with the experiments to run.
+- The `analyze` hook turns the observations into a [Result](glossary.md#result).
+
+The `plan` function, `prepare`, `submit` and `Run.wait` are NWQLib's shared steps. Together, these steps then build the Qiskit circuit, run it, count the work against the limits of the [Run](glossary.md#run) and attach the observations to the Result.
+
+The Method below prepares a GHZ state on the requested number of qubits, measures every qubit and returns the counts. Its input and its output kind, which names the requested output, are two `Record` classes of its own. Its Result holds the counts.
 
 ```python
 from typing import ClassVar
@@ -121,7 +139,7 @@ def ghz_circuit(qubits):
     return circuit
 ```
 
-The Program places that circuit, as the block `body` that `plan` makes from it, between the allocation of a register and its measurement. [Describe a circuit as a Program](ir.md) lists these nodes.
+The Program places that circuit, as the block `body` that the `plan` hook makes from it, between the allocation of a register and its measurement. [Describe a circuit as a Program](ir.md) lists these nodes.
 
 ```python
 def ghz_program(qubits, body):
@@ -150,7 +168,7 @@ def ghz_program(qubits, body):
     )
 ```
 
-The Method's `plan` turns the circuit into the block `body`, builds the Program and records both in a Plan, and `analyze` turns the observed counts into the Result.
+The Method's `plan` hook turns the circuit into the block `body`, builds the Program and records both in a Plan. The `analyze` hook turns the observed counts into the Result.
 
 ```python
 class GHZMethod(Method):
@@ -222,7 +240,7 @@ class GHZMethod(Method):
         )
 ```
 
-`Plan._bind` starts with an underscore but is a supported hook for Method authors ([supported protected extension hooks](algorithm_protocol.md#supported-protected-extension-hooks)). `plan`, `prepare` and `submit` then run the Method.
+`Plan._bind` starts with an underscore but is a supported hook for Method authors ([supported protected extension hooks](algorithm_protocol.md#supported-protected-extension-hooks)). The functions `plan`, `prepare` and `submit` then run the Method.
 
 ```python
 # Choose the Plan, prepare a Run on the default backend, submit it and wait
@@ -239,15 +257,37 @@ On the default local Aer backend this prints the counts of `000` and `111`, whic
 
 ## What each part does
 
-The Problem and the output kind are ordinary Records. `nwqlib.plan` checks that the returned Plan keeps the same Problem, Method and output objects and the state of the random-number stream saved after planning, so the Method cannot substitute inputs or randomness. It does not check that the Method computes the requested output, so each Method must refuse, with `ApplicabilityError`, each Problem and output it does not compute, as the GHZ Method and the [Hadamard-test Method](#compare-with-a-built-in-method) do. A built-in Problem such as `Expectation` or `Eigenproblem` serves the same role when its fields describe your input.
+The Problem and the output kind are ordinary Records. A built-in Problem such as `Expectation` or `Eigenproblem` serves the same role as `GHZProblem` when its fields describe your input.
 
-`state_input` accepts only a circuit without classical bits, measurements or free parameters, so measurement belongs to the Program's `Measure` node. Building the Qiskit circuit inlines your circuit's gates. A supplied circuit carries no cost formula and no approximation bound, so its [block](blocks.md#supplied-circuits) records unknown synthesis cost and error. `nwqlib.estimate` adds up the resource counts of the Plan's blocks without any hook of your Method, and it reports the operations of a supplied circuit as unavailable. `state_input` and `select_preparation` each give a supplied circuit a fresh content hash, so planning the same circuit twice gives two Plans with different content hashes. A block bound to your own constructor through `SelectedBlock.bind` is the alternative. It requires a complete `SelectedDefinition`, and saving to a folder supports only blocks made by NWQLib's own block functions.
+### What NWQLib checks and what your Method must refuse
 
-`Program` and `SelectedConstruction` check the Program's structure when they are built, before any circuit exists, as [Describe a circuit as a Program](ir.md#check-bind-and-save-a-program) describes. Every field of the Plan's portable record, the form in which the Plan is saved (`plan.to_record()`), enters the Plan's content hash, so a different shot count is a different Plan.
+Each Method must refuse, with `ApplicabilityError`, each Problem and output it does not compute, as the GHZ Method and the [Hadamard-test Method](#compare-with-a-built-in-method) do, because `nwqlib.plan` does not check that the Method computes the requested output. `nwqlib.plan` checks that the returned Plan keeps the same Problem, Method and output objects and the state of the random-number stream saved after planning, so the Method cannot substitute inputs or randomness.
 
-`analyze` receives the Run's data after every experiment has an observation, and `settings` holds the keyword arguments of `result.analyze(...)`. A Method refuses the names it cannot change after measurement, all of them here ([What every Method provides](algorithm_protocol.md#required-hooks)). NWQLib refuses a Result whose Plan or observation content hash differs from the Run's, or that names a chunk (a part of the observations) the Run did not collect. `_summary_lines` on the Result supplies the first lines of `print(result)`.
+### Supplied circuits
 
-The Run uses `AerBackend()` when `prepare` receives no backend. Pass `backend=` for another backend, as [Choose a backend](backends.md) describes. `limits=ExecutionLimits(...)` from `nwqlib.execution` changes the Run's limits on circuits, shots, data and simulator memory.
+`state_input` accepts only a circuit without classical bits, measurements or free parameters, so measurement belongs to the Program's `Measure` node. Building the Qiskit circuit inlines your circuit's gates.
+
+A supplied circuit carries no cost formula and no approximation bound, so its [block](blocks.md#supplied-circuits) records unknown synthesis cost and error. `nwqlib.estimate` adds up the resource counts of the Plan's blocks without any hook of your Method. It reports the operations of a supplied circuit as unavailable.
+
+`state_input` and `select_preparation` each give a supplied circuit a fresh content hash, so planning the same circuit twice gives two Plans with different content hashes.
+
+The alternative to a supplied circuit is a block bound to your own constructor through `SelectedBlock.bind` ([Bind your own constructor](blocks.md#bind-your-own-constructor)). Such a block requires a complete `SelectedDefinition`. Saving to a folder supports only blocks made by NWQLib's own block functions.
+
+### Structure check and content hash
+
+`Program` and `SelectedConstruction` check the Program's structure when they are built, before the Qiskit circuit exists, as [Describe a circuit as a Program](ir.md#check-bind-and-save-a-program) describes.
+
+Every field of the Plan's portable record, the form in which the Plan is saved (`plan.to_record()`), enters the Plan's content hash, so a different shot count is a different Plan.
+
+### Analysis
+
+The `analyze` hook receives the Run's data after every experiment has an observation. Its `settings` argument holds the keyword arguments of `result.analyze(...)`, the reanalysis settings. A Method refuses each setting name that it cannot change after measurement, which for the GHZ Method is every name ([What every Method provides](algorithm_protocol.md#required-hooks)).
+
+NWQLib refuses a Result whose Plan or observation content hash differs from the Run's, or that names a chunk (a part of the observations) the Run did not collect. `_summary_lines` on the Result supplies the first lines of `print(result)`.
+
+### Backend and limits
+
+The Run uses `AerBackend()` when `prepare` receives no backend. Pass `backend=` for another backend, as [Choose a backend](backends.md) describes. To change the Run's limits on circuits, shots, data and simulator memory, pass `limits=ExecutionLimits(...)`, with `ExecutionLimits` from `nwqlib.execution`, to `prepare`.
 
 <a id="beyond-counts"></a>
 
@@ -263,16 +303,30 @@ Leave out every hook your Method does not need.
 | `sampling_shots` | `plan(..., accuracy=...)` chooses the shot count from an accuracy request | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `prepare_all_refusal` | An adaptive Method, whose later settings depend on earlier outcomes, used with `prepare(plan, settings="all")` | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `Result._summary_lines` | Your own first lines of `print(result)` | [Supported protected extension hooks](algorithm_protocol.md#supported-protected-extension-hooks) |
-| `validate_plan(plan)` and `validate_data(data)` on your Result class | When your Result's fields must follow from the Plan or the data beyond their content hashes, and always for `check-method`, which requires `validate_plan` to reject the Result that your case's `invalid_result` returns | [Add a method](algorithm_protocol.md#optional-hooks) |
+| `validate_plan(plan)` and `validate_data(data)` on your Result class | When your Result's fields must follow from the Plan or the data beyond their content hashes, and always for `check-method` | [Add a method](algorithm_protocol.md#optional-hooks) |
 | A `Registration` record | Listing your Method and finding it by name | [Register a Method](algorithm_protocol.md#explicit-trusted-registration) |
 | A `case()` factory returning a `MethodCase` | `python -m nwqlib check-method`, which runs the case with its independent expected answer against your Method | [Check a Method](algorithm_protocol.md#author-cases-and-their-limits) |
-| A registered reducer, and `reduction_allowance` for an explicit work limit | A Plan that reduces saved readout data, such as saved simulator states, during data collection | [Add a method](algorithm_protocol.md#reduction-hooks) |
+| A registered reducer, and `reduction_allowance` for an explicit work limit | A Plan that reduces saved output data, such as saved simulator states, during data collection | [Add a method](algorithm_protocol.md#reduction-hooks) |
 
-The test suite's reference Hadamard Method, a fuller version of the one in the next section, [`tests/_hadamard_method.py`](https://github.com/pnnl/NWQLib/blob/main/tests/_hadamard_method.py) with its registration in [`tests/_hadamard_method_metadata.py`](https://github.com/pnnl/NWQLib/blob/main/tests/_hadamard_method_metadata.py), shows the error model, `_summary_lines`, the author case and the registration. These files are in the source repository and are not installed with the package.
+`check-method` requires `validate_plan` to reject the Result that the `invalid_result` callback of your `MethodCase` returns.
+
+The test suite's reference Hadamard Method is a fuller version of the Method in [Compare your Method with a built-in one](#compare-with-a-built-in-method). Its implementation is [`tests/_hadamard_method.py`](https://github.com/pnnl/NWQLib/blob/main/tests/_hadamard_method.py), and its registration is in [`tests/_hadamard_method_metadata.py`](https://github.com/pnnl/NWQLib/blob/main/tests/_hadamard_method_metadata.py). It shows the error model, `_summary_lines`, the author case and the registration. These files are in the source repository and are not installed with the package.
 
 ## Compare your Method with a built-in one {#compare-with-a-built-in-method}
 
-A comparison is meaningful when both Methods compute the same output for the same Problem. The GHZ Method returns raw counts, which no built-in Method returns, so it has no built-in counterpart. The Method below takes an `Expectation` Problem whose observable is one real Pauli term `c P` and estimates its default output, the normalized expectation, with the Hadamard test, as `ExpectationMethod` does by direct measurement. It refuses any other output. An ancilla in `|+>` controls `sign(c) P` on the prepared state, and after a second Hadamard the mean of the ancilla's Z outcome is `sign(c) Re<psi|P|psi>`, which `analyze` multiplies by `|c|`. `compare` plans both Methods for one Problem, and `solve` runs each row.
+A comparison is meaningful when both Methods compute the same output for the same Problem. The GHZ Method returns raw counts, which no built-in Method returns, so it has no built-in counterpart.
+
+The Hadamard-test Method below, `HadamardExpectation`, takes an `Expectation` Problem whose observable is one real Pauli term $cP$. It estimates the Problem's default output, the [normalized expectation](conventions.md#outputs), with the Hadamard test, as `ExpectationMethod` does by direct measurement. It refuses any other output.
+
+An ancilla in $|+\rangle$ controls $\operatorname{sign}(c) P$ on the prepared state $|\psi\rangle$. After a second Hadamard, the mean of the ancilla's Z outcome is
+
+```math
+\operatorname{sign}(c) \operatorname{Re}\langle\psi|P|\psi\rangle,
+```
+
+which the `analyze` hook multiplies by $|c|$.
+
+`compare` plans both Methods for one Problem, and `solve` runs each row.
 
 ```python
 from typing import ClassVar
@@ -406,16 +460,18 @@ Both rows print 1.0 because the measured outcomes are deterministic for this sta
 
 ## When the archive hooks are required
 
-A Run on local Aer without a `directory` keeps its state in memory and writes no folder, so the GHZ Method above runs to its Result without archive hooks. The hooks are called in four situations.
+A Run on local Aer without a `directory` keeps its state in memory and writes no folder, so the GHZ Method of [Write a Method](#write-a-method) runs to its Result without archive hooks. The hooks are called in four situations.
 
 - A Run with a folder, which keeps its state on disk, writes its Plan when it is created, and that write calls `save_archive`. A Run has a folder when `prepare` receives a `directory`, or when the backend launches work that outlives the process, which IBM Runtime, IonQ, Nexus, Slurm and NWQ-Sim do. Such a Run without a `directory` uses a folder under `~/.nwqlib/runs`.
 - `result.save` calls `save_archive` and needs `result_type`, and `run.save` calls `save_archive`.
 - `load_result(path, method=GHZMethod)` and `load_run(path, backend=..., method=GHZMethod)` call `load_archive`, and reading a saved Result needs `result_type`.
 - `check-method` saves and reloads a temporary Result, so it needs all three.
 
-Without the hooks, `prepare` for a Run with a folder raises `TypeError` before any submission, and `result.save` and `run.save` raise `TypeError` before writing anything. A failed `prepare` of such a Run keeps its folder, so remove it before retrying.
+Without the hooks, `prepare` for a Run with a folder raises `TypeError` before any submission, and `result.save` and `run.save` raise `TypeError` before writing anything.
 
-`save_archive` and `load_archive` save and restore the block with `write_blocks` and `read_blocks` from `nwqlib.blocks`. Add the three in a subclass that keeps the name `GHZMethod`, so the examples below use it:
+Remove the folder of a failed `prepare` before retrying, because a failed `prepare` of a Run with a folder keeps that folder.
+
+`save_archive` and `load_archive` save and restore the block with `write_blocks` and `read_blocks` from `nwqlib.blocks`. Add `result_type`, `save_archive` and `load_archive` in a subclass that keeps the name `GHZMethod`, so that the later examples use this subclass:
 
 ```python
 # Inherits descriptor, plan and analyze from the GHZMethod above.
@@ -450,7 +506,9 @@ class GHZMethod(GHZMethod):
         return plan._bind(blocks=blocks)
 ```
 
-`plan.to_record()` returns the Plan's portable record, in which the Problem, Method and output appear as a type name and their fields, and `save_archive` saves it. `files.read_problem` and `files.read_output` rebuild only the built-in Problem and output kinds, so a Method with its own Records rebuilds them from the saved fields with `model_validate`, as above. A Problem that holds a converted operator or state saves it with `files.write_operator` or `files.write_state` and reads it back with the matching reader, as the built-in writer does.
+`plan.to_record()` returns the Plan's portable record, in which the Problem, Method and output appear as a type name and their fields. `save_archive` saves this record.
+
+`files.read_problem` and `files.read_output` rebuild only the built-in Problem and output kinds ([the `files` argument](algorithm_protocol.md#supported-protected-extension-hooks)). A Method with its own Records therefore rebuilds them from the saved fields with `model_validate`, as `load_archive` does in the example. A Problem that holds a converted operator or state saves it with `files.write_operator` or `files.write_state` and reads it back with the matching reader, as the built-in writer does.
 
 With these hooks the same Method runs on a Run with a folder, and its Result and Run can be saved and reopened. Each target path must not exist yet:
 
@@ -470,7 +528,7 @@ result.save("ghz-result")
 restored = load_result("ghz-result", method=GHZMethod)
 ```
 
-The saved Run reopens from its folder with a backend and the Method.
+Continuing the example that saves the Result and the Run, the saved Run reopens from its folder with a backend and the Method.
 
 ```python
 # load_run calls load_archive to rebuild the Plan.
@@ -480,4 +538,4 @@ with load_run("ghz-run", backend=AerBackend(), method=GHZMethod) as reopened:
 print(restored.counts == result.counts)
 ```
 
-`run.exposure` is the work submitted so far, and its `completed` entry counts the finished jobs, circuits and shots. Resuming the reopened Run submits nothing, because its one experiment is already complete, so the printed completed work is still one job of 100 shots, and the restored counts equal the original ones.
+`run.exposure` is the work submitted so far ([exposure](glossary.md#exposure)), and its `completed` entry counts the finished jobs, circuits and shots. Resuming the reopened Run submits nothing, because its one experiment is already complete. The printed completed work is therefore still one job of 100 shots, and the restored counts equal the original ones.

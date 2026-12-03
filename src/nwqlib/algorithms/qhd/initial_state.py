@@ -37,6 +37,17 @@ in ``math.sin``, ``math.exp``, ``math.expm1``, ``math.log1p``, ``math.atan2``
 and ``math.hypot``. The math module takes sin, exp, expm1, log1p and atan2
 from the platform C library, so these are platform assumptions. Python
 documents an error below one ulp for its own ``hypot`` since 3.10.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Leng, J., Hickman, E., Li, J., & Wu, X. (2023). Quantum Hamiltonian Descent.
+    arXiv:2303.01471v1
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from __future__ import annotations
@@ -91,10 +102,12 @@ class UniformState(_ConstructorDisplay, Record):
 
     Pass it as `QHD(initial_state=UniformState())`. It takes no arguments. Each variable
     has amplitude `1/sqrt(K)` on each of its K grid points, so the state has
-    `1/sqrt(K**d)` on every grid tuple. This is the uniform superposition of Leng et
-    al., arXiv:2303.01471v1, Algorithm 1 step 3, and the initial state that Wu et al.,
-    arXiv:2605.12066v1, Sec. VI, state for their simulations. On the Dirichlet grids it
-    has a component outside the kinetic ground state
+    `1/sqrt(K**d)` on every grid tuple.
+
+    This is the uniform superposition of Leng et al. (2023), Algorithm 1 step 3. Wu et
+    al. (2026), Sec. VI, state it as the initial state for their simulations.
+
+    On the Dirichlet grids it has a component outside the kinetic ground state
     ([`KineticGroundState`][nwqlib.algorithms.qhd.initial_state.KineticGroundState]),
     which the guide's
     [initial states](../../algorithms/qhd.md#initial-states-and-preparation) section
@@ -125,20 +138,24 @@ class KineticGroundState(_ConstructorDisplay, Record):
     [engineering constants](../../ENGINEERING_CONSTANTS.md#safety-factors-and-workflow-defaults)
     gives the reasons for this default and its limits.
 
-    On both Dirichlet grids the ground state of one variable is
-    `sin(pi (i + 1)/(K + 1))`, i = 0..K-1, with every entry positive and energy
-    `2 sin(pi/(2 (K + 1)))**2/h**2` for the grid spacing h. The kinetic operator of d
-    variables is the sum of the one-variable operators on separate tensor factors, so
-    its ground state is the product of these vectors and its energy the sum of theirs.
+    On both Dirichlet grids, the interior grid and the grid with boundary points
+    (`QHD.boundary_points=True`), the ground state of one variable with K grid points is
+    `sin(pi (i + 1)/(K + 1))`, i = 0..K-1. Every entry is positive, and the energy is
+    `2 sin(pi/(2 (K + 1)))**2/h**2` for the grid spacing h.
+
+    The kinetic operator of d variables is the sum of the one-variable operators on
+    separate tensor factors, so its ground state is the product of these vectors and its
+    energy the sum of theirs.
+
     On the grid with boundary points the vector does not vanish at the box endpoints,
     because that grid's missing neighbors lie outside the box.
 
     On the periodic grid the ground state is the uniform state with energy zero, and
-    this record then prepares exactly what
+    `KineticGroundState` then prepares exactly what
     [`UniformState`][nwqlib.algorithms.qhd.initial_state.UniformState] prepares. The
     uniform state is the ground state under both periodic kinetic models, the
     finite-difference stencil and the spectral model (`QHD.kinetic_model="spectral"`),
-    which the Method accepts on the periodic grid only.
+    which `QHD` accepts on the periodic grid only.
 
     Attributes:
         kind: Default `"kinetic_ground"`, the only accepted value. Initial-state
@@ -303,50 +320,57 @@ class GaussianState(_ConstructorDisplay, Record):
     Build it with keyword arguments, for example
     `GaussianState(center=(0.5, -0.2), widths=(0.3, 0.3))`, and pass it as
     `QHD(initial_state=...)`. `center` and `widths` are both required, with one entry
-    per Problem variable. The center c is a point in the coordinates of the Problem that
-    the Plan solves, and the widths sigma_j are in the units of each of its variables.
-    For `solve` these are the original coordinates. Box refinement plans each level's
-    own problem with the QHD configuration's state, and its default search model solves
-    in the unit coordinates `u = (x - a)/L` of each level box `[a, a + L]`, so there c
-    and sigma are unit coordinates. The center may lie outside the box. The amplitude of
-    a grid tuple is the product of the per-variable factors at its grid coordinates, and
-    the state is that product normalized over the valid grid points.
+    per [Problem](../../glossary.md#problem) variable. The amplitude of a grid tuple is
+    the product of the per-variable factors at its grid coordinates, and the state is
+    that product normalized over the valid grid points.
 
-    Leng et al., arXiv:2303.01471v1, Algorithm 1 step 3, name a Gaussian state as one
-    choice of initial state, and the code behind the refinement results of Wu et al.,
-    arXiv:2605.12066v1, starts every refinement level after the first from this
-    amplitude, centered at the best point found so far
-    (`BoxRefinement(level_initial_state="best_point_gaussian")`). The amplitude, not the
-    probability, has width sigma, so the continuous probability density, proportional to
-    `exp(-(x_j - c_j)**2/sigma_j**2)`, has standard deviation `sigma_j/sqrt(2)` along
-    variable j. A Gaussian contains several momentum components of the kinetic operator,
-    so it does not avoid the time-discretization dependence that the kinetic ground
-    state avoids
-    ([initial states](../../algorithms/qhd.md#initial-states-and-preparation)). On the
-    periodic grid the distance is the chart difference `|x_ji - c_j|` of the coordinates
-    in `[lower, upper)`, not the distance on the circle, so the amplitudes do not
-    continue across the wrap link. For a center near one end of the period, the points
-    near the other end, which are its neighbors through that link, get the amplitudes of
-    their chart distance. A minimum-image variant is open work
+    The center c is a point in the coordinates of the Problem that the
+    [Plan](../../glossary.md#plan) solves, and the widths sigma_j are in the units of
+    each of its variables. For `solve` these are the original coordinates. The center
+    may lie outside the box.
+
+    Box refinement plans each level's own problem with the QHD configuration's state.
+    Its default [search model](../../algorithms/qhd.md#terms) solves in the unit
+    coordinates `u = (x - a)/L` of each level box `[a, a + L]`, so there c and sigma
+    are unit coordinates.
+
+    Leng et al. (2023), Algorithm 1 step 3, name a Gaussian state as one choice of
+    initial state. The code behind the refinement results of Wu et al. (2026) starts
+    every refinement level after the first from this amplitude, centered at the best
+    point found so far (`BoxRefinement(level_initial_state="best_point_gaussian")`).
+
+    The amplitude, not the probability, has width sigma, so the continuous probability
+    density, proportional to `exp(-(x_j - c_j)**2/sigma_j**2)`, has standard deviation
+    `sigma_j/sqrt(2)` along variable j. A Gaussian contains several momentum components
+    of the kinetic operator, so it does not avoid the time-discretization dependence
+    that the kinetic ground state avoids
+    ([initial states](../../algorithms/qhd.md#initial-states-and-preparation)).
+
+    On the periodic grid the distance is the chart difference `|x_ji - c_j|` of the
+    coordinates in `[lower, upper)`, not the distance on the circle, so the amplitudes
+    do not continue across the wrap link. For a center near one end of the period, the
+    points near the other end, which are its neighbors through that link, get the
+    amplitudes of their chart distance. A minimum-image variant is open work
     ([Limitations and open work](../../ROADMAP.md#qhd-core-models)).
 
     Every finite center and every finite positive width is accepted. Each variable's
     exponents `z_ji = (x_ji - c_j)**2/(2 sigma_j**2)` are shifted by their minimum
     before exponentiation, so the largest amplitude is exactly 1 before normalization
-    and the state never underflows to zero. The construction error bound of the
-    classical start vector is finite for every input. It grows with the exponents, about
-    10u times the exponent per entry, with `u = 2**-53`, and it is capped by the
-    distance of two nonnegative vectors of norm about one, about sqrt(2). The
-    per-variable bound of `variable_errors` is infinite where the exponents give no
-    bound.
+    and the state never underflows to zero.
+
+    The construction error bound of the classical start vector is finite for every
+    input. It grows with the exponents and is about 10u times the exponent per entry,
+    with `u = 2**-53`. It is capped by about sqrt(2), the distance of two nonnegative
+    vectors of norm about one. The per-variable bound of `variable_errors` is infinite
+    where the exponents give no bound.
 
     Attributes:
         kind: Default `"gaussian"`, the only accepted value. Initial-state identifier.
         center: Required. Finite center coordinate of each variable, in the Problem's
             variable order and the coordinates of the solved Problem, which are unit
             coordinates for a search-model refinement level.
-        widths: Required. Positive finite width sigma of each variable, in the same
-            coordinates.
+        widths: Required. Positive finite width sigma of each variable, in the
+            coordinates of `center`.
 
     Raises:
         ValueError: If `center` is empty or `center` and `widths` differ in length.

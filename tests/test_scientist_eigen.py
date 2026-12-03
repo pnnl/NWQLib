@@ -196,7 +196,9 @@ def test_adapt_commutator_actual_decision_and_reanalysis():
     plan = method.plan(
         p, output=p.default_output(), execution="quantum", shots=None, rng=RandomStreams(3)
     )
-    assert plan.reconstruction.pool[0].commutator.rows() == (("X", 2.0),)
+    from test_adapt_primary import commutator_rows
+
+    assert commutator_rows(plan, 0) == (("X", 2.0),)
     run = Run(plan)
     method.prepare(plan, run=run)
     assert not run.trace.events

@@ -34,6 +34,14 @@ epsilon/2, and the Gauss panels make the ATAP Theorem 19.3 quadrature bound
 at most epsilon/2. These two numbers bound only the kernel-integral and k-quadrature
 components of the operator error. They are not a bound on the physical
 solution error, which solution_error_budget assembles from further stages.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary
+    dynamics with near-optimal dependence on all parameters. Communications in
+    Mathematical Physics, 407(1), 19. arXiv:2312.03916v2
 """
 
 from __future__ import annotations
@@ -229,9 +237,20 @@ class LCHSQuadraturePlan:
     `LCHSCoefficientPlan.quadrature` holds it. The chosen quadrature rule
     builds it, except for the exact unitary reduction of an exactly zero L,
     whose one-node rule LCHS builds directly. The fields are read-only.
+
+    An address slot is one computational basis state of the address register
+    of the linear combination of unitaries (LCU), and slots without a branch
+    carry zero coefficient.
+
     The component bounds cover only the error components of the chosen
     kernel-quadrature pair. They are not a bound on state preparation,
     Hamiltonian synthesis or total physical output.
+
+    `kernel_values`. The tanh-sinh rule evaluates the Apel–Berntson phase
+    from its parameter xi_n, because an evaluation at the rounded node k_n
+    loses that phase near the endpoints ±R. For an
+    LCHSDiscreteWeightArtifact the kernel values are its complex weights,
+    and the base weights are one.
 
     Attributes:
         nodes: Ordered real k values for the mathematical quadrature, without the
@@ -244,9 +263,10 @@ class LCHSQuadraturePlan:
             grid (zero for the exact unitary reduction). In composite Gauss, K
             specifies the panel interval [-K, K]. The Gauss nodes are interior.
         interval_count_each_side: Gauss panel count on each side of zero. The symmetric
-            uniform rule uses its integer half-range J, tanh-sinh its half-range
-            N, and signed, discrete-weight and unitary rules use zero.
-        node_count: Gauss-Legendre points per panel for composite Gauss. Total points
+            uniform rule uses its integer half-range J, and tanh-sinh uses its
+            half-range N. The signed, discrete-weight and unitary rules use
+            zero.
+        node_count: Gauss–Legendre points per panel for composite Gauss. Total points
             for the signed, symmetric-uniform, tanh-sinh and discrete-weight
             rules, and one for unitary reduction.
         node_order: Description of the node-to-address ordering, including
@@ -259,8 +279,9 @@ class LCHSQuadraturePlan:
             reports. An LCU circuit may need further address slots to reach a
             power-of-two total, even when this value is ``0``.
         approximate_lchs_error_bound: Available kernel-integral approximation bound.
-            For the default Eq.(7) pair this is the finite-cutoff tail bound. None
-            means unavailable, while unitary reduction has an algebraic zero.
+            For the default pair, with the kernel of An et al. (2026),
+            Eq. (7), this is the finite-cutoff tail bound. None means
+            unavailable, while unitary reduction has an algebraic zero.
         quadrature_error_bound: Finite bound on the quadrature component of the
             error, under the assumptions of the chosen kernel and quadrature
             rule. ``None`` means that this bound is unavailable, not that
@@ -270,13 +291,9 @@ class LCHSQuadraturePlan:
             for rules without Gauss panels, including the exact single-unitary
             reduction.
         kernel_values: Default ``None``. Kernel factor of each node, in node
-            order, when the rule determines it together with the node. The
-            tanh-sinh rule evaluates the Apel-Berntson phase from its
-            parameter xi_n, because an evaluation at the rounded node k_n
-            loses that phase near the endpoints ±R. For an
-            LCHSDiscreteWeightArtifact these are its complex weights, and the
-            base weights are one. A read-only complex128 array, or ``None``
-            when the kernel is evaluated at each node k_j.
+            order, when the rule determines it together with the node. A
+            read-only complex128 array, or ``None`` when the kernel is
+            evaluated at each node k_j. See `kernel_values` above.
     """
 
     nodes: np.ndarray
@@ -343,26 +360,29 @@ class LCHSPairCompatibility:
 
     `LCHSCoefficientPlan.compatibility` holds it.
 
+    `unbudgeted_error_stages`. A pair with component bounds gives each
+    bounded component a share of `approx_tol`, and it can name other stages,
+    such as Trotter synthesis or state preparation. A pair on
+    `signed_binary_uniform` bounds neither its kernel nor its k quadrature,
+    so it names those two. The planned construction can separately give a
+    synthesis stage an allowance, as `trotter_error_budgeted` does for each
+    node. A planned construction that has its own bound for such a stage
+    still reports that bound.
+
     Attributes:
         allowed: Whether this kernel and quadrature combination may be
             chosen.
         certificate_status: Status of the pair's component bounds, one of
-            certified, uncertified, rejected or incomplete, or exact_algebraic
-            for the unitary reduction that needs no k integral.
-            None of these by itself certifies a complete physical solution.
+            `"certified"`, `"uncertified"`, `"rejected"` or `"incomplete"`,
+            or `"exact_algebraic"` for the unitary reduction that needs no k
+            integral. None of these by itself certifies a complete physical
+            solution.
         reason: Explanation of the domain in which the pair is allowed, or of
             why its guarantee is absent or rejected.
         unbudgeted_error_stages: Named approximation stages that receive no
-            share of `approx_tol` from this pair. A pair with
-            component bounds gives each bounded component a share, and it can
-            name other stages, such as Trotter synthesis or state preparation.
-            A pair on `signed_binary_uniform` bounds neither its kernel nor its
-            k quadrature, so it names those two. The planned construction can
-            separately give a synthesis stage an allowance, as
-            `trotter_error_budgeted` does for each node. The tuple is not a
-            complete list: an empty tuple does not mean that every other stage
-            has an allowance. A planned construction that has its own bound for
-            such a stage still reports that bound.
+            share of `approx_tol` from this pair. The tuple is not a complete
+            list. An empty tuple does not mean that every other stage has an
+            allowance. See `unbudgeted_error_stages` above.
     """
 
     allowed: bool
@@ -379,6 +399,25 @@ class LCHSCoefficientPlan:
     returns it. The finite sum is `sum_j c_j exp(-i T (k_j L + H)) u0`
     over the `nodes` k_j and `coefficients` c_j. The fields below are
     read-only.
+
+    `derived_parameters`. Each error component of the pair records its
+    allowance there as `allowance_<component>`. The allowance is the
+    explicit `component_allowances`, or by default the share of `epsilon`
+    that `LCHSProblemContext` states. A problem without a source also
+    records there the factor `homogeneous_coefficient_compensation` applied
+    to its coefficients.
+
+    `recovery_exponent`. For a problem without a source, the power of two
+    `2**e` that the physical recovery carries has the exponent
+    `e = e' - 1 - k`, with s the signed shift, `e'` the binary exponent of
+    `exp(s*T)`, about `floor(s*T/ln 2) + 1`, and `k` (0 to 52) the exact
+    power of two that lifts every nonzero real and imaginary part of the raw
+    table into the normal binary64 range.
+
+    The coefficients then carry the factor `exp(s*T)*2**-e`, between 1 and
+    `2**53`, so none underflows under strong known decay and their
+    magnitudes and phases keep binary64 relative precision. For a table
+    without subnormal parts, `e` is `0` when `exp(s*T)` lies in [1, 2).
 
     Attributes:
         requested_lchs_kernel: Kernel choice as given, showing which
@@ -398,23 +437,18 @@ class LCHSCoefficientPlan:
         derived_parameters: Quantities derived for the pair, such as the
             Low–Somma `gamma`, `R`, `h` and `J`, the Apel–Berntson `mu`,
             `R`, `Delta`, `eta`, `h`, `N` and component bounds, or the
-            support and residual terms of a discrete-weight artifact.
-            Each error component of the pair records its allowance here as
-            `allowance_<component>`: the explicit `component_allowances`,
-            or by default the share of `epsilon` that `LCHSProblemContext`
-            states. A problem without a source also records here the factor
-            `homogeneous_coefficient_compensation` applied to its
-            coefficients.
+            support and residual terms of a discrete-weight artifact. See
+            `derived_parameters` above.
         nodes: Ordered real k values, as in `quadrature`, as a read-only
             float64 array.
         base_weights: Integration weights before multiplication by the
             kernel, as a read-only float64 array.
         coefficients: Complex coefficients in node order, as a read-only
-            complex128 array. A provider table
-            holds the raw coefficients c_j. For a problem without a source
-            they are `exp(s*T)*c_j*exp(i*phi_j)` for the signed shift s and
-            any extracted scalar phase phi_j, divided by
-            `2**recovery_exponent`, and the physical recovery carries
+            complex128 array. The table of the kernel and quadrature rules
+            holds the raw coefficients c_j. For a problem without a source,
+            the stored coefficients are `exp(s*T)*c_j*exp(i*phi_j)` for the
+            signed shift s and any extracted scalar phase phi_j, divided by
+            `2**recovery_exponent`. The physical recovery carries
             `2**recovery_exponent`. Their phases are applied in the SELECT
             circuit.
         coefficient_l1_norm: `sum_j |c_j|`, the normalization of the
@@ -425,25 +459,18 @@ class LCHSCoefficientPlan:
             cutoff tail for the default kernel) and `quadrature_error_bound`,
             each for a unit input before PSD growth. `None` means
             unavailable, not zero.
-        compatibility: Pair status, `certificate_status` `"certified"`,
-            `"uncertified"`, `"incomplete"` or `"exact_algebraic"` for the
-            zero-L reduction, with its `reason` and `unbudgeted_error_stages`.
-            None of these alone certifies a complete physical solution.
-        mps_decomposition: Attached TT-SVD (MPS) decomposition of the
-            normalized, padded coefficient-state amplitudes, or `None`.
-            `decompose_mps` reuses it only for the same tensor ordering and
-            truncation settings.
+        compatibility: Pair status, with its `certificate_status`
+            (`"certified"`, `"uncertified"`, `"incomplete"`, or
+            `"exact_algebraic"` for the zero-L reduction), its `reason` and
+            its `unbudgeted_error_stages`. None of these alone certifies a
+            complete physical solution.
+        mps_decomposition: Stored TT-SVD (MPS) decomposition of the
+            normalized, padded coefficient-state amplitudes, or `None`. The
+            function `decompose_mps` reuses it only for the same
+            tensor ordering and truncation settings.
         recovery_exponent: Default `0`. The power of two `2**e` that the
-            physical recovery carries outside `coefficients`. For a problem
-            without a source, `e = e' - 1 - k`, with `e'` the binary exponent
-            of `exp(s*T)`, about `floor(s*T/ln 2) + 1`, and `k` (0 to 52) the
-            exact power of two that lifts every nonzero real and imaginary
-            part of the raw table into the normal binary64 range. The
-            coefficients then carry the factor `exp(s*T)*2**-e`, between 1
-            and `2**53`, so none underflows under strong known decay and
-            their magnitudes and phases keep binary64 relative precision.
-            For a table without subnormal parts, `e` is `0` when `exp(s*T)`
-            lies in [1, 2).
+            physical recovery carries outside `coefficients`. See
+            `recovery_exponent` above.
     """
 
     requested_lchs_kernel: ProviderConfig
@@ -475,9 +502,9 @@ class LCHSCoefficientPlan:
 
         alpha is `coefficient_l1_norm`, and the array length is the next
         power of two at or above `len(coefficients)`. The complex phases of
-        c_j are not in this state. The SELECT circuit applies them (An,
-        Childs and Lin, arXiv:2312.03916v2, Lemma 24, Eq. (178), with the
-        phases moved from the two preparation oracles into SELECT).
+        c_j are not in this state. The SELECT circuit applies them
+        (An et al. (2026), Lemma 24, Eq. (178)), with the phases moved from
+        the two preparation oracles of that lemma into SELECT.
 
         Args:
             max_bytes (int | None): Default `None`, the physical memory of this
@@ -507,7 +534,7 @@ class LCHSCoefficientPlan:
                       max_bytes=None, max_svd_work=None):
         """Return the TT-SVD (MPS) decomposition of the `prep_amplitudes` tensor.
 
-        An attached or supplied decomposition is reused only when it was made
+        A stored or supplied decomposition is reused only when it was made
         from this exact normalized tensor with the same `max_bond_dim` and
         `threshold`. Otherwise a new TT-SVD runs under `max_bytes` and
         `max_svd_work`. No LCHS solve or circuit is run.
@@ -517,7 +544,7 @@ class LCHSCoefficientPlan:
                 dimension. `None` means no limit.
             threshold (float): Singular-value truncation threshold.
             reuse (MPSDecomposition | None): Decomposition to reuse instead
-                of the attached `mps_decomposition`.
+                of the stored `mps_decomposition`.
             max_bytes (int | None): Default `None`, the physical memory of this
                 computer. Upper limit on the known arrays.
             max_svd_work (int | None): Default `None`, no limit. Upper limit
@@ -1177,7 +1204,7 @@ _APEL_ROUNDING_TRIES = 64
 # j = 1.._APEL_STRIP_FRACTIONS-1. Each try is one scalar inversion of the
 # step and truncation bounds. The resolution of this set is a working
 # choice, not a tuned optimum.
-# ponytail: fixed strip fractions; a bounded scalar minimization of the node count over eta would find its optimum.
+# shortcut: fixed strip fractions; a bounded scalar minimization of the node count over eta would find its optimum.
 _APEL_STRIP_FRACTIONS = 16
 # Scalar work units charged per radius bisection step and per strip width tried.
 _APEL_SCALAR_STEP_WORK = 32
@@ -1935,7 +1962,7 @@ def _resolve_apel_pair_profile(
 
 def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float | None = None,
                alpha_a: float | None = None, max_quadrature_work: int | None) -> dict[str, Any]:
-    """Propose one Apel-Berntson radius R from the p = 2 stationary relation of KK6, or say why none is generated.
+    """Propose one Apel-Berntson radius R from the p = 2 stationary relations below, or say why none is generated.
 
     The proposal is a heuristic finite candidate for provider enumeration
     (`selection.provider_frontier`): the fixed-R kernel at the returned R is
@@ -1944,12 +1971,12 @@ def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float 
     unique root, a p = 4 result or an enclosure of the root.
 
     With mu = (2/pi) atan R, L(mu) = log((1-mu)/epsilon_c), Delta = L/mu and
-    beta_R = mu exp((1-mu) Delta) (KK5, `_apel_radius`), the continuous mass
+    beta_R = mu exp((1-mu) Delta) (`_apel_radius`), the continuous mass
     satisfies d log(beta_R)/dmu = -L/mu**2, because L' = -1/(1-mu) cancels the
     1/mu terms, so d log(beta_R)/dR = -2L/[pi (1+R**2) mu**2]. Two leading-cost
     surrogates of the coherent route's query normalization use it:
 
-    - Separate parts (K1): J_sep(R) = (a R + b) beta_R**2 with a = alpha_L > 0
+    - Separate parts: J_sep(R) = (a R + b) beta_R**2 with a = alpha_L > 0
       and b = alpha_H >= 0 the query normalizations of the actual compiled
       children (`joint.access_summary(child).alpha`, not a target norm). The
       joint owner normalizes by lambda_q (lambda_k alpha_L + alpha_H); omitting
@@ -1958,14 +1985,29 @@ def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float 
       the Apel nonuniform table lambda_k = max|k_j| <= R). The stationary
       condition d log J_sep/dR = 0 is the zero of
       g_sep(mu) = L - pi mu**2 (1+R**2) a / [4 (a R + b)].
-    - Single A (K2): HermitianPart[(k - i) A_0] = k L_0 + H_0, and the
+    - Single A: HermitianPart[(k - i) A_0] = k L_0 + H_0, and the
       single-A generator (`plan_single_a_generator`) has alpha_S =
       lambda_q r alpha_A with r = hypot(max|k_j|, 1), so the surrogate is
       J_A(R) = alpha_A sqrt(1+R**2) beta_R**2. Its stationary condition is
       the zero of g_A(mu) = L - (pi/4) mu**2 R; the positive alpha_A cancels
       but must be the known query normalization of the supplied encoding.
 
-    Existence (K3): for 0 < epsilon_c < 1 and U = 1 - epsilon_c, L > 0 on
+    The exponent p: both surrogates are the p = 2 case of a leading cost
+    with factor beta_R**p, where p = 2 is rejection acquisition and p = 1
+    applies only where an actual amplitude-amplification contract holds. For
+    the separate-parts cost (a R + b) beta_R**p with a = alpha_L >= 0 and
+    b = alpha_H >= 0, an interior stationary point satisfies
+
+        log((1-mu)/epsilon_c) = pi mu**2 (1+R**2) a / [2 p (a R + b)],
+
+    which at p = 2 is g_sep = 0; the single-A form replaces (a R + b) by
+    alpha_A sqrt(1+R**2) before differentiating. The relation only generates
+    a targeted scalar proposal. It does not show that the complete objective,
+    with node count, degree rounding, PREP and workspace, is convex or
+    globally minimal there. A p = 4 result would be a stationary point of
+    the Gamma**4 range law of an accuracy request, which is not claimed.
+
+    Existence: for 0 < epsilon_c < 1 and U = 1 - epsilon_c, L > 0 on
     0 < mu < U. As mu -> 0+, L -> log(1/epsilon_c) > 0 while the subtracted
     term is O(mu**2) for b > 0, mu/2 + o(mu) for b = 0 and O(mu**3) for
     single A. As mu -> U-, L -> 0 while the subtracted term stays strictly
@@ -1975,7 +2017,7 @@ def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float 
     their exact shortcuts; neither generates a proposal. An unknown or
     nonpositive normalization is not treated as zero: no proposal.
 
-    Procedure (K3, binary64 numerical evidence only): bisect on (0, U),
+    Procedure (binary64 numerical evidence only): bisect on (0, U),
     never evaluating the limiting endpoints. Each midpoint visit, including
     a domain shrink where the rounded L is not positive and a failing
     evaluation, is charged the 32 scalar units of an Apel radius step
@@ -2029,7 +2071,7 @@ def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float 
         if alpha_a is None or not (isfinite(alpha_a) and alpha_a > 0):
             return refused(f"single-A query normalization alpha_A={alpha_a!r} is not a known positive value")
     else:
-        raise ValueError(f"KK6 form must be 'separate_parts' or 'single_a', not {form!r}")
+        raise ValueError(f"kk6_radius form must be 'separate_parts' or 'single_a', not {form!r}")
     if not 0.0 < epsilon_c < 1.0:
         return refused(f"continuous allowance epsilon_c={epsilon_c!r} is not in (0, 1)")
     lower, upper = 0.0, 1.0 - epsilon_c
@@ -2041,7 +2083,7 @@ def kk6_radius(epsilon_c: float, *, form: str, a: float | None = None, b: float 
     def charge(step):
         need = record["work_units"] + _APEL_SCALAR_STEP_WORK
         if exceeds(need, max_quadrature_work):
-            raise ResourceLimitError(f"the KK6 radius search needs at least {need} work units for {step}, exceeding "
+            raise ResourceLimitError(f"the kk6_radius search needs at least {need} work units for {step}, exceeding "
                                      f"LCHS.max_quadrature_work={max_quadrature_work}")
         record["work_units"] = need
 
@@ -2325,7 +2367,7 @@ def _resolve_coefficient_context(
     are used after the support and allowance checks of the artifact rule.
     Nothing here solves an optimization or reevaluates its residual.
 
-    `free_half_width` is the free uniform grid of PLAN M3 for the Low–Somma
+    `free_half_width` is the free uniform grid for the Low–Somma
     pair, which provider enumeration (`selection.provider_frontier`) uses:
     J' at least the profile's J and h = R/J'. Then h <= R/J <= h_max, so the
     Theorem 3 condition and the recorded component caps still hold, with the
@@ -2803,9 +2845,12 @@ def resolve_lchs_coefficient_plan(problem_or_plan, *, lchs_kernel=None, k_quadra
     `sum_j c_j exp(-i T (k_j L + H)) u0`, with L after any PSD shift, from
     the given kernel, quadrature and tolerance. It builds no SELECT circuit
     or QSP phases, computes no output vector and runs nothing on a backend.
+
     For a Plan made by `plan(problem, method=LCHS(...))`, it returns the
     table that the Plan executes, so an analysis of the coefficient tensor
-    always describes those coefficients. Call `decompose_mps` on the result
+    always describes those coefficients.
+
+    Call `decompose_mps` on the result
     to study the MPS compression of the coefficient state, as in the
     [coefficient MPS analysis](../../algorithms/lchs.md#coefficient-mps-analysis)
     of the LCHS guide.

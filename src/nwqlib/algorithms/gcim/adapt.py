@@ -1,6 +1,19 @@
 """The ADAPT Method: pool checks, the parameterized construction that every query reuses, and the generator compiler plans.
 
 The ADAPT iteration itself is ``adapt_acquisition.drive_adapt``.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Grimsley, H. R., Economou, S. E., Barnes, E., & Mayhall, N. J. (2019). An adaptive
+    variational algorithm for exact molecular simulations on a quantum computer. Nature
+    Communications, 10(1), 3007. arXiv:1812.11173v2 doi:10.1038/s41467-019-10988-2
+
+    Zheng, M., Peng, B., Li, A., Yang, X., & Kowalski, K. (2024). Unleashed from
+    constrained optimization: quantum computing for quantum chemistry employing
+    generator coordinate inspired method. npj Quantum Information, 10, 127.
+    arXiv:2312.07691v3 doi:10.1038/s41534-024-00916-8
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds
@@ -14,6 +27,7 @@ from nwqlib.algorithms._eigen_inputs import (
     eigen_operator,
     eigen_state,
     preparation_requirements,
+    require_eigenproblem,
 )
 from nwqlib.algorithms._eigen_support import eigen_error_model
 from nwqlib.blocks import SelectedBlock, SelectedConstruction
@@ -67,13 +81,12 @@ from .adapt_inputs import (
     prepare_adapt_inputs,
 )
 from .adapt_records import (
+    AdaptCommutatorTable,
     AdaptReconstruction,
     ADAPTResult,
-    active_screen_labels,
     chain,
     energy_labels,
     label_cache,
-    screen_labels,
 )
 from .fixed_basis import (
     PencilAcquisition,
@@ -731,7 +744,7 @@ def _construction(inputs, reference, method, length, compiler_plans, slot_bound,
                         if name == "pair" and not shots
                         else _shared_readout(inputs.hamiltonian.reference.identity,
                                              [c for _, c in inputs.nonidentity], q,
-                                             screen_labels(inputs.members, inputs.cache))
+                                             () if inputs.commutators is None else inputs.commutators.labels())
                         if name == "screen" and not shots
                         else ReadoutDetails(
                             labels=() if shots else ("I" * q + "Z" if name == "pair" else "I" * q,)
@@ -795,98 +808,132 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
 
     Pass it as `ADAPT(basis_growth=BoundedRitzGrowth(max_chain_length=...))`.
     The basis is then an explicit list of chains instead of the reference,
-    single-generator states and products of the default ADAPT-GCiM basis. A
-    chain of generators `A_{g_1}, ..., A_{g_k}` of the pool is the state
+    single-generator states and products of the default ADAPT-GCiM basis.
+
+    A chain of generators `A_{g_1}, ..., A_{g_k}` of the pool is the state
     `exp(theta A_{g_k}) ... exp(theta A_{g_1})|ref>` at ADAPT's fixed angle
-    `theta`, and the basis starts with the reference alone. Each round
-    extends a parent chain of the basis by one generator. The parents are
-    the reference and the `parent_window - 1` chains added last. A round
-    visits them in turn, repeatedly, in order of basis position, starting
-    after the parent whose extension the previous round examined last, and
-    each visit extends a parent by its next pool generator, so each parent
-    continues through the pool in pool order. A generator may occur more than
-    once in a chain, also twice in a row, and every occurrence counts
-    toward `max_chain_length` and the cost. A chain equal to one already in
-    the basis is not considered again.
+    `theta`, and the basis starts with the reference alone.
 
-    A round examines extensions until `candidates_per_round` of them are
-    new to the basis and within `basis_depth_limit`, `max_candidate_scans`
-    have been examined or no parent has a generator left. For each such
-    extension v it obtains the matrix elements of v with every basis state
-    and with itself and computes its score when v passes
-    `independence_cutoff`, or with shots the sampled eligibility rule
-    below, then adds the extension with the largest score,
-    the earliest examined one among equal scores. The enlarged basis is
-    solved with ADAPT's `overlap_cutoff` before the next round. With b
-    basis states a round therefore obtains the matrix
-    elements of at most `candidates_per_round * (b + 1)` new pairs of
-    states. The extensions that are not added stay in the Run's counted
-    work and saved observations. No coherent Ritz state is prepared, no
-    full-space residual is computed and no angle is optimized.
+    Each round extends a parent chain of the basis by one generator. The
+    parents are the reference and the `parent_window - 1` chains added last.
+    A round visits them in turn, repeatedly, in order of basis position,
+    starting after the parent whose extension the previous round examined
+    last. Each visit extends a parent by its next pool generator, so each
+    parent continues through the pool in pool order.
 
-    The score uses the current lowest Ritz value E and Ritz state psi of
-    the solved basis. Let q be the normalized part of v outside the kept
-    overlap subspace, the span of the overlap directions that the solve
-    keeps above `overlap_cutoff`, and `eta` its squared norm before
+    A generator may occur more than once in a chain, also twice in a row,
+    and every occurrence counts toward `max_chain_length` and the cost. A
+    chain equal to one already in the basis is not considered again.
+
+    A round examines extensions until one of these holds:
+
+    - `candidates_per_round` of them are new to the basis and within
+      `basis_depth_limit`
+    - `max_candidate_scans` have been examined
+    - no parent has a generator left
+
+    For each examined extension v that is new to the basis and within
+    `basis_depth_limit`, the round obtains the matrix elements of v with
+    every basis state and with itself. It computes the score of v when v
+    passes `independence_cutoff` or, with shots, when v passes the sampled
+    eligibility rule described below. The round then adds the extension
+    with the largest score, the earliest examined one among equal scores.
+    The enlarged basis is solved with ADAPT's `overlap_cutoff` before the
+    next round.
+
+    With b basis states, a round therefore obtains the matrix elements of
+    at most `candidates_per_round * (b + 1)` new pairs of states. The work
+    of the extensions that are not added stays counted in the
+    [Run](../../glossary.md#run), and their observations stay saved in it.
+    No coherent Ritz state is prepared, no full-space residual is computed
+    and no angle is optimized.
+
+    **Score.** The score uses the current lowest Ritz value E and Ritz
+    state psi of the solved basis. Let q be the normalized part of v outside
+    the kept overlap subspace, the span of the overlap directions that the
+    solve keeps above `overlap_cutoff`, and `eta` its squared norm before
     normalization. With `delta = <q|A|q> - E` and `rho = |<q|A - E|psi>|`,
     the score is `(sqrt(delta**2 + 4 rho**2) - delta)/2`, the amount by
     which the lowest eigenvalue of A projected on psi and q lies below E.
+
     Projecting on the kept subspace together with q gives a lowest value at
     or below that eigenvalue, so the score is a lower bound on the energy
     decrease that an exact solve of the kept subspace together with q would
-    give. It is not a prediction of the next round's
-    energy, because the solve of the enlarged basis keeps its own subspace,
-    and it does not rank extensions by the energy of that solve. A score of
-    zero does not show that an extension cannot lower the energy: an
-    extension coupled only to an excited Ritz state has `rho = 0`, while
-    adding it can lower the lowest Ritz value. The score uses the
-    Hamiltonian without its identity coefficient, so a large constant term
-    cannot round it away. `ADAPTResult.history` records the examined
-    extensions of each round with their reasons, scores, `eta`, `rho` and
-    `delta`, and the energy decrease and kept overlap rank that each solve
-    actually gave, without clipping a rise. The
+    give.
+
+    The score is not a prediction of the next round's energy, because the
+    solve of the enlarged basis keeps its own subspace, and it does not rank
+    extensions by the energy of that solve. A score of zero does not show
+    that an extension cannot lower the energy.
+
+    For example, an extension coupled only to an excited Ritz state has
+    `rho = 0`, while adding it can lower the lowest Ritz value.
+
+    The score uses the Hamiltonian without its identity coefficient, so a
+    large constant term cannot round it away.
+
+    `ADAPTResult.history` records the examined extensions of each round with
+    their reasons, scores, `eta`, `rho` and `delta`. It also records the
+    energy decrease and kept overlap rank that each solve actually gave,
+    without clipping a rise. The
     [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth) works
     through an example.
 
-    With shots, the score divides sampled matrix elements by `sqrt(eta)`
-    and `eta`, which can enlarge their sampling noise without bound, so an
-    evaluated extension is scored only when it passes a sampled
-    eligibility rule. The rule reads the sample-mean variances of the
-    measured overlaps between the current basis states and between them
-    and the extension, and takes for each measured real or imaginary part
-    the larger of its variance and `1/(N + 1)**2` for its N shots, so that
-    a part whose outcomes were all equal still counts as noisy. With the
-    fixed multiplier k = 3 it forms a first-order spread `sigma` of the
-    estimated `eta`, the ratio `epsilon` of the noise scale of the current
-    overlap matrix to its smallest kept eigenvalue, and a second-order
-    term. An extension passes the rule when `epsilon < 1/2` and the margin,
-    the estimated `eta` minus `k sigma` and that term, exceeds
-    `independence_cutoff`. The rule is empirical and conditional on
-    independently measured settings. It is neither a confidence interval
-    nor a proof that the extension is independent, and an extension that
-    fails it has not been shown to depend on the basis. It uses only the
-    measured data and adds no shot. It does not control the noise of the
-    Hamiltonian elements or of the current Ritz pair, so the score of an
-    extension that passes is a raw estimate, not a validated energy
-    decrease, and the round ranks these extensions by it as with exact
-    elements. More basis states and a smaller kept overlap eigenvalue
-    enlarge `epsilon`. As a rough planning estimate, not a recommendation,
-    overlap variances near 1/N per part need N above
-    `36(b - 1)/lambda**2` shots per setting for `epsilon < 1/2` with b
-    basis states, real parts only and smallest kept eigenvalue lambda, and
-    `72(b - 1)/lambda**2` with both parts, for example 540 for b = 16,
-    lambda = 1 and real parts only. Each
-    extension's margin still decides whether it is scored. Sampled bounded
-    growth reads these variances from the overlap settings of grouped
-    measurement and is implemented for that measurement only, so planning
-    raises `ValueError` for shots with a requested
+    **Sampled eligibility rule.** With shots, the score divides sampled
+    matrix elements by `sqrt(eta)` and `eta`, which can enlarge their
+    sampling noise without bound. An evaluated extension is therefore
+    scored only when it passes a sampled eligibility rule.
+
+    The rule reads the sample-mean variances of the measured overlaps
+    between the current basis states and between them and the extension.
+    For each measured real or imaginary part, it takes the larger of its
+    variance and `1/(N + 1)**2` for its N shots, so that a part whose
+    outcomes were all equal still counts as noisy.
+
+    With the fixed multiplier k = 3, the rule forms these quantities:
+
+    - a first-order spread `sigma` of the estimated `eta`
+    - the ratio `epsilon` of the noise scale of the current overlap matrix
+      to its smallest kept eigenvalue
+    - a second-order term
+
+    An extension passes the rule when `epsilon < 1/2` and the margin, the
+    estimated `eta` minus `k sigma` and the second-order term, exceeds
+    `independence_cutoff`.
+
+    The rule is empirical and conditional on independently measured
+    settings. It is neither a confidence interval nor a proof that the
+    extension is independent, and an extension that fails it has not been
+    shown to depend on the basis. It uses only the measured data and adds
+    no shot.
+
+    The rule does not control the noise of the Hamiltonian elements or of
+    the current Ritz pair. The score of an extension that passes is
+    therefore a raw estimate, not a validated energy decrease, and the
+    round ranks these extensions by it as with exact elements.
+
+    More basis states and a smaller kept overlap eigenvalue enlarge
+    `epsilon`. As a rough planning estimate, not a recommendation, overlap
+    variances near 1/N per part need N above `36(b - 1)/lambda**2` shots per
+    setting for `epsilon < 1/2`, with b basis states, real parts only and
+    smallest kept eigenvalue lambda. With both parts, the estimate is
+    `72(b - 1)/lambda**2`. Each extension's margin still decides whether it
+    is scored.
+
+    For example, `36(b - 1)/lambda**2` is 540 for b = 16, lambda = 1 and
+    real parts only.
+
+    Bounded Ritz growth with shots reads these variances from the overlap
+    settings of grouped measurement and is implemented for that measurement
+    only. Planning therefore raises `ValueError` for shots with a requested
     `matrix_measurement="termwise"`.
 
-    These operational limits end the growth, given in
-    `ADAPTResult.stop_reason`:
+    **Stop reasons.** These operational limits end the growth and are given
+    in `ADAPTResult.stop_reason`:
 
-    - `constant_hamiltonian` after the reference, when the Problem's operator
-      is a multiple of the identity, so that every state has the same energy.
+    - `constant_hamiltonian` after the reference, when the operator of the
+      [Problem](../../glossary.md#problem) is a multiple of the identity,
+      so that every state has the same energy.
     - `max_basis_size` once the basis holds that many states, or
       `max_iterations` once that many chains have been added.
     - `flat_counter`: consecutive energy changes below
@@ -911,29 +958,72 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
     precedence over `parent_window_exhausted`, and that over
     `candidate_scans_exhausted`. Each reason describes only the extensions
     that were examined. None of them shows that the energy has converged or
-    reached a requested accuracy. Without shots, a solve that keeps no
-    overlap direction also stops the run with `no_usable_overlap_subspace`.
-    With shots, a solve that the eigensolver rejects, including one that
-    keeps no overlap direction, stops it with `invalid_sampled_evidence`.
-    Execution states of `ADAPTResult.stop_reason` such as `pending_acquisition`,
-    `cancelled` and `native_depth_refused` remain possible.
+    reached a requested accuracy.
+
+    Without shots, a solve that keeps no overlap direction also stops the
+    run with `no_usable_overlap_subspace`. With shots, a solve that the
+    eigensolver rejects, including one that keeps no overlap direction,
+    stops it with `invalid_sampled_evidence`. Execution states of
+    `ADAPTResult.stop_reason` such as `pending_acquisition`, `cancelled` and
+    `native_depth_refused` remain possible, as
+    [`ADAPTResult`][nwqlib.algorithms.gcim.adapt_records.ADAPTResult]
+    describes.
+
+    `candidates_per_round`. With `candidates_per_round=1`, a round ends the
+    growth in these cases:
+
+    - Without shots, its only evaluated extension does not pass
+      `independence_cutoff` with a finite score, and the growth ends with
+      `no_admissible_candidate`.
+    - With shots, its only evaluated extension fails the sampled
+      eligibility rule, and the growth ends with `noise_inconclusive`.
+    - With shots, its only evaluated extension passes the rule without a
+      finite score, and the growth ends with `no_admissible_candidate`.
+
+    The [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth)
+    describes an adjacent repeat of a generator with `A**2 = -I`, for which
+    the growth can end in one of these ways.
+
+    `basis_depth_limit`. The CX count bound of an extension is the sum of
+    the CX counts of the reference preparation and of every generator
+    occurrence of the chain. Each occurrence is decomposed into one-qubit
+    gates and CX before routing, with no cancellation, so the sum bounds the
+    CX depth of the chain's preparation.
+
+    An occupation or product reference counts 0. Every direct vector on q
+    qubits counts `2(2**q - 2)` without reading its amplitudes, a
+    computational basis state given as a vector included. A direct
+    reference can therefore be rejected although its actual circuit is
+    shallower.
+
+    Planning raises `ResourceLimitError` if the reference has no CX count
+    (a supplied circuit or matrix-product state) or if its count exceeds D.
+    Requesting this circuit-depth limit with classical execution raises
+    `ValueError`.
+
+    The counts are read from the generator circuits that quantum execution
+    builds, so the limit is supported for quantum execution only. Classical
+    bounded growth without a limit is unaffected. A generator circuit is
+    built, and its instructions are read, when one of its extensions is
+    first examined. An extension whose generator circuit contains an
+    instruction without a known CX count is excluded, as is one above D.
+
+    The limit changes the trial space. It is not the native two-qubit depth
+    of the executed circuits, whose pair constructions, readout and routing
+    add depth, and which `ADAPT.max_2q_depth` checks.
+
+    `independence_cutoff`. On its own this floor is no guard against
+    sampling noise, so with shots the margin of the sampled eligibility rule
+    must exceed it instead.
 
     Attributes:
         parent_window: Default `4`, positive. Number of parent chains of a
             round: the reference and at most `parent_window - 1` chains
-            added last. An engineering choice that bounds the work of a
-            round, not a convergence parameter.
+            added last. It is an engineering choice that bounds the work of
+            a round, not a convergence parameter.
         candidates_per_round: Default `4`, positive. Largest number of
             extensions whose matrix elements one round obtains and scores.
-            With 1 and without shots, a round whose only evaluated extension
-            does not pass `independence_cutoff` with a finite score ends the
-            growth with `no_admissible_candidate`. With shots, a round whose
-            only evaluated extension fails the sampled eligibility rule ends
-            the growth with `noise_inconclusive`, and a round whose only
-            evaluated extension passes the rule without a finite score ends
-            the growth with `no_admissible_candidate`. The GCiM guide describes an adjacent
-            repeat of a generator with `A**2 = -I`, for which this can
-            happen.
+            See `candidates_per_round` above.
         max_candidate_scans: Default `256`, positive. Largest number of
             extensions one round examines, including repeated chains and
             extensions excluded by `basis_depth_limit`, which obtain no
@@ -944,39 +1034,17 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
             depth.
         max_basis_size: Default `64`, positive. The growth stops with
             `max_basis_size` when the basis holds this many states, the
-            reference included. An operational limit on the work, not a
-            convergence parameter.
+            reference included. It is an operational limit on the work, not
+            a convergence parameter.
         basis_depth_limit: Default `None`, which sets no limit and adds no
-            work. A nonnegative integer D admits only an extension whose CX
-            count bound is at most D, with D itself admitted. The bound is
-            the sum of the CX counts of the reference preparation and of
-            every generator occurrence of the chain, each lowered to
-            one-qubit gates and CX before routing, with no cancellation, so
-            it bounds the CX depth of the chain's preparation. An occupation
-            or product reference counts 0 and every direct vector on q
-            qubits `2(2**q - 2)`, a computational basis state given as a
-            vector included, without reading its amplitudes, so a direct
-            reference can be refused although its actual circuit is
-            shallower. Planning raises `ValueError` for a supplied or
-            matrix-product-state reference, whose count is unknown, for a
-            reference above D, and for classical execution. The counts are
-            read from the generator circuits that quantum execution builds,
-            so the limit is supported for quantum execution only, and
-            classical bounded growth without a limit is unaffected. A
-            generator circuit is built and its instructions are read when
-            one of its extensions is first examined. An extension whose
-            generator circuit contains an instruction without a known CX
-            count is excluded, as is one above D. The limit changes the
-            trial space. It is not the native two-qubit depth of the
-            executed circuits, whose pair constructions, readout and routing
-            add depth, and which `ADAPT.max_2q_depth` checks.
+            work. A nonnegative integer D limits the extensions to those
+            whose CX count bound is at most D, with D itself allowed. See
+            `basis_depth_limit` above.
         independence_cutoff: Default `None`, which uses ADAPT's
             `overlap_cutoff` and then requires it to be below 1. Otherwise a
             value in (0, 1). An extension is scored only when `eta`, the
             squared norm of its part outside the kept overlap subspace,
-            exceeds it. On its own this floor is no guard against sampling
-            noise, so with shots the margin of the sampled eligibility rule
-            must exceed it instead.
+            exceeds the cutoff. See `independence_cutoff` above.
     """
 
     parent_window: PositiveInt = 4
@@ -1135,66 +1203,320 @@ def cached_state_vectors(method, length):
 
 
 class ADAPT(Method):
-    """Adaptive GCiM (ADAPT-GCiM) method for the smallest eigenvalue of an `Eigenproblem`.
+    """ADAPT-GCiM method for the smallest eigenvalue of an `Eigenproblem`.
 
-    It grows its trial basis from a pool of generators. Build it with
-    keyword arguments and pass it as `method=`, for example
-    `solve(Eigenproblem(A=H), method=ADAPT(initial_state=psi, pool=generators))`.
-    `initial_state` and `pool` are required. The result is an
+    ADAPT grows its trial basis from a pool of generators. The result is an
     [`ADAPTResult`][nwqlib.algorithms.gcim.adapt_records.ADAPTResult] whose
-    `eigenvalue` is the lowest projected Ritz value in the trial basis the run
-    built.
+    `eigenvalue` is the lowest projected Ritz value in the trial basis the
+    run built.
 
-    The method follows ADAPT-GCiM of Zheng et al., npj Quantum Inf. 10, 127
-    (2024), arXiv:2312.07691v3. Each round screens the current product state
-    with the ADAPT gradient `<[H, A_i]>` of every unselected generator (main
-    text, "Integration of GCiM with ADAPT approach", p. 4, and Grimsley et
-    al. (2019), arXiv:1812.11173v2, Sec. II.B, steps 5-7). The selected
-    generator enters at the fixed angle `theta`, and the basis grows by two
-    states per selection (METHODS, p. 9). A selected generator is not
-    screened again, following the paper's QuGCM `adapt_gcim.py`
-    implementation (commit c5efcb0, lines 303-398), whereas Grimsley et al.
-    step 7 permits reuse in its ADAPT-VQE ansatz. Optimization every
-    `optimize_every_m` selections is the intermittent, truncated optimization
-    of Appendix H, and its extra energy evaluations run through the same Run,
-    the saved execution of the Plan.
+    Build it with keyword arguments and pass it as `method=`, for example
+    `solve(Eigenproblem(A=H), method=ADAPT(initial_state=psi, pool=generators))`.
+    `initial_state` and `pool` are required.
+
+    The method follows ADAPT-GCiM of Zheng et al. (2024). Each round screens
+    the current product state with the ADAPT gradient `<[H, A_i]>` of every
+    unselected generator (Zheng et al. (2024), main text, "Integration of
+    GCiM with ADAPT approach", p. 4, and Grimsley et al. (2019), Sec. II.B,
+    steps 5-7). The selected generator enters at the fixed angle `theta`,
+    and adds one basis state to the reference on the first selection.
+    Each later selection adds two (Zheng et al. (2024),
+    METHODS, p. 9).
+
+    A selected generator is not screened again. This follows the QuGCM
+    implementation that accompanies Zheng et al. (2024),
+    [`adapt_gcim.py`, lines 303-398, at commit c5efcb0](https://github.com/pnnl/QuGCM/blob/c5efcb0171eaed8a51b75b2dff78440a820f903c/ADAPT-GCIM/adapt_gcim.py#L303-L398).
+    Step 7 of Grimsley et al. (2019), by contrast, permits reuse in its
+    ADAPT-VQE ansatz.
+
+    Optimization every `optimize_every_m` selections is the intermittent,
+    truncated optimization of Zheng et al. (2024), Appendix H. Its extra
+    energy evaluations run through the same [Run](../../glossary.md#run),
+    the saved execution of the [Plan](../../glossary.md#plan).
+
     Because the circuits of each round depend on generators selected from
     earlier results, `prepare(plan, settings="all")` is rejected.
 
-    The default flat-counter stop follows METHODS, p. 9, and stops after
-    `T = min(T_auto, T_usr)` consecutive energy changes below
-    `energy_tol`, with `T_auto` equal to `t_auto_fraction`
-    (20%) of the unselected generators and `T_usr = t_user`. Counting starts
-    at the first change from the reference energy. T is recomputed after each
-    selection from the current number of unselected generators, and the run
-    stops as soon as the integer count is at least `ceil(T)`. QuGCM's code
-    instead uses a max rule with 10% and a warmup. With `max_iterations=8` and `t_user=10`, the
-    flat counter can fire only for pools of at most 42 generators. After k
-    selections a pool of P generators has `P - k` unselected members and a
-    flat count of at most k, so the stop needs `k >= 0.2*(P - k)`. The
-    iteration cap is checked first and ends the run at the eighth selection,
-    so `k <= 7` and `P <= 42`. Larger pools reach the iteration cap first
-    unless another stop applies. Every stop, including the gradient-norm
-    floor, is an operational rule, not proof of ground-state accuracy.
+    **Flat-counter stop.** The default flat-counter stop follows
+    Zheng et al. (2024), METHODS, p. 9. It stops the run after
+    `T = min(T_auto, T_usr)` consecutive energy changes below `energy_tol`,
+    where `T_auto` is `t_auto_fraction` (20%) of the unselected generators
+    and `T_usr` is `t_user`. Counting starts at the first change from the
+    reference energy.
+
+    T is recomputed after each selection from the current number of
+    unselected generators, and the run stops as soon as the integer count
+    is at least `ceil(T)`. The QuGCM implementation instead uses a max rule
+    with 10% and a warmup
+    ([GCiM guide](../../algorithms/gcim.md#defaults-and-stopping)).
+
+    For example, with `max_iterations=8` and `t_user=10`, the flat counter
+    can fire only for pools of at most 42 generators.
+    After k selections a pool of P generators has `P - k` unselected members
+    and a flat count of at most k, so the stop needs `k >= 0.2*(P - k)`. The
+    iteration limit is checked first and ends the run at the eighth
+    selection, so `k <= 7` and `P <= 42`. Larger pools reach the iteration
+    limit first unless another stop applies.
+
+    Every stop, including the gradient-norm floor, is an operational rule,
+    not proof of ground-state accuracy.
+
     `result.analyze(overlap_cutoff=...)` solves the saved basis again at
     another cutoff. The [GCiM guide](../../algorithms/gcim.md) describes the
     screening rule, the pools and the stopping rules.
 
-    For a basis of b states, ADAPT by default measures the projected
-    matrices of the current basis with the same joint-state construction
-    and count reduction as `FixedGCIM` for the same ordered states, and
-    each round measures only the pairs of generator chains that no earlier
-    round measured. With shots the default `acquisition` measures
-    grouped joint states, `b**2 G` settings for G qubit-wise commuting
-    groups of Hamiltonian terms, or `b(b+1)G/2` when the processed
-    Hamiltonian, the reference and every pool generator are proved real.
-    One Hadamard test per Pauli term, the comparison construction, is
+    **How matrix elements are obtained.** For a basis of b states, ADAPT by
+    default measures the projected matrices of the current basis with the
+    same joint-state construction and the same reduction of counts as
+    `FixedGCIM` for the same ordered states. Each round measures only the
+    pairs of generator chains that no earlier round measured.
+
+    With shots, the default `acquisition` measures grouped joint states in
+    `b**2 G` [settings](../../glossary.md#setting) for G qubit-wise
+    commuting groups of Hamiltonian terms, or in `b(b+1)G/2` settings when
+    the processed Hamiltonian, the reference and every pool generator are
+    proved real. The processed Hamiltonian is the operator after
+    `pauli_cutoff`.
+
+    The construction with one Hadamard test per Pauli term, used for
+    comparison, is
     `PencilAcquisition(matrix_measurement="termwise", pair_preparation="controlled")`.
     `PencilAcquisition(pair_preparation="vacuum_reference")` and
     `"vacuum_restore"` prepare the same joint states as the default by
-    controlling only the reference preparation, for pools whose generators
-    planning can show, from their Pauli terms, to map the all-zero state to
-    itself up to a phase (`acquisition` below).
+    controlling only the reference preparation. They apply to pools whose
+    generators planning can show, from their Pauli terms, to map the
+    all-zero state to itself up to a phase (see `acquisition` below).
+
+    `gradient_norm_floor`. The run stops when the norm of the pool
+    gradients is at or below the floor. A nonnegative number is used as
+    given, as an absolute value in the unit of H, so convert it with the
+    unit. The value used is `plan.reconstruction.gradient_norm_floor`.
+    Omega, the root-mean-square scale of H, sets the defaults of
+    `gradient_norm_floor`, `energy_tol` and `pauli_cutoff`. It is neither an
+    energy-error bound nor an optimal tolerance, and it can grow with the
+    number of terms.
+
+    `max_iterations`. With exact evaluation and the spin-adapted pool, the
+    H4 chain of the eigenvalue example reaches FCI at the eighth selection,
+    and 10-qubit LiH is then 0.46 mHa above its FCI energy. With
+    `max_iterations=32`, the flat counter stops the H4 run at selection 18
+    and the LiH run at selection 19
+    ([Engineering constants](../../ENGINEERING_CONSTANTS.md)).
+
+    `optimize_rounds_n`. BFGS minimizes the dimensionless `(E - c)/Omega`,
+    with `c` the identity component of H. It stops when every derivative of
+    E in the selected angles is at most `1e-5 Omega` in magnitude, unless an
+    iteration or evaluation limit or a failed line search ends it first.
+    This stationarity heuristic bounds neither the residual nor the
+    ground-energy error. Recorded energies stay in the unit of H.
+
+    `max_products`. A query is one evaluation of gradients, matrix elements
+    or an energy. Before a classical query starts, its reference,
+    generator, Hamiltonian and scalar work are summed and checked, and each
+    later query is checked afresh. Packed Pauli tables are checked once per
+    Plan. The recorded allowance covers a whole query, while the counters
+    record the actions performed after cache reuse.
+
+    `input_conversion`. A classical run keeps a dense or sparse Hamiltonian
+    in its form, padded when needed.
+
+    `pauli_cutoff`. The sum of the removed Hamiltonian magnitudes is
+    `plan.reconstruction.hamiltonian_dropped_l1`, which `print(result)`
+    shows when it is nonzero. Each pool member records the sum of the
+    removed magnitudes of its commutator separately. The value used is
+    `plan.reconstruction.pauli_cutoff`. A classical run of a dense or sparse
+    matrix removes nothing.
+
+    `acquisition`. The processed Hamiltonian is the one measured, the
+    operator after `pauli_cutoff`, whose removed coefficient magnitudes sum
+    to `plan.reconstruction.hamiltonian_dropped_l1`. The structural proof of
+    real quadratures says nothing about the imaginary parts of matrix
+    elements of the original operator.
+
+    With a scalar processed Hamiltonian, the default growth measures
+    nothing, and `quadratures` then has no effect. The same holds for
+    bounded Ritz growth on an original operator that is a multiple of the
+    identity. When an explicit cutoff leaves the scalar, bounded Ritz growth
+    still measures overlaps whenever its basis can hold more than the
+    reference, so its request is resolved as for any Plan that measures.
+
+    `pair_preparation="vacuum_reference"` and `"vacuum_restore"` control
+    only the reference preparation B and run the generator chains without
+    control. They need the exponential of every pool generator, the whole
+    pool and not only the generators a run selects, to map the all-zero
+    state `|vac>` to itself up to a phase. Quantum planning decides this
+    from the generators' Pauli terms by the following
+    [vacuum rule](../../glossary.md#vacuum-rule).
+
+    A generator whose terms commute qualifies when, for each coefficient
+    magnitude and each nonempty set of X/Y positions, the terms with that
+    magnitude and those positions cancel on `|vac>`.
+
+    For example, `i c (XX + YY)` qualifies, while `i c X` and
+    `i (XX + 0.5 YY)` do not.
+
+    The phase of a qualifying generator whose terms commute comes from its
+    identity term and its terms of only I and Z letters. A double
+    excitation whose terms do not commute, which planning accepts only in
+    the form the built-in pools build, qualifies with phase 0. The rule
+    concerns the generator chain after B, not B itself, and is sufficient
+    rather than necessary.
+
+    With a failing generator, planning raises `ApplicabilityError` naming
+    the first one by its pool index. Both values apply when joint states
+    are prepared, with grouped shots or with exact readout, that is,
+    without shot sampling, subject to numerical rounding.
+    `ADAPTResult.pair_preparations` records the construction of each pair.
+
+    For classical execution and for a Plan that measures nothing, both
+    values are inactive, so the vacuum rule is not required and the
+    request is kept.
+
+    Before a query runs, the vacuum phase is read from its generator
+    circuits. They are checked for these properties:
+
+    - finite angles and global phases
+    - rotation angles of I/Z terms whose halves are binary64 numbers
+    - under `"vacuum_restore"`, definitions from which the adjoints can be
+      formed
+
+    A failing circuit raises `ApplicabilityError` before that query is
+    measured. The
+    [GCiM guide](../../algorithms/gcim.md#how-matrix-elements-are-obtained)
+    describes both constructions and their costs.
+
+    `basis_growth`. Bounded Ritz growth screens no gradients, so
+    `gradient_norm_floor` has no effect and the commutators `[H, A_j]` are
+    not formed. `ADAPT` raises `ValueError` for it together with
+    `optimize_every_m` or `stop_criterion="residual_norm"`. With shots, it
+    supports the default grouped measurement, and planning raises
+    `ValueError` when `acquisition` requests
+    `matrix_measurement="termwise"`.
+
+    When an explicit cutoff leaves a scalar processed Hamiltonian and
+    `max_basis_size>1`, quantum planning still resolves the measurement
+    choices, because evaluating extensions can need overlaps. With
+    `max_basis_size=1` or an original operator that is a multiple of the
+    identity, the Plan measures nothing and keeps the request unused.
+
+    `max_2q_depth`. The native two-qubit depth is that of the circuit the
+    backend prepared for execution, with the reference, the generator
+    exponentials, their controlled forms, the measurement basis changes and
+    the backend's qubit routing. It is computed once when the circuit is
+    prepared
+    ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
+
+    Each circuit is checked just before its submission, and one whose depth
+    exceeds the limit D or is unavailable is not submitted. The run then
+    ends with `stop_reason` `"native_depth_refused"`, and `pending` holds
+    the refusal. The refusal names the circuit's experiment and
+    [preparation record](../../glossary.md#preparation-record), the limit
+    and the depth or why it is unavailable.
+
+    The [Result](../../glossary.md#result) reports the last pencil solved
+    before the refusal, and the circuits submitted earlier keep their counts
+    and shots in the Run.
+
+    Of the current backends, only IBM Runtime computes this depth, for its
+    compiled circuits, and only when its options keep the provider's
+    dynamical decoupling and twirling off
+    (`nwqlib.backends.IBMRuntimeBackend`). Otherwise the depth is
+    unavailable, and an integer limit rejects the first circuit, as it does
+    on every other backend, Aer included.
+
+    The limit also rejects a circuit whose preparation recorded a version
+    of nwqlib, Qiskit or qiskit-ibm-runtime other than the installed one,
+    as in a Run reopened in another environment. That refusal depends on
+    the installed packages, not on the circuit, so it does not end the run.
+    Resuming the run raises
+    `nwqlib.backends.inspection.NativeDepthCapRefusal` with its
+    `provenance` set, and the Run keeps its iteration state and the
+    prepared circuit.
+
+    Resumed where the recorded versions are installed, the Run checks that
+    circuit's depth against D again and, when the depth meets the limit,
+    submits it and continues. In the installed environment, a new Run
+    prepares its circuits again, and their preparation records then decide
+    the limit. Execution without the limit is another option.
+
+    The limit changes no circuit, generator or Hamiltonian term. No value
+    suits every device, so choose D for the device and the circuits.
+
+    For example, choose D from the depth recorded for the first query
+    prepared by `nwqlib.prepare` (`prepared.run.prepared_artifacts`).
+
+    `sampling`. A `PencilSampling` runs a pilot stage with uniform shots,
+    decides the shots of every setting once from the pilot pencil, and runs
+    a main stage. The measurements of the main stage alone form
+    `eigenvalue`, `pencil` and the group moments of the Result. The stages
+    follow the rules of `PencilSampling` for the grouped settings of the
+    final basis, and `ADAPTResult.shot_allocation` records the decision.
+
+    Measuring again removes the reuse of the measurements that chose the
+    basis, and it does not guarantee a smaller error on every problem. The
+    main measurements are new, but the basis was chosen from the earlier
+    ones, so the estimate is conditional on that basis.
+
+    `shots=` still sets the shots of every query that grows the basis, and
+    `total_shots` is a separate budget of the two final stages. When the
+    final basis has settings to measure and both stages complete, the Run
+    spends `total_shots` in addition to the shots of the growth.
+
+    The Plan fixes that cost. The Run therefore starts each query of the
+    growth only while `max_total_shots` leaves room for its shots and
+    `total_shots` more, and a Run without that room is rejected before its
+    first growth circuit. A Run that ends during the stages counts the
+    shots already submitted, up to `total_shots` stage shots. A final basis
+    without settings adds no shots.
+
+    `sampling` supports quantum execution with a positive `shots=` and the
+    default grouped measurement. Planning raises `ValueError` in these
+    cases:
+
+    - classical execution, in every case
+    - `shots=None` or `matrix_measurement="termwise"`, when the Plan
+      measures anything
+
+    A quantum Plan that measures nothing, such as the default growth for a
+    multiple of the identity, accepts `sampling` with `shots=None` or
+    termwise measurement. It runs no stage and records zero pilot and main
+    shots.
+
+    Before the first query, planning requires at least four of the
+    `total_shots` for every setting of the largest basis the Plan can
+    reach. That basis has `2*min(max_iterations, pool size)` states, or
+    `min(BoundedRitzGrowth.max_basis_size, max_iterations + 1)` with
+    `basis_growth`, so a run that stops with a smaller basis may have
+    needed fewer shots.
+
+    The grouped analysis of one stage is checked against `max_bytes` and
+    `max_products` on the basis that growth ends with, before the first
+    pilot shot. A rejection there keeps the measurements of the growth in
+    the Run. `nwqlib.estimate(plan)` still reports the totals of the whole
+    Plan as unavailable, and one prepared query is estimated normally.
+
+    The stages follow every scientific stop of the growth,
+    `invalid_sampled_evidence` included, and the main stage can still end
+    without an eigenvalue, as when its solve fails.
+
+    A circuit that `max_2q_depth` rejects, or a cancellation, ends the Run
+    without the remaining stages. The Result then reports the last pencil
+    that the growth solved, if there is one, together with the decision if
+    it was made. The Run counts every shot already submitted, those of an
+    unfinished stage included. If no projected analysis has started, as
+    when a circuit needed for the first pencil is rejected, `eigenvalue` is
+    None and `analysis_attempts` is 0.
+
+    A cancellation during the stages returns at once a Result built from
+    the measurements that the Run had collected, without waiting for a
+    submitted stage job. For such a job, data that the Run has retrieved
+    and saved can be read through `Run.completed_observation`, including
+    data obtained by a later explicit refresh. These data are not added to
+    that Result.
+
+    Once the Result exists, `run.resume()` returns without asking the
+    backend about its jobs again, so a job that completes later enters
+    neither the Run nor the Result by itself.
 
     Attributes:
         initial_state: Required. Reference state in the operator's original
@@ -1206,21 +1528,16 @@ class ADAPT(Method):
             Pools other than `"spin_adapted_sd"` need an occupation-number
             reference state.
         n_spatial_orbitals: Default `None`. Number of spatial orbitals,
-            required by a named pool, with twice as many qubits. `None` for
-            an explicit pool.
+            required by a named pool, with twice as many qubits. It is
+            `None` for an explicit pool.
         theta: Default `pi/4`, nonzero. Angle in radians of each selected
             generator's exponential.
         gradient_norm_floor: Default `None`, which planning replaces by
             `1e-8 Omega`, where `Omega = ||H - tr(H) I/d||_F / sqrt(d)` is the
             root-mean-square scale of the Problem's operator H on its original
             dimension d, in its energy unit. For a Pauli sum, Omega is the
-            2-norm of the nonidentity coefficients. Omega sets the three
-            defaults of this page and is neither an energy-error bound nor an
-            optimal tolerance, and it can grow with the number of terms. A
-            nonnegative number is used as given, as an absolute value in the
-            unit of H, so convert it with the unit. The run stops when the norm
-            of the pool gradients is at or below the floor. The value used is
-            `plan.reconstruction.gradient_norm_floor`.
+            2-norm of the nonidentity coefficients. See `gradient_norm_floor`
+            above.
         energy_tol: Default `None`, which planning replaces by
             `1e-6 Omega`. A positive number is used as given, as an absolute value
             in the unit of H. The flat counter counts a round when the change
@@ -1228,16 +1545,13 @@ class ADAPT(Method):
             `plan.reconstruction.energy_tol`.
         t_auto_fraction: Default `0.2`, in (0, 1]. Fraction of the unselected
             pool size that sets `T_auto`.
-        t_user: Default `10`. Cap `T_usr` on consecutive flat rounds in the
-            rule `min(T_auto, T_usr)`. A fractional round count is rounded up.
-        max_iterations: Default `8`. Largest number of selection rounds. The
-            basis holds at most ``2*min(max_iterations, pool size)`` states.
-            The default limits the cost. With exact evaluation and the
-            spin-adapted pool, the H4 chain of the eigenvalue example reaches
-            FCI at the eighth selection, and 10-qubit LiH is then 0.46 mHa
-            above its FCI energy. With `max_iterations=32` the flat counter
-            stops them at selections 18 and 19
-            ([Engineering constants](../../ENGINEERING_CONSTANTS.md)).
+        t_user: Default `10`. Upper limit `T_usr` on consecutive flat rounds
+            in the rule `min(T_auto, T_usr)`. A fractional round count is
+            rounded up.
+        max_iterations: Default `8`. Largest number of selection rounds.
+            For default growth, k positive selections yield 2k states.
+            Bounded growth starts from the reference and adds at most one
+            state per round, up to `basis_growth.max_basis_size`.
         overlap_cutoff: Default `1e-12`, positive. Overlap eigenvalue cutoff
             that defines the kept Gram subspace.
         symmetrize_matrices: Default `True`. Request Hermitian averaging in
@@ -1248,57 +1562,40 @@ class ADAPT(Method):
             basis, which only classical execution can evaluate. It differs
             from the pencil's `projected_residual` `||H c - E S c||` in basis
             coordinates.
-        residual_tol: Default `None`. Positive threshold on that
-            full-state residual, in the Hamiltonian's energy unit, required
-            with `stop_criterion="residual_norm"`.
+        residual_tol: Default `None`. Positive threshold on the full-state
+            residual `||(H - E) psi||`, in the Hamiltonian's energy unit,
+            required with `stop_criterion="residual_norm"`.
         optimize_every_m: Default `None`, no optimization. Optimize the
             generator angles of the product state every m selected generators.
         optimize_rounds_n: Default `None`. Largest number of BFGS iterations
-            per optimization, required together with the other two
-            optimization settings. BFGS minimizes the dimensionless
-            `(E - c)/Omega`, with `c` the identity component of H, and stops
-            when every derivative of E in the selected angles is at most
-            `1e-5 Omega` in magnitude, unless an iteration or evaluation limit
-            or a failed line search ends it first. This stationarity heuristic
-            bounds neither the residual nor the ground-energy error. Recorded
-            energies stay in the unit of H.
+            per optimization, required together with `optimize_every_m` and
+            `max_evals`. See `optimize_rounds_n` above.
         max_evals: Default `None`. Largest number of energy
             evaluations when optimization is enabled, counted as distinct
-            evaluated parameter points. A classical point is one energy-and-gradient
-            evaluation, whose work record includes its forward, derivative
-            and reverse Taylor work.
+            evaluated parameter points. A classical point is one
+            energy-and-gradient evaluation. Its work record includes its
+            forward, derivative and reverse Taylor work.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the known bytes of the pool, matrices, states and
             readout workspace.
         max_products: Default `None`, no limit. Optional limit on the counted
             work of conversion, matrices and operator products. It also limits,
             separately, the exact synthesis of the dense unitaries in a
-            supplied reference circuit and Qiskit's control of them. Before a
-            classical query (one evaluation of gradients, matrix elements or
-            an energy) starts, its reference, generator, Hamiltonian and
-            scalar work are summed and checked, and each later query is
-            checked afresh. Packed Pauli tables are checked once per Plan.
-            The recorded allowance covers a whole query, while the counters
-            record the actions performed after cache reuse.
+            supplied reference circuit and Qiskit's control of them. See
+            `max_products` above.
         input_conversion: Default `"auto"`, which keeps Pauli input as it
             is and converts an explicit dense matrix of original dimension at
             most 16 to Pauli form. This applies to the Hamiltonian of a
-            quantum run and to custom pool generators that need conversion. A
-            classical run keeps a dense or sparse Hamiltonian in its form,
-            padded when needed. `"dense_pauli"` also permits the conversion of
-            sparse matrices and of larger dense matrices, within
-            `max_bytes`.
+            quantum run and to custom pool generators that need conversion.
+            The value `"dense_pauli"` also permits the conversion of sparse
+            matrices and of larger dense matrices, within `max_bytes`. See
+            `input_conversion` above.
         pauli_cutoff: Default `None`, which planning replaces by
             `1e-14 Omega`. A nonnegative number is used as given, as an absolute
             value in the unit of H. Nonidentity Pauli coefficients of the
-            Hamiltonian and coefficients of each `[H, A_j]` at or below it in
-            magnitude are removed, and the identity coefficient of H stays
-            whole. The sum of the removed Hamiltonian magnitudes is
-            `plan.reconstruction.hamiltonian_dropped_l1`, which `print(result)`
-            shows when it is nonzero, and each pool member records its
-            commutator's separately. The value used is
-            `plan.reconstruction.pauli_cutoff`. A classical run of
-            a dense or sparse matrix removes nothing.
+            Hamiltonian and coefficients of each `[H, A_j]` at or below the
+            cutoff in magnitude are removed, and the identity coefficient of
+            H stays whole. See `pauli_cutoff` above.
         symmetry_tol: Default `1e-12`, nonnegative. Largest
             relative Frobenius-norm correction that the anti-Hermitian
             projection of each pool generator may make. The Hamiltonian has
@@ -1308,187 +1605,45 @@ class ADAPT(Method):
             quadratures
             ([`PencilAcquisition`][nwqlib.algorithms.gcim.fixed_basis.PencilAcquisition]).
             Planning decides real quadratures from a structural proof over
-            the processed Hamiltonian, the reference and every admitted pool
+            the processed Hamiltonian, the reference and every accepted pool
             generator, not only the generators a run happens to select, and
             records the resolved choices in `plan.reconstruction.acquisition`.
-            The processed Hamiltonian is the one measured, the operator after
-            `pauli_cutoff`, whose removed coefficient magnitudes
-            sum to `plan.reconstruction.hamiltonian_dropped_l1`. The proof
-            says nothing about the imaginary parts of matrix elements of the
-            original operator. With a scalar processed Hamiltonian the
-            default growth measures nothing, and `quadratures` then has no
-            effect. So does bounded Ritz growth on an original operator that
-            is a multiple of the identity. When an explicit cutoff leaves the
-            scalar, bounded Ritz growth still measures overlaps whenever its
-            basis can hold more than the reference, so its request is
-            resolved as for any measured Plan.
-            `pair_preparation="vacuum_reference"` and `"vacuum_restore"`
-            control only the reference preparation B and run the generator
-            chains without control. They need the exponential of every pool
-            generator, the whole pool and not only the generators a run
-            selects, to map the all-zero state `|vac>` to itself up to a
-            phase, which quantum planning decides from the generators' Pauli
-            terms by the following vacuum rule. A generator whose terms
-            commute qualifies when, for each coefficient magnitude and each
-            nonempty set of X/Y positions, the terms with that magnitude and
-            those positions cancel on `|vac>`, as in `i c (XX + YY)`, while
-            `i c X` and `i (XX + 0.5 YY)` do not. Its phase comes from its
-            identity term and its terms of only I and Z letters. A double
-            excitation whose terms do not commute, which planning accepts
-            only in the form the built-in pools build, qualifies with
-            phase 0. The rule concerns the generator chain after B, not B
-            itself, and is sufficient rather than necessary. With a failing
-            generator, planning raises `ApplicabilityError` naming the first
-            one by its pool index. Both values apply when joint
-            states are prepared, exactly or with grouped shots, and
-            `ADAPTResult.pair_preparations` records the construction of each
-            pair. For classical execution and for a Plan that measures
-            nothing, both values are inactive, so the vacuum rule is not
-            required and the request is kept. Before a query runs, the
-            vacuum phase is read from its generator circuits. They are
-            checked for finite angles and global phases, for rotation angles
-            of I/Z terms whose halves are binary64 numbers and, under
-            `"vacuum_restore"`, for definitions from which the adjoints can
-            be formed, and a failing circuit raises `ApplicabilityError`
-            before that query is measured. The
-            [GCiM guide](../../algorithms/gcim.md#how-matrix-elements-are-obtained)
-            describes both constructions and their costs.
+            See `acquisition` above.
         basis_growth: Default `None`, the gradient screening and basis of
             ADAPT-GCiM described above. A
             [`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]
             instead grows an explicit list of short generator chains, one
             scored extension per round, at the fixed angle `theta`. Each of
-            its added chains counts toward `max_iterations`, and its basis stops
-            growing at its `max_basis_size` states. It screens no gradients, so
-            `gradient_norm_floor` has no effect and the commutators
-            `[H, A_j]` are not formed. `ADAPT` raises `ValueError` for it
-            together with `optimize_every_m` or
-            `stop_criterion="residual_norm"`. With shots it supports the
-            default grouped measurement, and planning raises `ValueError`
-            when `acquisition` requests `matrix_measurement="termwise"`.
-            When an explicit cutoff leaves a scalar processed Hamiltonian and
-            `max_basis_size>1`, quantum planning still resolves the
-            measurement choices because evaluating extensions can need
-            overlaps. With `max_basis_size=1` or an original operator that is
-            a multiple of the identity, the Plan measures nothing and keeps
-            the request unused.
+            its added chains counts toward `max_iterations`, and its basis
+            stops growing at its `max_basis_size` states. See `basis_growth`
+            above.
         max_2q_depth: Default `None`, which requests no depth
             limit. `None` is neither a depth of 0 nor evidence that the
             circuits suit a device. A nonnegative integer D requires each
             submitted quantum circuit, the pencil, screening and energy
             circuits alike, to have a native two-qubit depth of at most D,
-            with D itself allowed. This depth is that of the circuit the
-            backend prepared for execution, with the reference, the
-            generator exponentials, their controlled forms, the measurement
-            basis changes and the backend's qubit routing, computed once when
-            the circuit is prepared
-            ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
-            Each circuit is checked just before its submission, and one whose
-            depth exceeds D or is unavailable is not submitted. The run then
-            ends with `stop_reason` `"native_depth_refused"`, and `pending`
-            holds the refusal, which names the circuit's experiment and
-            preparation record, the limit and the depth or why it is
-            unavailable. The Result reports the last pencil solved before the
-            refusal, and the circuits submitted earlier keep their counts and
-            shots in the Run. Of the current backends only IBM Runtime
-            computes this depth, for its compiled circuits, and only when its
-            options keep the provider's dynamical decoupling and twirling off
-            (`nwqlib.backends.IBMRuntimeBackend`). Otherwise the depth is
-            unavailable and an integer limit refuses the first circuit, as it
-            does on every other backend, Aer included. The limit also refuses
-            a circuit whose preparation recorded a version of nwqlib, Qiskit
-            or qiskit-ibm-runtime other than the installed one, as in a Run
-            reopened in another environment. That refusal depends on the
-            installed packages, not on the circuit, so it does not end the
-            run: resuming the run raises
-            `nwqlib.backends.inspection.NativeDepthCapRefusal` with its
-            `provenance` set, and the Run keeps its iteration state and the
-            prepared circuit. Resumed where the recorded versions are
-            installed, the Run checks that circuit's depth against D again
-            and, when the depth meets the limit, submits it and continues. In
-            the installed environment, a new Run prepares its circuits again,
-            and their preparation records then decide the limit. Execution
-            without the limit is another option.
-            The limit changes no circuit, generator or Hamiltonian term. No
-            value suits every device, so choose D for the device and the
-            circuits, for example from the depth recorded for the first query
-            prepared by `nwqlib.prepare` (`prepared.run.prepared_artifacts`).
+            with D itself allowed. See `max_2q_depth` above.
         sampling: Default `None`, with which a run with shots takes
             `eigenvalue` and `pencil` from the same measurements that chose
             the basis. Selecting from those measurements can bias the value
-            low, and `ADAPTResult.overlap_noise` reports this population. A
+            low, and the `population` of `ADAPTResult.overlap_noise` reports
+            this reuse. A
             [`PencilSampling`][nwqlib.algorithms.gcim.fixed_basis.PencilSampling]
-            measures the final basis again once its growth has stopped: a
-            pilot stage with uniform shots, one decision of the shots of
-            every setting from the pilot pencil, and a main stage whose
-            measurements alone form `eigenvalue`, `pencil` and the group
-            moments of the Result. The stages follow the rules of
-            `PencilSampling` for the grouped settings of the final basis,
-            and `ADAPTResult.shot_allocation` records the decision. Measuring
-            again removes that reuse, and it does not guarantee a smaller error
-            on every problem. `shots=`
-            still sets the shots of every query that grows the basis, and
-            `total_shots` is a separate budget of the two final stages. When
-            the final basis has settings to measure and both stages
-            complete, the Run spends `total_shots` in addition to the shots
-            of the growth. The Plan fixes that cost, so the Run starts each
-            query of the growth only while `max_total_shots` leaves room for
-            its shots and `total_shots` more, and a Run without that room is
-            refused before its first growth circuit. A Run that ends during
-            the stages counts the shots already submitted, up to
-            `total_shots` stage shots.
-            A final basis without settings adds no shots. The
-            main measurements are new, but the basis was chosen from the
-            earlier ones, so the estimate is conditional on that basis.
-            `sampling` supports quantum execution with a positive `shots=`
-            and the default grouped measurement. Planning raises
-            `ValueError` for classical execution in every case. When the
-            Plan measures anything, it also raises it for `shots=None` and
-            for `matrix_measurement="termwise"`. A quantum Plan that
-            measures nothing, such as the default growth for a multiple of
-            the identity, accepts `sampling` with `shots=None` or termwise
-            measurement, runs no stage and records zero pilot and main
-            shots. Before the first query, planning requires at least four
-            of the `total_shots` for every setting of the largest basis the
-            Plan can reach, `2*min(max_iterations, pool size)` states, or
-            `min(BoundedRitzGrowth.max_basis_size, max_iterations + 1)` with
-            `basis_growth`,
-            so a run that stops with a smaller basis may have needed fewer
-            shots. The grouped analysis of one stage is checked against
-            `max_bytes` and `max_products` on the basis that growth ends
-            with, before the first pilot shot. A refusal there keeps the
-            measurements of the growth in the Run.
-            `nwqlib.estimate(plan)` still reports the totals of the whole
-            Plan as unavailable, and one prepared query is estimated
-            normally. The stages follow every scientific stop of the
-            growth, `invalid_sampled_evidence` included, and the main stage
-            can still end without an eigenvalue, as when its solve fails. A
-            circuit that `max_2q_depth` refuses, or a
-            cancellation, ends the Run without the remaining stages. The
-            Result then reports the last pencil that the growth solved, if
-            there is one, together with the decision if it was made. The Run
-            counts every shot already submitted, those of an unfinished
-            stage included. If no projected analysis has started, as when a
-            circuit needed for the first pencil is refused, `eigenvalue` is None and
-            `analysis_attempts` is 0. A cancellation during the stages
-            returns at once a Result built from the measurements that the
-            Run had collected, without waiting for a submitted stage job.
-            For such a job, data that the Run has retrieved and saved can be
-            read through `Run.completed_observation`, including data
-            obtained by a later explicit refresh. These data are not added
-            to that Result. Once the Result
-            exists, `run.resume()` returns without asking the backend
-            about its jobs again, so a job that completes later enters
-            neither the Run nor the Result by itself.
+            measures the final basis again once its growth has stopped. See
+            `sampling` above.
 
     Raises:
-        ValueError: If `theta` is zero, if only some of the three
-            optimization settings are given, if an explicit pool is empty,
-            if `stop_criterion="residual_norm"` has no
-            `residual_tol`, or if `basis_growth`
-            is combined with optimization or `stop_criterion="residual_norm"`,
-            or has no `independence_cutoff` while `overlap_cutoff` is at
-            least 1.
+        ValueError: If one of these holds:
+
+            - `theta` is zero
+            - only some of `optimize_every_m`, `optimize_rounds_n` and
+              `max_evals` are given
+            - an explicit pool is empty
+            - `stop_criterion="residual_norm"` has no `residual_tol`
+            - `basis_growth` is combined with optimization or with
+              `stop_criterion="residual_norm"`
+            - `basis_growth` has no `independence_cutoff` while
+              `overlap_cutoff` is at least 1
 
     Examples:
         `H = Z` has lowest eigenvalue -1. From `|+>`, ADAPT with the
@@ -1613,7 +1768,8 @@ class ADAPT(Method):
     def plan(self, problem, *, output, execution, shots, rng):
         """Check the generator pool and choose the gradient, matrix-element and energy queries.
 
-        After k selections the basis holds 2k states, so
+        Default growth starts from one reference. After k >= 1 selections
+        the basis holds 2k states, so
         `2*min(pool size, max_iterations)` bounds the projected dimension. A
         `BoundedRitzGrowth` basis holds at most
         `min(BoundedRitzGrowth.max_basis_size, max_iterations + 1)` states,
@@ -1650,6 +1806,7 @@ class ADAPT(Method):
         if growth is not None and growth.basis_depth_limit is not None and execution == "classical":
             raise ValueError("BoundedRitzGrowth(basis_depth_limit=...) reads the CX counts of the generator "
                              "circuits that quantum execution builds; classical execution builds none")
+        require_eigenproblem(problem, output)
         if problem.subspace is not None:
             raise ApplicabilityError(
                 "ADAPT's changing trial basis does not implement a supplied fixed scientific subspace"
@@ -1867,6 +2024,8 @@ class ADAPT(Method):
             offset_free_action_bytes=inputs.offset_free_requirements[0],
             offset_free_action_work=inputs.offset_free_requirements[1],
             acquisition=acquisition,
+            commutators=None if inputs.commutators is None else AdaptCommutatorTable(
+                labels=len(inputs.commutators.keys), rows=len(inputs.commutators.rows)),
         )
         # eigen_error_model reads only the output, problem and construction,
         # so the Plan is validated once with its error model.
@@ -2199,9 +2358,14 @@ class ADAPT(Method):
         if experiment == "pair":
             return ("I" * r.num_qubits + "Z",)
         if experiment == "screen":
-            removed = {i for i, _ in chain(values, "r")}
-            labels, members = active_screen_labels(r.pool, label_cache(plan), removed)
-            ordered, groups = screen_labels(r.pool, label_cache(plan)), r.groups
+            table = plan._native["inputs"].commutators
+            if table is None:
+                # BoundedRitzGrowth forms no commutator, so its screening experiment reads no label.
+                labels, members, ordered = (), frozenset(), ()
+            else:
+                labels, members = table.active_labels({i for i, _ in chain(values, "r")})
+                ordered = table.labels()
+            groups = r.groups
         else:
             labels = tuple(t.label for t in r.nonidentity_terms)
             members = frozenset(labels)

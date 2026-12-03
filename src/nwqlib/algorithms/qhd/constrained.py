@@ -55,6 +55,22 @@ objective-evaluation error bound nor a continuous optimality certificate.
 The stationarity diagnostic is evidence about the continuous first-order
 condition. docs/algorithms/qhd.md, "Constrained problems", explains the
 choices for readers.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for
+    Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN
+    978-1-611973-35-8. doi:10.1137/1.9781611973365
+
+    Rockafellar, R. T. (1973). A dual approach to solving nonlinear programming problems
+    by unconstrained optimization. Mathematical Programming, 5, 354–373.
+    doi:10.1007/BF01580138
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from dataclasses import dataclass
@@ -1419,8 +1435,8 @@ def _slack_axis(setup, qhd, t, multiplier, penalty):
     bound requires the cap and table-arithmetic assumptions and the node
     coverage used in Proposition 54. The interior formula requires a first
     node no larger than h and distance at most h from every required slack
-    to the grid. The endpoint and covered periodic formulas require zero and
-    distance at most h/2. Rounding the spacing and coordinates can affect
+    to the grid. The endpoint and covered periodic grids require a node at zero and a node
+    within h/2 of every required slack. Rounding the spacing and coordinates can affect
     these conditions. This bound supplies no separate allowance for that
     effect.
     """
@@ -2276,45 +2292,67 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
     `solve_augmented_lagrangian(problem, qhd=QHD(...))` solves a
     `ConstrainedOptimization`, the box problem with equalities `h_i(x) = 0` and
     inequalities `g_j(x) <= 0`. Round k builds the normalized effective objective
-    `L_k(x) = F + sum_i lambda_bar_i H_i + (rho/2) sum_i H_i**2 + sum_j ([mu_bar_j + rho G_j]_+**2 - mu_bar_j**2)/(2 rho)`
-    with `F = f/s_f`, `H_i = h_i/s_{h_i}`, `G_j = g_j/s_{g_j}`, the round's multipliers
-    lambda_bar = lambda-bar^k, mu_bar = mu-bar^k and penalty rho = rho_k. The equality
-    part is Eq. (6) of Wu et al., arXiv:2605.12066v1, and the inequality part the
-    Powell-Hestenes-Rockafellar (PHR) term (Rockafellar, doi:10.1007/BF01580138). The
-    round plans
-    `Optimization(objective=L_k, variables, bounds=the preprocessed box, unit=problem.unit)`
-    with `qhd`, runs it with `prepare` and `submit`, reads a point x_{k+1} by
-    `options.inner_point`, evaluates f, h and g there with numerical functions formed
-    once for the run (SymPy `lambdify`), and updates the multipliers to
-    `lambda+ = lambda + rho h` and `mu+ = max(0, mu + rho g)` and the penalty (Birgin
-    and Martínez, doi:10.1137/1.9781611973365, Algorithm 4.1 and Eqs. (4.7)-(4.9)). The
-    guide's [constrained problems](../../algorithms/qhd.md#constrained-problems) section
-    explains each step.
 
-    The run stops when the normalized tests of `options.termination` hold. With
-    `feasibility_and_complementarity` these are complementarity <= epsilon_c and
-    infeasibility <= epsilon_f (Algencan's Eqs. (10.7)-(10.8)), and the status is
-    `feasible_complementary`. With `feasibility` the test is infeasibility <= epsilon_f,
-    and the status is `feasible`. Otherwise it stops after `options.max_iterations`
-    rounds, when an inner result has no valid point, when the remaining cumulative
-    `limits` cannot cover another round, or when an inner planning, preparation or
-    execution raises after the first round
-    ([`AugmentedLagrangianRecord`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangianRecord]
-    lists the statuses). No round is retried. A stopping status does not assess
-    optimality. Like QHD itself, the layer is not a global optimizer. The rounds read
-    points of a finite grid of the box, except an off-grid mean under `mode_or_mean`,
-    and no status is a statement about the continuous problem. Read feasibility,
-    complementarity and `termination` alongside the objective. In the first round an
-    error propagates unchanged, because no round has completed and a configuration that
-    QHD rejects should surface at once. That includes a first round whose Run rejects
-    the limits, while limits that, by the layer's own test, cannot cover the first
-    round's circuits or shots end the run with `budget_exhausted` after zero rounds.
+        L_k(x) = F + sum_i lambda_bar_i H_i + (rho/2) sum_i H_i**2 + sum_j ([mu_bar_j + rho G_j]_+**2 - mu_bar_j**2)/(2 rho)
+
+    with `F = f/s_f`, `H_i = h_i/s_{h_i}`, `G_j = g_j/s_{g_j}`, the round's multipliers
+    `lambda_bar = lambda-bar^k`, `mu_bar = mu-bar^k` and penalty `rho = rho_k`. The
+    scale s_f is `options.objective_scale`, the scales s_{h_i} are
+    `options.equality_scales`, and the scales s_{g_j} are `options.inequality_scales`.
+
+    The equality part is Eq. (6) of Wu et al. (2026), and the inequality part is the
+    Powell-Hestenes-Rockafellar (PHR) term of Rockafellar (1973).
+
+    Each round takes these steps:
+
+    1. It plans, with `qhd`, the inner problem
+       `Optimization(objective=L_k, variables, bounds=the preprocessed box, unit=problem.unit)`.
+    2. It runs the inner [Plan](../../glossary.md#plan) with `prepare` and `submit`.
+    3. It reads a point x_{k+1} by `options.inner_point`.
+    4. It evaluates f, h and g at that point with numerical functions formed once for
+       the run (SymPy `lambdify`).
+    5. It updates the multipliers to `lambda+ = lambda + rho h` and
+       `mu+ = max(0, mu + rho g)` and updates the penalty (Birgin and Martínez (2014),
+       Algorithm 4.1 and Eqs. (4.7)-(4.9)).
+
+    The guide's [constrained problems](../../algorithms/qhd.md#constrained-problems)
+    section explains each step.
+
+    The run stops when the normalized tests of `options.termination` hold:
+
+    - With `feasibility_and_complementarity` these are `complementarity <= epsilon_c`
+      and `infeasibility <= epsilon_f` (Eqs. (10.7)-(10.8) of Algencan in
+      Birgin and Martínez (2014)), and the status is `feasible_complementary`.
+    - With `feasibility` the test is `infeasibility <= epsilon_f`, and the status is
+      `feasible`.
+
+    Otherwise the run stops in these cases:
+
+    - after `options.max_iterations` rounds
+    - when an inner result has no valid point
+    - when the remaining cumulative `limits` cannot cover another round
+    - when an inner planning, preparation or execution raises after the first round
+
+    [`AugmentedLagrangianRecord`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangianRecord]
+    lists the statuses. No round is retried.
+
+    Read feasibility, complementarity and `termination` alongside the objective. A
+    stopping status does not assess optimality. Like QHD itself, the augmented-Lagrangian
+    layer is not a global optimizer. The rounds read points of a finite grid of the box,
+    except an off-grid mean under `mode_or_mean`, and no status is a statement about the
+    continuous problem.
+
+    In the first round an error propagates unchanged, because no round has completed and
+    a configuration that QHD rejects should surface at once. This includes a first round
+    whose [Run](../../glossary.md#run) rejects the limits. Limits that the layer's own
+    test finds unable to cover the first round's circuits or shots instead end the run
+    with `budget_exhausted` after zero rounds.
 
     Args:
         problem (ConstrainedOptimization): The problem, with SymPy expressions that
             can be evaluated, not a saved problem description.
         qhd (QHD): The QHD configuration of every round.
-        options (AugmentedLagrangian): The layer's options.
+        options (AugmentedLagrangian): The options of the augmented-Lagrangian layer.
         refinement (BoxRefinement | None): Box refinement of every round's inner
             objective, L_k or L(x, s), or None for one QHD solve per round.
         backend (object | None): Passed to every round's `prepare`, as in
@@ -2326,10 +2364,11 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
             Numerical errors can remain.
         seed (int | None): Nonnegative root seed of the run.
         limits (ExecutionLimits | None): Cumulative limits of the whole run, the
-            defaults when None. On a backend that may charge, unset circuit and
-            shot budgets become 512 and 1,000,000 for the whole run. Each round's
-            Run, or each level's Run with refinement, gets the remaining circuits,
-            shots and data bytes and the per-Run caps unchanged.
+            defaults when None. On a backend that may charge for its circuits and
+            shots, an unset circuit budget becomes 512 and an unset shot budget becomes
+            1,000,000 for the whole run. Each round's Run, or each level's Run with
+            refinement, gets the remaining circuits, shots and data bytes and the
+            per-Run caps unchanged.
         progress (object | None): Passed to every round's Run, as in `nwqlib.solve`.
         directory (str | Path | None): A new directory for a saved run that
             `resume_augmented_lagrangian` can continue, or None to keep every inner Run
@@ -2350,45 +2389,53 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
             `resume_augmented_lagrangian`, which continues it.
 
     Inequality representation:
-        Under `options.inequality_form="slack"` or `"auto"` the round first fixes how
-        its kept inequalities, those that `absorb_bounds=True` did not turn into box
-        bounds, enter (Proposition 54 of
-        [the mathematics page](../../mathematics.md#r54)). A converted inequality adds a
-        slack variable, after the problem's variables and with the box `[0, U]` of its
-        cap, and the round plans its inner objective L(x, s) instead, reads a joint
-        point and projects it to x, where the update above is unchanged
-        (`ALIteration.representation`).
+        Under `options.inequality_form="slack"` or `"auto"` the round first fixes how its
+        kept inequalities enter its inner objective (Proposition 54 of
+        [the mathematics page](../../mathematics.md#r54)). The kept inequalities are
+        those that `absorb_bounds=True` did not turn into box bounds.
+
+        A converted inequality adds a slack variable, after the problem's variables, with
+        the box `[0, U]` of its cap. The round then plans its inner objective L(x, s)
+        instead, reads a joint point and projects it to x, where the update above is
+        unchanged (`ALIteration.representation`).
 
     Point selection with refinement:
         With `refinement`, round k instead runs box refinement
         ([`refine_box`][nwqlib.algorithms.qhd.refinement.refine_box]) on its inner
         problem, from the preprocessed box and the round's slack boxes, with `qhd`. This
-        is the order of the reproduction scripts of Wu et al., arXiv:2605.12066v1, which
-        refine inside each multiplier round. `refinement.point_rule` reads every level
-        and must equal `options.inner_point`, which has no separate role with
-        refinement, and two different rules are rejected before any work, as are
-        stall-split and level
-        initial-state options that the QHD configuration cannot carry out. A stall
-        split, when the options ask for one, acts within each round's refinement with
-        the options' budget.
+        is the order of the reproduction scripts of the authors of Wu et al. (2026), which
+        refine inside each multiplier round.
+
+        `refinement.point_rule` reads every level and must equal `options.inner_point`,
+        which has no separate role with refinement. Two different rules raise ValueError
+        before any work, as do stall-split and level initial-state options that the QHD
+        configuration cannot carry out. A stall split, when the options ask for one, acts
+        within each round's refinement with the options' budget.
 
         The round takes as x_{k+1} the projection of the point of the level with the
         least recorded relative value of the inner objective, the earlier level on ties.
-        The round compares its inner objective, L_k under the PHR policy and L(x, s)
-        with an inequality representation, by the point rules that the Point rules note
-        of [`AugmentedLagrangian`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangian]
-        describes. The outer point is the projection onto the original variables, and
-        `effective_value` is the PHR value L_k evaluated at that projection when a
-        representation is present. The best and last points are chosen among rounds by
-        the rules above, not among levels.
+        The inner objective is L_k under the PHR policy, or L(x, s) when the round has an
+        inequality representation. The Point rules note of
+        [`AugmentedLagrangian`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangian]
+        describes the point rules by which the round compares it.
+
+        The outer point is the projection onto the original variables. When a
+        representation is present, `effective_value` is the PHR value L_k evaluated at
+        that projection. The last point is the most recent evaluated round's point. Among feasible
+        rounds the best point minimizes the original objective. If none is feasible,
+        the least normalized infeasibility wins, then the least original objective.
+        Remaining ties go to the earlier round.
 
         f, h and g are then evaluated at the outer point in the original coordinates,
         and the update is unchanged. The point is the level's reported point
-        (`RefinementLevel.point`), for the search model the image `a + D u` of the
-        level's unit point u rounded once to binary64, while the level evaluated its
-        objective at the exact image. f, h and g are evaluated at the rounded point
-        because it is the point that the round and the run return to the user, and the
-        recorded residuals and objective must describe that point.
+        (`RefinementLevel.point`). For the search model of
+        [`BoxRefinement`][nwqlib.algorithms.qhd.refinement_records.BoxRefinement] it is
+        the image `a + D u` of the level's unit point u rounded once to binary64, while
+        the level evaluated its objective at the exact image.
+
+        f, h and g are evaluated at the rounded point because it is the point that the
+        round and the run return to the user, and the recorded residuals and objective
+        must describe that point.
 
         Each refinement level checks the original objective and constraints at the
         original-coordinate projection of every compared point. If an off-grid mean
@@ -2401,17 +2448,18 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
         When an original function is not finite and real at a level's grid point, or at
         a point that a stall split scores, that level fails as a level whose Run raised
         does, before a split or a next box is decided. In a round after the first, or
-        after a completed level, the refinement stops with `inner_failed` and the run
-        ends after the round, and in the first level of round 0 the error propagates.
-        Without refinement the round keeps the grid point when the mean fails, and a
-        failure at the grid point ends a round after the first with `inner_failed` and
-        propagates in round 0.
+        after a completed level, the refinement stops with `inner_failed`, and the run
+        ends after the round. In the first level of round 0 the error propagates.
+
+        Without refinement the round keeps the grid point when the mean fails. A failure
+        at the grid point ends a round after the first with `inner_failed` and propagates
+        in round 0.
 
         A refinement that completed a level always gives the round its point. After
-        `budget_exhausted`, `inner_failed` or `no_valid_point` the run records the round
+        `budget_exhausted`, `inner_failed` or `no_valid_point`, the run records the round
         and stops, with the success status when the round's point met the stopping test
-        and with the refinement's reason otherwise, and a refinement that completed no
-        level ends the run with its own reason.
+        and with the refinement's reason otherwise. A refinement that completed no level
+        ends the run with its own reason.
 
         An error of the first level of round 0 propagates. Any later error of a level
         ends the run after keeping the completed rounds and levels, with `inner_failed`
@@ -2420,31 +2468,37 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
 
     Limits with refinement:
         `limits` stays cumulative over all rounds and levels, and each level's Run gets
-        what the earlier rounds and levels left. Before the first round the
-        configuration fixes at most `max_iterations * refinement.max_levels` inner
-        solves and the nominal upper bound on counted work,
-        `AugmentedLagrangianRecord.admitted_work_bound`.
+        what the earlier rounds and levels left. Before the first round, the
+        configuration fixes the largest number of inner solves,
+        `max_iterations * refinement.max_levels`, and the nominal upper bound on counted
+        work, `AugmentedLagrangianRecord.admitted_work_bound`.
 
     Random streams:
         Every round's random streams come from `SeedSequence(seed).spawn`, as
         [`compare`][nwqlib.scientist.compare] seeds the Plans it compares, and the round
         records its child's entropy and spawn key. With refinement, level z of round k
-        plans from the z-th child of the round's child, whose spawn key `(k, z - 1)` its
-        level record keeps.
+        plans from the z-th child of the round's child. The level record keeps the spawn
+        key `(k, z - 1)` of that z-th child.
 
     Saved runs:
-        With `directory` every inner Run is saved under `iterations/<k>/run/`, or
-        `iterations/<k>/levels/<z>/run/` with refinement, and the outer record, the
-        file `controller.json` with the run's arguments and its completed rounds and
-        levels, is rewritten after each completed round or level and once more at the
-        end, so that `resume_augmented_lagrangian` can continue an interrupted run. The
-        outer record
-        holds the configuration of the backend of every inner Run, and the model of a
-        noisy Aer backend is saved once in the directory. The rounds are the same as
-        without a directory, except that a saved Run also writes its run log and inputs,
-        which count against `max_data_bytes`, so a run whose data limit binds can stop
-        earlier, and that a round whose preparation raised reads its counts from its
-        closed Run folder.
+        With `directory`, the run saves these files, so that
+        `resume_augmented_lagrangian` can continue an interrupted run:
+
+        - every inner Run, under `iterations/<k>/run/`, or
+          `iterations/<k>/levels/<z>/run/` with refinement
+        - the outer record, the file `controller.json` with the run's arguments and its
+          completed rounds and levels, rewritten after each completed round or level and
+          once more at the end
+
+        The outer record holds the configuration of the backend of every inner Run, and
+        the model of a noisy Aer backend is saved once in the directory.
+
+        The rounds are the same as without a directory, with two exceptions:
+
+        - A saved Run also writes its [run log](../../glossary.md#run-log) and inputs,
+          which count against `max_data_bytes`, so a run whose data limit binds can stop
+          earlier.
+        - A round whose preparation raised reads its counts from its closed Run folder.
 
     Examples:
         This is the unit-disk example of the guide. On the 4-point grid of each axis the
@@ -2504,43 +2558,58 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
 def plan_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), execution=None, shots=None, seed=None):
     """Plan round 0 of `solve_augmented_lagrangian` without a Run, to inspect its preprocessing and cost.
 
-    The call does what `solve_augmented_lagrangian` does before its first inner Run,
-    with the same arguments: the checks and the support-wise preprocessing of the
-    problem, the representation of the kept inequalities in round 0 under
-    `options.inequality_form`, with its automatic selection when chosen, and the Plan of
-    round 0's inner problem, planned from the first child of `SeedSequence(seed)` as the
-    solve plans it. The returned Plan is therefore the Plan that the solve's round 0
-    would prepare, and [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] and
+    The call does what `solve_augmented_lagrangian` does before its first inner
+    [Run](../../glossary.md#run), with the same arguments:
+
+    - the checks and the support-wise preprocessing of the problem
+    - the representation of the kept inequalities in round 0 under
+      `options.inequality_form`, with its automatic selection when chosen
+    - the [Plan](../../glossary.md#plan) of round 0's inner problem, planned from the
+      first child of `SeedSequence(seed)` as `solve_augmented_lagrangian` plans it
+
+    The returned Plan is therefore the Plan that round 0 of
+    `solve_augmented_lagrangian` would prepare, and
+    [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] and
     [`circuit_resources(plan)`][nwqlib.algorithms.qhd.resources.circuit_resources] apply
     to it. Its width, restricted dimension and CX count describe the inner problem with
-    its slack variables. Nothing is prepared, executed or measured, no state is evolved,
-    and neither a classical reference nor `constrained_grid_minimum` runs, so the call
-    also serves problems whose evolution cannot be simulated. A resource-only QHD with
+    its slack variables.
+
+    The call also serves problems whose evolution cannot be simulated, because nothing
+    is prepared, executed or measured, no state is evolved, and neither a classical
+    reference nor `constrained_grid_minimum` runs. A resource-only QHD with
     `init_prep="none"` is accepted, since no round runs.
 
-    A planning-only call reports the first round only: the preprocessing, with the
-    inequality ranges on the grid, round 0's representation, with its slack caps and its
-    slack-grid error bound for the initial multipliers and penalty, and round 0's inner
-    Plan. Later rounds' multipliers and penalties depend on the points that executed
-    rounds read, so their representations, Plans and costs are not known here. The
-    structural bounds of a whole run, at most `options.max_iterations` rounds within the
-    nominal work and byte bounds of `AugmentedLagrangianRecord.admitted_work_bound`, hold for
-    every round. They bound the recorded categories, with the symbolic term-count scope
-    described there, rather than general preprocessing execution or the exact costs of
-    later rounds. Box refinement is not planned here. A refined round keeps the PHR form
-    where the branch tests do not apply, and its first level plans the inner problem on
-    the same box with the physical scaling, or its unit-box normalization with the
+    A planning-only call reports the first round only:
+
+    - the preprocessing, with the inequality ranges on the grid
+    - round 0's representation, with its slack caps and its slack-grid error bound for
+      the initial multipliers and penalty
+    - round 0's inner Plan
+
+    Later rounds' multipliers and penalties depend on the points that executed rounds
+    read, so their representations, Plans and costs are not known here.
+
+    The bounds of a whole run hold for every round. A run has at most
+    `options.max_iterations` rounds, within the nominal work and byte bounds of
+    `AugmentedLagrangianRecord.admitted_work_bound`. These bounds cover the recorded
+    categories, with the symbolic term-count scope that `admitted_work_bound` describes,
+    and do not bound general preprocessing execution or the exact costs of later rounds.
+
+    Box refinement is not planned here. A refined round keeps the PHR form where the
+    branch tests do not apply. Its first level plans the inner problem on the same box
+    with the physical scaling, or the unit-box normalization of that problem with the
     search model.
 
     Args:
         problem (ConstrainedOptimization): The problem, with SymPy expressions that
             can be evaluated, not a saved problem description.
         qhd (QHD): The QHD configuration of every round.
-        options (AugmentedLagrangian): The layer's options.
+        options (AugmentedLagrangian): The options of the augmented-Lagrangian layer.
         execution (str | None): `"quantum"` (the default) or `"classical"`, as in
             `solve_augmented_lagrangian`. Automatic selection converts inequalities
             under quantum execution only.
-        shots (int | None): Shots per round, or None for exact readout.
+        shots (int | None): Shots per round, or None for exact readout, that is,
+            without shot sampling, subject to numerical rounding.
         seed (int | None): Nonnegative root seed of the run.
 
     Returns:
@@ -2551,9 +2620,9 @@ def plan_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), ex
             or None under `inequality_form="phr"`, and round 0's inner QHD Plan.
 
     Raises:
-        ValueError: As `solve_augmented_lagrangian` before its first Run, including a
-            round-0 planning that QHD rejects, which a solve would raise from its first
-            round.
+        ValueError: If `solve_augmented_lagrangian` would raise it before its first
+            Run. This includes a round-0 planning that QHD rejects, which
+            `solve_augmented_lagrangian` would raise from its first round.
     """
     import numpy as np
 
@@ -2928,29 +2997,34 @@ _COMPARED_TEXT = (
 class ConstrainedQHDResult:
     """Result of an augmented-Lagrangian run: its record, its problem and its inner QHD results.
 
-    The problem is the `ConstrainedOptimization` with its SymPy expressions, which the
-    portable record describes but does not hold.
-
     `solve_augmented_lagrangian`, `resume_augmented_lagrangian` and
     `load_augmented_lagrangian` return it. The answer is `candidate`, the best point in
     original coordinates, with `objective`, f there in original units, and
     `termination`, the stopping status. Read the feasibility and complementarity of that
     point in `best.evaluation`, and the multiplier estimates with `multipliers()`. A
-    stopping status does not assess optimality. `best` and `last` are separate rounds.
-    `candidate` and `objective` describe `best`. The multipliers and the penalty belong
-    to `last`. They are the tentative multipliers lambda+ and mu+ of the last round,
-    which are the run's multiplier estimates, next to the multipliers that round used,
-    and they do not form a KKT pair with `best`. `print(result)` summarizes the run,
-    `report()` returns it as JSON-ready data, and `save(path)` writes it to a new
-    directory.
+    stopping status does not assess optimality.
+
+    `best` and `last` are separate rounds:
+
+    - `candidate` and `objective` describe `best`.
+    - The multipliers and the penalty belong to `last`. They are the tentative
+      multipliers lambda+ and mu+ of the last round, which are the run's multiplier
+      estimates, next to the multipliers that round used. They do not form a KKT pair
+      with `best`.
+
+    The problem is the `ConstrainedOptimization` with its SymPy expressions, which the
+    `record` describes but does not hold.
+
+    `print(result)` summarizes the run, `report()` returns it as JSON-ready data, and
+    `save(path)` writes it to a new directory.
 
     Attributes:
-        record: The portable
+        record: The record of the run, an
             [`AugmentedLagrangianRecord`][nwqlib.algorithms.qhd.constrained_records.AugmentedLagrangianRecord].
-        problem: The ConstrainedOptimization, with its SymPy expressions.
-        results: The inner QHDAnalysis of each round in `record.iterations`, or None for
-            a round whose inner solve raised. With refinement, each round's entry is the
-            tuple of the QHDAnalysis of its completed levels, in level order.
+        problem: The `ConstrainedOptimization`, with its SymPy expressions.
+        results: The inner `QHDAnalysis` of each round in `record.iterations`, or None
+            for a round whose inner solve raised. With refinement, each round's entry is
+            the tuple of the `QHDAnalysis` of its completed levels, in level order.
     """
 
     record: AugmentedLagrangianRecord
@@ -2990,17 +3064,17 @@ class ConstrainedQHDResult:
 
     @property
     def iterations(self):
-        """Every started round, as ALIteration records."""
+        """Every started round, as `ALIteration` records."""
         return self.record.iterations
 
     @property
     def resources(self):
-        """Totals of the rounds and the layer's preprocessing, as ALResources."""
+        """Totals of the rounds and of the augmented-Lagrangian layer's preprocessing, as `ALResources`."""
         return self.record.resources
 
     @property
     def best(self):
-        """The ALIteration of the reported best point, or None when no round chose a point.
+        """The `ALIteration` of the reported best point, or None when no round chose a point.
 
         It is the feasible round with the least f, or the round with the least violation
         when no round is feasible.
@@ -3009,7 +3083,7 @@ class ConstrainedQHDResult:
 
     @property
     def last(self):
-        """The ALIteration of the last round that chose a point, or None."""
+        """The `ALIteration` of the last round that chose a point, or None."""
         return None if self.record.last is None else self.record.iterations[self.record.last]
 
     @property
@@ -3019,27 +3093,30 @@ class ConstrainedQHDResult:
 
     @property
     def objective(self):
-        """f at the best point in original units, or None."""
+        """The objective f at the best point, in original units, or None."""
         return None if self.best is None else self.best.evaluation.objective
 
     @property
     def penalty(self):
-        """rho of the last round that chose a point, or None."""
+        """The penalty rho of the last round that chose a point, or None."""
         return None if self.last is None else self.last.penalty
 
     def multipliers(self, *, tentative=True):
         """Return the last round's `(equality, inequality)` multipliers in original units, or None.
 
-        The layer's multipliers belong to the scaled problem, and each is converted to
-        original units, `lambda_i = (s_f/s_{h_i}) lambda~_i` and
+        The multipliers of the augmented-Lagrangian layer belong to the scaled problem,
+        and each is converted to original units, `lambda_i = (s_f/s_{h_i}) lambda~_i` and
         `mu_j = (s_f/s_{g_j}) mu~_j`, formed exactly and rounded once. A value outside the
-        normal binary64 range raises ValueError. `tentative=True`, the default, converts
-        lambda+ and mu+ of the last round, the run's estimates, and False the multipliers
-        that round used, the initial multipliers when it is round 0. The equality tuple
-        follows the problem's equalities, and the inequality tuple follows
-        `record.preprocessing.inequalities`, the problem positions of the inequalities that
-        the rounds use, so an inequality absorbed into the box has no entry. None when no
-        round chose a point.
+        normal binary64 range raises ValueError.
+
+        With `tentative=True`, the default, it converts lambda+ and mu+ of the last round,
+        the run's estimates. With `tentative=False` it converts the multipliers that round
+        used, which are the initial multipliers when that round is round 0.
+
+        The equality tuple follows the problem's equalities, and the inequality tuple
+        follows `record.preprocessing.inequalities`, the problem positions of the
+        inequalities that the rounds use, so an inequality absorbed into the box has no
+        entry. It returns None when no round chose a point.
         """
         if self.last is None:
             return None
@@ -3254,28 +3331,37 @@ class ConstrainedQHDResult:
     def report(self, *, failure_probability=DEFAULT_FAILURE_PROBABILITY):
         """Return a JSON-ready report built only from the run's record and content hashes.
 
-        It performs no objective evaluation, planning or measurement. `multipliers` maps each constraint's
-        problem position, as a string, to its original-unit multiplier estimate
-        (`multipliers()`), separately for equalities and inequalities, and is None when no
-        round chose a point or a value lies outside the normal binary64 range, which a
-        statement then names. `inner_results` holds one content hash per round, or with
-        refinement one list of level hashes per round, and `refinement` the number of levels
-        and the stopping reason of each round's refinement, None without refinement.
-        `inequality_forms` holds, per round, the form of each kept inequality by problem
-        position, the round's slack-grid error bound and why the policy chose the forms
-        (`InnerRepresentation`), and is None under `inequality_form="phr"`.
+        It performs no objective evaluation, planning or measurement. The returned
+        dictionary holds these entries, among others:
+
+        - `multipliers` maps each constraint's problem position, as a string, to its
+          original-unit multiplier estimate (`multipliers()`), separately for equalities
+          and inequalities. It is None when no round chose a point or a value lies
+          outside the normal binary64 range, which a statement then names.
+        - `inner_results` holds one content hash per round, or, for a run with
+          refinement, one list of level hashes per round.
+        - `refinement` holds the number of levels and the stopping reason of each round's
+          refinement, and is None for a run without refinement.
+        - `inequality_forms` holds, per round, the form of each kept inequality by
+          problem position, the round's slack-grid error bound and why the policy chose
+          the forms (`InnerRepresentation`). It is None under `inequality_form="phr"`.
 
         With counts and box refinement, `confidence` contains lower bounds on the mass of
-        each level's selected region, the box formed by the marginal intervals that the
-        level keeps or the chosen side of a stall split, in the level's backend-sampled
-        distribution conditioned on valid decoding, with simultaneous 95% confidence by
-        default. The horizon is
+        each level's selected region, with simultaneous 95% confidence by default. The
+        selected region is the box formed by the marginal intervals that the level keeps,
+        or the chosen side of a stall split. The masses are those of the level's
+        backend-sampled distribution conditioned on valid decoding.
+
+        The horizon, the number of levels that the simultaneous confidence covers, is
         `max_iterations * max_levels` for the whole run, including early termination.
-        Hoeffding and one-sided Clopper–Pearson bounds each use half the failure budget,
-        and each level reports the larger available bound. The dimension includes its
-        slack coordinates. The sampling assumptions and binary64 evaluation are those of
-        [Proposition 49](../../mathematics.md#r49). Exact readout, no refinement, no completed
-        counts levels, or explicit `None` gives `confidence=None`.
+        Hoeffding and one-sided Clopper–Pearson bounds each use half of the total failure
+        probability, and each level reports the larger available bound. The `dimension`
+        of each level in `confidence` includes the slack coordinates of its inner
+        problem. The sampling assumptions and binary64 evaluation are those of
+        [Proposition 49](../../mathematics.md#r49).
+
+        `confidence` is None for exact readout, for a run without refinement, when no
+        level with counts completed, or with `failure_probability=None`.
 
         Args:
             failure_probability (float | None): Default `0.05`. Total failure probability
@@ -3321,15 +3407,20 @@ class ConstrainedQHDResult:
     def save(self, path):
         """Write the run to a new directory and return its path.
 
-        The directory holds `constrained.json` (format `qhd.constrained/5`) with the record,
-        `problem.pickle` with the SymPy objective, variables and constraints, and
-        `iterations/<k>/result/`, each inner Result saved by its own archive. With
-        refinement each completed level z of round k has its Result under
+        `load_augmented_lagrangian` reads the directory back. It holds these files:
+
+        - `constrained.json` (format `qhd.constrained/5`), with the record
+        - `problem.pickle`, with the SymPy objective, variables and constraints
+        - `iterations/<k>/result/`, each inner [Result](../../glossary.md#result) saved
+          by its own archive
+
+        With refinement, each completed level z of round k has its Result under
         `iterations/<k>/levels/<z>/result/` instead, and the record nests the refinement
-        records. One format, `qhd.constrained/5`, covers both shapes, because the record
-        itself says which shape a folder has. `load_augmented_lagrangian` reads it back. The
-        archive saves the problem itself, because no Plan holds a ConstrainedOptimization.
-        A failed save removes the directory.
+        records. One format, `qhd.constrained/5`, covers both layouts, because the record
+        itself says which layout a folder has.
+
+        The archive saves the problem itself, because no [Plan](../../glossary.md#plan)
+        holds a `ConstrainedOptimization`. A failed save removes the directory.
 
         Args:
             path (str | Path): A directory that does not exist yet. Its parent must exist.
@@ -3367,12 +3458,14 @@ def load_augmented_lagrangian(path):
 
     `load_augmented_lagrangian(path)` reads the directory that
     `ConstrainedQHDResult.save` wrote and returns the `ConstrainedQHDResult`. The record
-    supplies the original problem and completed rounds. Reading `problem.pickle`
-    resolves SymPy classes only, and each rebuilt expression is compared with its saved
-    description. The rebuilt problem must have the problem's content hash in the
-    record. Each inner Result is loaded with `load_result` and must have the
-    recorded result and Plan hashes. With refinement each level's Result must have the
-    result and Plan hashes of its `RefinementLevel`.
+    supplies the original problem and completed rounds.
+
+    Reading `problem.pickle` resolves SymPy classes only, and each rebuilt expression is
+    compared with its saved description. The rebuilt problem must have the problem's
+    content hash in the record. Each inner [Result](../../glossary.md#result) is loaded
+    with `load_result` and must have the recorded result and
+    [Plan](../../glossary.md#plan) hashes. With refinement each level's Result must have
+    the result and Plan hashes of its `RefinementLevel`.
 
     Args:
         path (str | Path): The directory that `ConstrainedQHDResult.save` wrote.
@@ -3455,73 +3548,94 @@ def resume_augmented_lagrangian(directory, *, backend, progress=None, end_at_unf
     Pass the directory and the backend of the original call. The directory's outer
     record holds the run's problem, QHD configuration, options, refinement options,
     execution, shots, root entropy, cumulative limits and backend configuration, and its
-    completed rounds and levels. The layer wrote every file of the directory, and resume
-    reads them as they are. A directory is read-only like a saved Run folder
+    completed rounds and levels.
+
+    The augmented-Lagrangian layer wrote every file of the directory, and this function
+    reads them as they are. A directory is read-only like a saved
+    [Run](../../glossary.md#run) folder
     ([Saved folders are read-only](../../saved_evidence.md#saved-folders-are-read-only)),
-    and resume does not detect edits. Before any new work, `backend` must have the saved
-    configuration,
-    and for a noisy Aer run resume attaches the noise model saved in the directory to its
-    own copy of `backend`, so that the Runs it creates run the original model in a new
-    process too. Another backend raises ValueError before anything is reopened, planned
-    or saved. The expressions rebuilt from `problem.pickle` must match the saved
-    objective, ordered variables and constraints, or ValueError is raised before any completed Result is
-    read or the run advances, since an expression that the reader cannot reproduce would
-    otherwise continue the run as another problem. The completed rounds' and levels'
-    Results are read from their Runs with `load_run`, and the layer's preprocessing and
-    check counts are read from the setup that the first call saved, without recomputing
-    them to detect an edit.
+    and this function does not detect edits.
+
+    Before any new work, these rules apply:
+
+    - `backend` must have the saved configuration. Another backend raises ValueError
+      before anything is reopened, planned or saved.
+    - For a noisy Aer run, this function attaches the noise model saved in the
+      directory to its own copy of `backend`, so that the Runs it creates run the
+      original model in a new process too.
+    - The expressions rebuilt from `problem.pickle` must match the saved objective,
+      ordered variables and constraints, or ValueError is raised before any completed
+      Result is read or the run advances. An expression that cannot be reproduced would
+      otherwise continue the run as another problem.
+
+    The completed rounds' and levels' [Results](../../glossary.md#result) are read from
+    their Runs with `load_run`. The layer's preprocessing and check counts are read from
+    the setup that the first call saved, without recomputing them to detect an edit.
 
     The rounds then continue from the last completed round, with the state and the
     random stream of the uninterrupted run. A round in progress reuses the inequality
     representation saved before its first inner Run, after checking that it rebuilds the
-    saved inner objective, so automatic selection is not repeated, and
-    a completed round's Result must belong to its recorded inner Plan. A round or level
-    whose Run exists continues that Run with `load_run(...).wait()`, and none gets a
-    second Run, so completed work is read from the records and a continued Run is
-    counted once, by its own run log. When that Run cannot finish without new work,
-    because the interruption stopped a local measurement or classical
-    evolution whose outcome nothing can retrieve, its error propagates with a note, and
-    the outer record keeps its saved rounds and levels unchanged. An interrupted local
-    preparation stops resume in the same way, because resume makes no new preparation.
-    To prepare it again, open the Run of that round or level under the directory with
-    `load_run`, call `run.resume(rebuild_preparations=True)` and resume again. With
-    `end_at_unfinishable=True` the run instead ends there with `inner_failed`, keeps its
-    completed rounds and records the Run's error as the failure. This option handles an
-    unfinishable continuation after a Run has reopened. A Run folder without a saved
-    run-log header fails during reopen and is not handled by `end_at_unfinishable`.
-    Reopen does not remove or recreate that folder automatically. Before a completed
-    round or level exists, an inner failure still propagates. Resume covers an
-    interrupted process, not a power loss.
+    saved inner objective, so automatic selection is not repeated. A completed round's
+    Result must belong to its recorded inner [Plan](../../glossary.md#plan).
+
+    A round or level whose Run exists continues that Run with `load_run(...).wait()`,
+    and none gets a second Run. Completed work is therefore read from the records, and a
+    continued Run is counted once, by its own [run log](../../glossary.md#run-log).
+
+    When a continued Run cannot finish without new work, because the interruption stopped
+    a local measurement or classical evolution whose outcome nothing can retrieve, its
+    error propagates with a note, and the outer record keeps its saved rounds and levels
+    unchanged. An interrupted local preparation stops this function in the same way,
+    because this function makes no new preparation. To prepare it again:
+
+    1. Open the Run of that round or level under the directory with `load_run`.
+    2. Call `run.resume(rebuild_preparations=True)`.
+    3. Call `resume_augmented_lagrangian` again.
+
+    This function covers an interrupted process, not a power loss.
 
     A directory whose run has ended returns its result, with the inner Results read from
     their Runs, and plans, evaluates and measures nothing.
 
     Resuming gives the records of an uninterrupted saved run with the same root entropy,
-    apart from the fields that differ between any two saved executions, namely the
-    identifiers of the Runs and Results, which every Run draws anew, the byte counts of
-    the saved data, whose text of wall times and measured timings varies in length from run
-    to run, and the content hashes that include these fields. A preparation rebuilt through
-    `load_run` stays counted, so on a quantum run `circuit_preparations` of that round and
-    of the total is one higher than in an uninterrupted run. Those byte counts enter
-    the remainder of `max_data_bytes`, so a run whose data limit is almost spent can
-    stop at another round, as two uninterrupted saved runs can.
+    apart from the fields that differ between any two saved executions:
+
+    - the identifiers of the Runs and Results, which every Run draws anew
+    - the byte counts of the saved data, whose text of wall times and measured timings
+      varies in length from run to run
+    - the content hashes that include these fields
+
+    Those byte counts enter the remainder of `max_data_bytes`, so a run whose data limit
+    is almost spent can stop at another round, as two uninterrupted saved runs can.
+
+    A preparation rebuilt through `load_run` stays counted, so on a quantum run
+    `circuit_preparations` of that round and of the total is one higher than in an
+    uninterrupted run.
+
+    `end_at_unfinishable`. With `end_at_unfinishable=True` the run instead ends with
+    `inner_failed` at a round or level whose Run cannot finish without new work, keeps
+    its completed rounds and records the Run's error as the failure. This option handles
+    a Run that has reopened but cannot finish without new work. Before a completed round
+    or level exists, an inner failure still propagates.
+
+    A Run folder without a saved run-log header fails during reopening and is not
+    handled by `end_at_unfinishable`. Reopening does not remove or recreate that folder
+    automatically.
 
     Args:
         directory (str | Path): The directory of
             `solve_augmented_lagrangian(..., directory=...)`.
         backend (object): The backend of the original call, whose configuration the
             directory records. None stands for `AerBackend()` under quantum execution, as
-            in the original call. For a noisy Aer run in a new process,
+            in the original call. For a noisy Aer run in a new process, pass
             `AerBackend(noise_model_id=...)` with the `noise_model_id` of the original
-            backend, which the error for another backend names.
+            backend. The error for another backend names that `noise_model_id`.
         progress (object | None): Progress callback of the inner Runs that this call
             creates or continues, as in `nwqlib.solve`.
         end_at_unfinishable (bool): Default `False`, which raises the Run's error and
-            leaves the directory as it is for a later resume. True ends the run with
+            leaves the directory as it is for a later resumption. True ends the run with
             `inner_failed` at a round or level whose Run cannot finish without new work.
-            It handles an unfinishable continuation after a Run has reopened, not a Run
-            folder without a saved run-log header, which fails during reopen. Before
-            a completed round or level exists, an inner failure still propagates.
+            See `end_at_unfinishable` above.
 
     Returns:
         result (ConstrainedQHDResult): The run, as `solve_augmented_lagrangian` returns
@@ -3584,45 +3698,56 @@ def constrained_grid_minimum(result, *, max_work=None, max_bytes=None):
     supplies neither a continuous optimum nor an expression-evaluation error
     certificate.
 
-    Selection. Given a finite reference objective array f and a Boolean feasible mask,
-    ``argmin(where(feasible, f, inf))`` returns the first feasible minimum in C order,
-    which is the lexicographically first tuple. For each original equality value h and
-    inequality value g, the recorded positive scale is applied before comparing with the
-    tolerance: the violation is ``max(max(abs(h/s_h)), max(max(g/s_g, 0)))``, with an
-    empty maximum zero. All raw values must be finite and real, even at infeasible
-    points. Division may overflow if a scale is tiny, which gives infinite infeasibility
-    and rejects that point as infeasible. Vectorized expression evaluation may change
-    the reference table's entries relative to scalar evaluation and can change a minimum
-    or feasibility decision near a threshold, so this is one consistent array-evaluated
-    reference table, and re-evaluating only the chosen point scalarly would not restore
-    a scalar ranking.
+    **Selection.** Given a finite reference objective array f and a Boolean feasible
+    mask, ``argmin(where(feasible, f, inf))`` returns the first feasible minimum in C
+    order, which is the lexicographically first tuple. For each original equality value
+    h and inequality value g, the recorded positive scale is applied before comparing
+    with the tolerance. The violation is ``max(max(abs(h/s_h)), max(max(g/s_g, 0)))``,
+    with an empty maximum zero.
 
-    The signed gap compares a recorded objective with a freshly evaluated grid minimum
-    and can be negative. Let G be the nonempty grid subset passing this check's computed
-    feasibility test, and let the chosen point a lie in G. Suppose a finite E >= 0
-    bounds the absolute error of the recorded objective at a and of every fresh objective
-    evaluation on G, relative to exact values at those same coordinates. For finite
-    reported gap r and u = 2**-53, the exact gap `F(a) - min_G F` is at most
-    `r/(1-u) + 2*E` when r >= 0, and `r/(1+u) + 2*E` when r < 0. These are
-    real-arithmetic inequalities under round-to-nearest binary64 with gradual underflow.
-    This function establishes neither E nor equality of G with the mathematically
-    feasible grid set.
+    All raw values must be finite and real, even at infeasible points. Division may
+    overflow if a scale is tiny, which gives infinite infeasibility and rejects that
+    point as infeasible.
 
-    The reference enumerates the original variables only, also for a run whose rounds
-    added slack variables, and applies the original feasibility test. It evaluates f, h
-    and g in their written form. This can raise ValueError at a grid point where the
+    Vectorized expression evaluation may change the reference table's entries relative
+    to scalar evaluation and can change a minimum or feasibility decision near a
+    threshold. The reference is therefore one consistent array-evaluated table, and
+    re-evaluating only the chosen point scalarly would not restore a scalar ranking.
+
+    **Gap.** The signed gap compares a recorded objective with a freshly evaluated grid
+    minimum and can be negative.
+
+    Let G be the nonempty grid subset passing this check's computed feasibility test,
+    and let the chosen point a lie in G. Suppose a finite E >= 0 bounds the absolute
+    error of the recorded objective at a and of every fresh objective evaluation on G,
+    relative to exact values at those same coordinates. For finite reported gap r and
+    `u = 2**-53`, the exact gap `F(a) - min_G F` is at most:
+
+    - `r/(1-u) + 2*E` when r >= 0
+    - `r/(1+u) + 2*E` when r < 0
+
+    These are real-arithmetic inequalities under round-to-nearest binary64 with gradual
+    underflow. This function establishes neither E nor equality of G with the
+    mathematically feasible grid set.
+
+    **Limits and cost.** The reference enumerates the original variables only, also for
+    a run whose rounds added slack variables, and applies the original feasibility test.
+    It evaluates f, h and g in their written form.
+
+    Evaluation in the written form can raise ValueError at a grid point where the
     original binary64 evaluation fails, for example through intermediate overflow on a
     term whose initial check used only its support tables. Neither this reference nor
     the initial check certifies the exact real domain or bounds expression-evaluation
     error.
 
-    A run with box refinement is rejected. Its rounds search nested grids that each run
-    chooses from its own distributions, and the preprocessed box's grid is only the
-    first of them, so a feasible minimum of that grid is not the finite-grid reference
-    of the points the run compared, and the gap would mix points of different grids.
+    A run with box refinement raises ValueError. In each round, the refinement chooses its next box from the current
+    level's distribution. The grid of the preprocessed box is only the initial
+    original-variable grid. A feasible minimum of that grid is therefore not the finite-grid
+    reference of the points the run compared, and the gap would mix points of different
+    grids.
 
     Before the first evaluation, the reference checks its work and the bytes of one slab,
-    the block of at most 2**16 grid points it evaluates at a time in C order, against
+    the block of at most `2**16` grid points it evaluates at a time in C order, against
     `max_work` and `max_bytes` by the counting rules in
     [Engineering constants](../../ENGINEERING_CONSTANTS.md#qhd-augmented-lagrangian-defaults).
     It keeps no reference table of all `K**d` grid points.
@@ -3637,8 +3762,8 @@ def constrained_grid_minimum(result, *, max_work=None, max_bytes=None):
 
     Returns:
         reference (ConstrainedGridMinimum): The least evaluated feasible value in
-            `objective`, its point, the signed gap in `gap` and the checked work.
-
+            `objective`, its point, the signed gap in `gap` and, in `work`, the work
+            counted before the first evaluation.
 
     Raises:
         ValueError: If `max_work` is neither a positive integer nor `None`, if

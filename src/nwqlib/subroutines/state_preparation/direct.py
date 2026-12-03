@@ -1,8 +1,33 @@
 """Exact preparation of a state vector by direct circuit construction.
 
-Exact basis, full-uniform, and supported prefix-uniform states use exact fast paths. General vectors use conditional magnitude rotations and a phase diagonal without synthesis cutoffs.
+Exact basis, full-uniform, and supported prefix-uniform states use exact
+fast paths. A prefix-uniform state has equal amplitudes on a prefix
+``0, ..., m - 1`` of the indices. General vectors use conditional magnitude
+rotations and a phase diagonal without synthesis cutoffs.
 
-The general path follows Mottonen et al., quant-ph/0407010v1, Sec. III. It applies a binary tree of uniformly controlled RY rotations with the angles of their Eq. (8) and then the phases. The paper interleaves phase-equalizing RZ multiplexors (Eqs. (4) and (5)) with the RY levels and cancels one CX from each multiplexor, two at each of the ``n - 1`` levels with at least one control, which reaches ``2**(n+1) - 2n - 2`` CX when one end is a basis state (half of the general ``2**(n+2) - 4n - 4`` stated on p. 4). Here all phases form one diagonal after the magnitude tree. Tree and diagonal cost ``2**n - 2`` CX each, ``2 * (2**n - 2)`` in total for a complex state, and a nonnegative vector, such as an LCU coefficient state, omits the diagonal entirely.
+The general path follows Möttönen et al. (2005), Sec. III. It applies a
+binary tree of uniformly controlled RY rotations with the angles of their
+Eq. (8) and then the phases. Here all phases form one diagonal after the
+magnitude tree.
+
+For a state on n qubits, the tree and the diagonal cost ``2**n - 2`` CX
+each, ``2 * (2**n - 2)`` in total for a complex state. A nonnegative
+vector, such as the coefficient state of a linear combination of unitaries
+(LCU), omits the diagonal entirely.
+
+Möttönen et al. (2005) interleave phase-equalizing RZ multiplexors
+(Eqs. (4) and (5)) with the RY levels. They cancel one CX from each
+multiplexor, two at each of the ``n - 1`` levels with at least one control.
+This reaches ``2**(n+1) - 2n - 2`` CX when one end is a basis state, half of
+the general ``2**(n+2) - 4n - 4`` stated on p. 4.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Möttönen, M., Vartiainen, J. J., Bergholm, V., & Salomaa, M. M. (2005).
+    Transformation of quantum states using uniformly controlled rotations. Quantum
+    Information and Computation, 5, 467. arXiv:quant-ph/0407010v1
 """
 
 from __future__ import annotations
@@ -35,7 +60,10 @@ class DirectStatePreparation:
         circuit: Circuit that prepares `normalized_state` from `|0...0>`.
         normalized_state: Normalized target-state amplitudes.
         input_norm: 2-norm of the original input vector.
-        preparation_l2_error: Phase-sensitive construction error in the ideal-gate model. Zero means no algorithmic approximation. Floating-point synthesis and execution roundoff are not measured by circuit construction.
+        preparation_l2_error: Phase-sensitive construction error in the
+            ideal-gate model. Zero means no algorithmic approximation.
+            Circuit construction does not measure floating-point synthesis
+            and execution roundoff.
         num_qubits: Number of qubits in the prepared register.
         method: Name of the construction, `"qiskit_state_preparation"`.
     """
@@ -70,7 +98,13 @@ class DirectStatePreparation:
 def build_qiskit_state_preparation(vector: Any) -> DirectStatePreparation:
     """Build a circuit that prepares a state vector exactly from `|0...0>`.
 
-    Basis states, uniform states and uniform prefixes use exact fast paths. General vectors use a binary magnitude tree and a phase diagonal. Pairwise hypot reductions avoid squared-magnitude underflow. The construction uses `O(n * 2**n)` classical arithmetic and `O(2**n)` numerical storage in memory, without a target unitary or state simulation.
+    Basis states, uniform states and uniform prefixes use exact fast paths.
+    General vectors use a binary magnitude tree and a phase diagonal.
+
+    Pairwise hypot reductions avoid squared-magnitude underflow. For n
+    qubits, the construction uses `O(n * 2**n)` classical arithmetic and
+    `O(2**n)` numerical storage in memory, without a target unitary or
+    state simulation.
 
     Args:
         vector (array_like): Complex state amplitudes of power-of-two
@@ -183,27 +217,31 @@ def direct_tree_bytes(qubits) -> int:
     """Return a coarse memory estimate of the direct magnitude/phase tree on ``qubits`` qubits.
 
     The tree holds one RY multiplexor per qubit and a phase diagonal of one
-    RZ multiplexor per qubit, and a multiplexor with ``k`` controls holds at
-    most ``2 * 2**k`` gates. With one wrapper instruction per multiplexor
-    and diagonal, the tree has fewer than ``4 * 2**q + 2 * q``
-    instructions, each counted at the 256 bytes of the lowering memory
-    check (ENGINEERING_CONSTANTS.md, "Selected block lowering limits").
+    RZ multiplexor per qubit. A multiplexor with ``k`` controls holds at
+    most ``2 * 2**k`` gates. With q = ``qubits`` and one wrapper instruction
+    per multiplexor and diagonal, the tree has fewer than
+    ``4 * 2**q + 2 * q`` instructions. Each instruction is counted at the
+    256 bytes of the memory check of circuit building
+    ([Selected block lowering limits](../../ENGINEERING_CONSTANTS.md#selected-block-lowering-limits)).
     """
     return 256 * ((4 << qubits) + 2 * qubits)
 
 
 class DirectPreparationGate(Gate):
-    """The direct tree of one normalized state, built when its definition is first read.
+    """A gate that builds the direct magnitude and phase tree of one normalized state when its definition is first read.
 
     ``state`` is the normalized direction, global phase included. The
-    definition is the circuit of ``_build_normalized_state_preparation``, so
-    a backend that decomposes the gate, and its controlled and inverse
-    forms, see the same tree. A noiseless Aer statevector execution whose
-    first instruction holds this gate sets ``state`` directly instead and
-    builds no tree (``backends.qiskit_aer._initial_state``). The tree is
-    built only here, so its memory check here covers every path to it: a
-    Run, a backend called directly, resource inspection and a circuit of
-    ``prepare_qiskit`` that the caller transpiles.
+    definition is the exact preparation circuit of ``state``
+    (``_build_normalized_state_preparation``), so a backend that decomposes
+    the gate, and its controlled and inverse forms, see the same tree.
+
+    A noiseless Aer statevector execution whose first instruction holds this
+    gate sets ``state`` directly instead and builds no tree
+    (``backends.qiskit_aer._initial_state``).
+
+    Only this gate builds the tree, so its memory check covers every path to
+    the tree: a Run, a backend called directly, resource inspection and a
+    circuit of ``prepare_qiskit`` that the caller transpiles.
     """
 
     def __init__(self, state):
@@ -224,7 +262,7 @@ class DirectPreparationGate(Gate):
 
 
 def direct_preparation_circuit(normalized_state, *, register_name):
-    """A circuit of one ``DirectPreparationGate`` on all its qubits, the form in which circuit construction holds a direct preparation."""
+    """Return a circuit of one ``DirectPreparationGate`` on all its qubits, which is how circuit construction represents a direct preparation."""
     gate = DirectPreparationGate(normalized_state)
     circuit = QuantumCircuit(QuantumRegister(gate.num_qubits, register_name), name="state_preparation")
     circuit.append(gate, circuit.qubits, copy=False)

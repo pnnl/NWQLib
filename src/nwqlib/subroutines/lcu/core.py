@@ -112,7 +112,7 @@ def _as_unitary_array(unitary: Any, *, dimension: int) -> np.ndarray:
 
 @dataclass(frozen=True, kw_only=True)
 class LCUData:
-    """Checked LCU coefficients, PREP amplitudes and phase-adjusted unitaries.
+    """Checked coefficients of a linear combination of unitaries (LCU), with PREP amplitudes and phase-adjusted unitaries.
 
     [`prepare_lcu_data`][nwqlib.subroutines.lcu.core.prepare_lcu_data] and
     [`prepare_lcu_gate_data`][nwqlib.subroutines.lcu.core.prepare_lcu_gate_data]
@@ -179,6 +179,19 @@ class LCUCircuit:
     returns it. Its `circuit` field holds the result, and `alpha` is
     `data.coefficient_l1_norm`. The fields below are read-only.
 
+    `preparation_l2_error`. Its value depends on the PREP construction:
+
+    - 0 for direct PREP, which makes no algorithmic approximation, and for a
+      single term, which needs no PREP circuit.
+    - None for MPS (matrix product state) PREP of two or more terms, whose
+      circuit error this construction does not evaluate.
+
+    The comparison uses the phases of the prepared vector and
+    ``data.prep_amplitudes`` directly, without minimizing over a global
+    phase. Coherent PREP and its inverse use the circuit's phase, which
+    becomes a relative phase between the control branches when PREP is
+    controlled.
+
     Attributes:
         circuit: The built circuit PREP, SELECT, PREP^dagger on
             ``a + log2 D`` qubits, control register first. With direct PREP
@@ -188,20 +201,15 @@ class LCUCircuit:
             phase-adjusted unitaries, dimensions and register order.
         preparation_backend: PREP construction used in ``circuit``,
             ``"direct"`` or ``"mps_circuit"``.
-        preparation_metadata: JSON-like record of that same PREP
-            construction, such as its method name, error model and, for
-            ``"mps_circuit"``, the TT-SVD summary.
+        preparation_metadata: JSON-like record of the PREP construction
+            used in ``circuit``, such as its method name, error model and, for
+            ``"mps_circuit"``, the summary of the tensor-train singular
+            value decomposition (TT-SVD).
         preparation_l2_error: 2-norm distance between the state PREP
             prepares and the target coefficient state, phases included, in
-            the ideal-gate model, as reported by the PREP construction. 0
-            for direct PREP, which makes no algorithmic approximation, and
-            for a single term, which needs no PREP circuit. None for MPS
-            PREP of two or more terms, whose circuit error this construction
-            does not evaluate. The comparison uses the phases of the
-            prepared vector and ``data.prep_amplitudes`` directly, without
-            minimizing over a global phase. Coherent PREP and its inverse
-            use the circuit's phase, which becomes a relative phase between
-            the control branches when PREP is controlled.
+            the ideal-gate model, as reported by the PREP construction, or
+            None. Its value depends on the PREP construction. See
+            `preparation_l2_error` above.
     """
 
     circuit: QuantumCircuit
@@ -241,15 +249,17 @@ def prepare_lcu_gate_data(
     max_bytes: int | None = None,
     max_work: int | None = None,
 ) -> LCUData:
-    """Check LCU coefficients and compute the PREP data for a SELECT built from your own gates.
+    """Check the coefficients of a linear combination of unitaries (LCU) and compute the PREP data for a SELECT built from your own gates.
 
     The coefficient handling is that of
     [`prepare_lcu_data`][nwqlib.subroutines.lcu.core.prepare_lcu_data],
     for callers whose SELECT branches are inserted as controlled gates
-    rather than dense `UnitaryGate` matrices. `phase_adjusted_unitaries` is
-    empty, and each branch gate must carry its own coefficient phase. The
-    PREP register still encodes only nonnegative coefficient magnitudes.
-    The returned data cannot be passed to `build_lcu_select`.
+    rather than dense `UnitaryGate` matrices.
+
+    Each branch gate must carry its own coefficient phase.
+    `phase_adjusted_unitaries` is empty, and the returned data cannot be
+    passed to `build_lcu_select`. The PREP register still encodes only
+    nonnegative coefficient magnitudes.
 
     Args:
         coefficients (array_like): One-dimensional complex coefficients.
@@ -304,7 +314,7 @@ def prepare_lcu_data(
     max_bytes: int | None = None,
     max_work: int | None = None,
 ) -> LCUData:
-    """Check LCU coefficients and unitaries, and move each coefficient's phase into its unitary.
+    """Check the coefficients and unitaries of a linear combination of unitaries (LCU), and move each coefficient's phase into its unitary.
 
     The result holds the PREP amplitudes `sqrt(|c_j| / alpha)` with
     `alpha = sum_j |c_j|` and the phase-adjusted unitaries
@@ -320,9 +330,9 @@ def prepare_lcu_data(
         unitaries (Sequence[array_like]): One square unitary matrix `U_j`
             per coefficient, of power-of-two dimension D.
         coefficient_atol (float): Default `0.0`. Threshold on the total
-            coefficient 1-norm. The default rejects only a zero norm, so a
-            representable global rescaling is still accepted. This
-            threshold does not prune individual terms. Every nonzero
+            coefficient 1-norm. The default rejects only a zero norm, so any
+            representable global rescaling of the coefficients is accepted.
+            This threshold does not prune individual terms. Every nonzero
             coefficient contributes its phase.
         max_bytes (int | None): Default `None`, the physical memory.
             Byte limit for the coefficient and PREP arrays, the supplied
@@ -498,7 +508,7 @@ def build_lcu_prepare(
     max_bytes: int | None = None,
     max_work: int | None = None,
 ) -> QuantumCircuit:
-    """Build the PREP circuit that loads the LCU coefficient state on the control register.
+    """Build the PREP circuit that loads the coefficient state of a linear combination of unitaries (LCU) on the control register.
 
     Args:
         data (LCUData): Output of `prepare_lcu_data` or
@@ -506,15 +516,17 @@ def build_lcu_prepare(
         preparation_backend (str): Default `"direct"`, the exact magnitude
             tree of
             [`build_qiskit_state_preparation`][nwqlib.subroutines.state_preparation.direct.build_qiskit_state_preparation].
-            `"mps_circuit"` uses the MPS disentangling circuit of
+            `"mps_circuit"` uses the matrix product state (MPS)
+            disentangling circuit of
             [`build_mps_circuit_state_preparation`][nwqlib.subroutines.state_preparation.mps_circuit.build_mps_circuit_state_preparation].
-        mps_max_bond_dim (int | None): Default `None` (no cap). Rank cap for
-            MPS PREP.
+        mps_max_bond_dim (int | None): Default `None` (no limit). Upper
+            limit on the rank for MPS PREP.
         mps_threshold (float): Default `1e-14`. Singular-value threshold for
             MPS PREP. Each singular value at or below it is dropped from the
-            TT-SVD of the unit-norm coefficient state, keeping at least one
-            per bond. The [constants registry](../../ENGINEERING_CONSTANTS.md)
-            gives its reason.
+            tensor-train singular value decomposition (TT-SVD) of the
+            unit-norm coefficient state, keeping at least one per bond. The
+            [constants registry](../../ENGINEERING_CONSTANTS.md) gives its
+            reason.
         mps_num_layers (int): Default `2`. Number of MPS disentangling
             layers.
         max_bytes (int | None): Default `None`, the physical memory.
@@ -526,9 +538,9 @@ def build_lcu_prepare(
     Returns:
         circuit (QuantumCircuit): Circuit targeting
             `sum_j sqrt(|c_j| / alpha) |j>` from `|0...0>`. Direct PREP
-            realizes this ideal relation. Finite-layer MPS PREP approximates
-            it with unevaluated circuit error. TT-SVD discarded weight alone
-            does not bound that circuit error.
+            implements this ideal relation. Finite-layer MPS PREP
+            approximates it, and its circuit error is not evaluated. TT-SVD
+            discarded weight alone does not bound that circuit error.
     """
 
     return _build_lcu_preparation_artifact(
@@ -554,10 +566,14 @@ def build_lcu_select(data: LCUData, *, max_bytes: int | None = None,
     control state, is synthesized exactly (see
     [Controlled dense unitaries](../../development/dense_synthesis.md#controlled-dense-unitaries)).
     SELECT therefore equals the ideal relation to binary64 rounding when
-    every branch is unitary to rounding. A branch that passes Qiskit's
-    constructor check (`numpy.allclose` of `U^dagger U` with the identity,
-    atol 1e-8 and rtol 1e-5) with a larger defect is realized as its unitary
-    polar factor, which differs from it by the order of that defect.
+    every branch is unitary to rounding. Extra padding branches act as
+    identity.
+
+    Qiskit's constructor check is `numpy.allclose` of `U^dagger U` with the
+    identity, with atol 1e-8 and rtol 1e-5. A branch that passes this check
+    with a larger defect is built as its unitary polar factor, which differs
+    from it by the order of that defect.
+
     A branch on ``m = log2(P D)`` qubits, where ``P`` is the number of
     padded addresses and ``D`` is the system dimension, takes at most
     ``(25/96) 4**m - 2**m + 4/3`` CX for ``m >= 3``. This is the bound
@@ -580,11 +596,14 @@ def build_lcu_select(data: LCUData, *, max_bytes: int | None = None,
             control register stores `j`.
 
     Raises:
-        ValueError: If the dense unitary tuple is empty, as in data from
-            `prepare_lcu_gate_data`, or does not cover the supplied term
-            count, or if the arrays or the branch syntheses would exceed
-            `max_bytes` or `max_work`. Extra padding branches act as
-            identity.
+        ValueError: If any of these holds:
+
+            - The dense unitary tuple is empty, as in data from
+              `prepare_lcu_gate_data`.
+            - The dense unitary tuple does not cover the supplied term
+              count.
+            - The arrays or the branch syntheses would exceed `max_bytes`
+              or `max_work`.
     """
 
     unitary_count = len(data.phase_adjusted_unitaries)
@@ -692,19 +711,27 @@ def build_lcu_circuit(
     `build_lcu_select` and composes PREP, SELECT and the inverse of PREP,
     with `alpha = sum_j |c_j|`.
 
+    For a single term the circuit needs no coefficient register and
+    `preparation_l2_error` is 0. For multiple terms, direct PREP targets
+    the coefficient amplitudes and SELECT implements each controlled
+    branch to binary64 rounding when the branch is unitary to rounding.
+    MPS (matrix product state) PREP approximates the coefficient amplitudes.
+    Its preparation error is unevaluated (`preparation_l2_error=None`).
+
     Args:
-        coefficients (array_like): Complex LCU coefficients `c_j`.
+        coefficients (array_like): Complex coefficients `c_j` of the linear
+            combination of unitaries (LCU).
         unitaries (Sequence[array_like]): One D-square unitary matrix `U_j`
             per coefficient, with D a power of two.
         preparation_backend (str): Default `"direct"`, exact PREP.
             `"mps_circuit"` uses MPS disentangling, as for
             `build_lcu_prepare`.
-        mps_max_bond_dim (int | None): Default `None` (no cap). Rank cap for
-            MPS PREP.
+        mps_max_bond_dim (int | None): Default `None` (no limit). Upper
+            limit on the rank for MPS PREP.
         mps_threshold (float): Default `1e-14`. Singular-value threshold for
             MPS PREP. Each singular value at or below it is dropped from the
-            TT-SVD of the unit-norm coefficient state, keeping at least one
-            per bond.
+            tensor-train singular value decomposition (TT-SVD) of the
+            unit-norm coefficient state, keeping at least one per bond.
         mps_num_layers (int): Default `2`. Number of MPS disentangling
             layers.
         max_bytes (int | None): Default `None`, the physical memory.
@@ -716,13 +743,7 @@ def build_lcu_circuit(
     Returns:
         lcu (LCUCircuit): The circuit in `lcu.circuit`, targeting the
             normalized all-zero block `sum_j c_j U_j / sum_j |c_j|`, and
-            `alpha` in `lcu.data.coefficient_l1_norm`. Direct PREP realizes
-            the coefficient amplitudes exactly, and SELECT realizes each
-            controlled branch to binary64 rounding when the branch is
-            unitary to rounding. MPS PREP approximates the coefficient
-            amplitudes, so the realized block can differ. Its error remains
-            unevaluated in the preparation metadata, and
-            `preparation_l2_error` is `None`.
+            `alpha` in `lcu.data.coefficient_l1_norm`. See `lcu` above.
 
     Examples:
         The control register is the low-order bits, so the block is read at

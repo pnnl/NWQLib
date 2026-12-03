@@ -1,4 +1,12 @@
-"""Explicit original-input QLS comparisons, sharing one reference solve."""
+"""Explicit original-input QLS comparisons, sharing one reference solve.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Dalzell, A. M. (2024). A shortcut to an optimal quantum linear system solver.
+    arXiv:2406.12086v2
+"""
 
 from nwqlib._limits import byte_allowance, exceeds, memory_limit
 
@@ -20,54 +28,79 @@ class QLSVerification(Record):
     Build it with keyword arguments and pass it to
     `result.verify(checks=...)`, for example
     `result.verify(checks=QLSVerification(comparisons=("spectral_domain",)))`.
-    `comparisons` is the only required argument. The call returns
-    `(receipt, facts)`: a `VerificationReceipt` that records the check, its
-    raw values and the numerical calls it made, and a tuple with one
-    nonnegative dimensionless `FramedFact` per comparison, in the given
-    order, ready for `Certificate.with_verification` with the same options. The receipt also
-    keeps the companion values, such as raw discrepancies and error
-    budgets. The [QLS guide](../../algorithms/qls.md#explicit-verification-and-evidence)
+    `comparisons` is the only required argument.
+
+    The call returns `(receipt, facts)`. `receipt` is a `VerificationReceipt`
+    that records the check, its raw values and the numerical calls it made.
+    `facts` is the [error evidence](../../glossary.md#error-evidence) of the
+    check, a tuple with one nonnegative dimensionless `FramedFact` per
+    comparison, in the given order. It is ready for
+    `Certificate.with_verification` with the same options. The receipt also
+    keeps the companion values, such as raw discrepancies and error budgets.
+    The
+    [QLS guide](../../algorithms/qls.md#explicit-verification-and-evidence)
     shows a complete check.
 
     All comparisons share one solve of the original `A/alpha` with the
     normalized b, and a spectral-only request solves nothing. When that solve
     fails, for example on a singular `A`, each comparison that needs it gives
     an unknown fact with the reason, which a certificate reads as INCONCLUSIVE.
-    Singular endpoints that the Plan already computed are reused. A comparison that
-    needs only the norm of the solution, such as `"eq17"`, reuses the
-    encoded reference norm that a grid or noisy-search norm model recorded
-    from its own solve, which is that model's intermediate value, not
-    independent evidence. A new spectral or solution reference needs a
-    dense A, and compact Pauli or sparse input is never converted to a
-    dense matrix. Without `relative_tolerance`, `"inverse_relative_error"`
-    reports the raw relative error divided by the nominal allowance of the
-    two selected components, `e + polynomial_kappa s delta / ||y_ref||`,
-    with e the polynomial's `residual_check_value`, delta the
-    phase residual (zero for classical execution), s the
-    polynomial rescale and `y_ref = (A/alpha)^-1 b/||b||`. A value of 0.386
-    then means 0.386 of that allowance, not 38.6% physical inverse error.
+
+    Singular endpoints that the [Plan](../../glossary.md#plan) already
+    computed are reused. A comparison that needs only the norm of the
+    solution, such as `"eq17"`, reuses the encoded reference norm that a grid
+    or noisy-search norm model recorded from its own solve. That norm is the
+    model's intermediate value, not independent evidence. A new spectral or
+    solution reference needs a dense A, and compact Pauli or sparse input is
+    never converted to a dense matrix.
+
+    Without `relative_tolerance`, `"inverse_relative_error"` reports the raw
+    relative error divided by the nominal allowance of the two selected
+    components:
+
+        e + polynomial_kappa s delta / ||y_ref||
+
+    The symbols are:
+
+    - e, the polynomial's `residual_check_value`
+    - delta, the residual of the phases that the Result's circuits used
+      (`QLSAnalysis.phase_error`, zero for classical execution)
+    - s, the polynomial rescale
+    - `y_ref = (A/alpha)^-1 b/||b||`
+
+    For example, a value of 0.386 means 0.386 of that allowance, not 38.6%
+    physical inverse error.
+
     The raw error also contains rounding of the circuit and the reference,
     which the allowance leaves out, so a FAIL means only that the raw error
-    exceeds the allowance. It does not say which contribution is
+    exceeds the allowance. A FAIL does not say which contribution is
     responsible, and it can occur with a raw error below `epsilon_inv`. A
-    missing phase residual leaves that allowance unknown. The automatic mass
-    windows and the default `5*epsilon_inv` direction window are heuristics.
-    These checks do not prove a bound on the total physical error or
-    establish confidence coverage.
+    missing phase residual leaves that allowance unknown.
+
+    The automatic mass windows and the default `5*epsilon_inv` direction
+    window are heuristics. These checks do not prove a bound on the total
+    physical error or establish confidence coverage.
+
+    `comparisons`. The comparisons are:
+
+    - `"spectral_domain"` checks that `alpha` and `kappa_be` cover the
+      original singular endpoints.
+    - `"inverse_relative_error"` and `"inverse_success"` compare the
+      `"qsvt_inverse"` output and its success mass with the shared reference
+      solve.
+    - `"shortcut_direction"` compares a shortcut's unit direction modulo
+      global phase.
+    - `"eq17"` compares a shortcut's success mass with the window of
+      Dalzell (2024), Eq. (17).
+
+    The inverse comparisons need an inverse Plan, and the shortcut
+    comparisons need a shortcut Plan.
 
     Attributes:
         name: Default `"reference"`. Prefix of every reported fact. Each
             check is named `name + "." + comparison`.
-        comparisons: Required. Distinct comparisons, at least one.
-            `"spectral_domain"` checks that `alpha` and `kappa_be` cover the
-            original singular endpoints. `"inverse_relative_error"` and
-            `"inverse_success"` compare the `"qsvt_inverse"` output and its
-            success mass with the shared reference solve.
-            `"shortcut_direction"` compares a shortcut's unit direction
-            modulo global phase. `"eq17"` compares a shortcut's success mass
-            with Dalzell's Eq. (17) window (arXiv:2406.12086v2). The inverse
-            comparisons need an inverse Plan, and the shortcut comparisons a
-            shortcut Plan.
+        comparisons: Required. Distinct comparisons, at least one. See
+            `comparisons` above.
         relative_tolerance: Default `None`. Nonnegative threshold on the
             relative L2 inverse error, compared with the raw error. `None`
             reports the error divided by the nominal allowance above,
@@ -539,7 +572,9 @@ def _comparisons(plan, result, options, *, bounds, norm, discrepancy, parameters
         if lower_deficit is not None and upper_deficit is not None
         else None
     )
-    delta = 0.0 if plan.execution == "classical" else rec.phase_error
+    # The residual of the phases that the measured circuits used, which
+    # analysis bound to their preparation records (quantum._phase_evidence).
+    delta = 0.0 if plan.execution == "classical" else result.phase_error
     s, k = rec.polynomial.rescale, rec.polynomial_kappa
     # The polynomial check is relative to each inverse component.
     # The ideal postselected amplitude has norm ||y||/(k*s).

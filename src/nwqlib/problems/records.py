@@ -1,20 +1,33 @@
 """Problems, outputs and accuracy requests.
 
-A Problem states a mathematical question with its inputs and units, an output
-names the quantity to compute, and an `Accuracy` states a requested tolerance.
-A Problem holds no Method setting and no run limit. The Method is given to
-`plan` or `solve`, and the limits to `prepare` or `solve`. A Problem keeps
-the numerical data of its inputs. Its JSON form describes them, and a Problem
-rebuilt from that description alone cannot access the numbers.
+A [Problem](../glossary.md#problem) states a mathematical question with its
+inputs and units. An output names the quantity to compute, and an `Accuracy`
+states a requested tolerance.
+
+A Problem holds no [Method](../glossary.md#method) setting and no run limit.
+The Method is given to `plan` or `solve`, and the limits to `prepare` or
+`solve`.
+
+A Problem keeps the numerical data of its inputs. Its JSON form describes
+them, and a Problem rebuilt from that description alone cannot access the
+numbers.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for
+    Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN
+    978-1-611973-35-8. doi:10.1137/1.9781611973365
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BeforeValidator, Field, PlainSerializer, field_validator, model_validator
+from pydantic import BeforeValidator, Field, PlainSerializer, PrivateAttr, field_validator, model_validator
 
-from nwqlib.core.records import InputRef, Real, Record, Scope, Text, Unit
+from nwqlib.core.records import InputRef, Real, Record, Scope, StrictInteger, Text, Unit
 from nwqlib.evidence.records import Fact
 
 
@@ -91,12 +104,14 @@ Pass one of these forms:
 
 The field keeps the representation it receives and does not convert sparse
 or Pauli input to a dense matrix. Converting the input is limited to the
-physical memory of the computer, counted as known bytes. Pass
-`operator_input(value, max_bytes=...)` to set another limit. A saved
-description, a dict with a `manifest` entry, gives an input object with
-metadata only, which raises an error on numerical access.
-Loading a saved Result or Run restores the data. See [Supply
-inputs](../inputs.md).
+physical memory of the computer, counted as
+[known bytes](../glossary.md#known-bytes). Pass
+`operator_input(value, max_bytes=...)` to set another limit.
+
+A saved description, a dict with a `manifest` entry, gives an input object
+with metadata only, which raises an error on numerical access. Loading a
+saved [Result](../glossary.md#result) or [Run](../glossary.md#run) restores
+the data. See [Supply inputs](../inputs.md).
 """
 StateData = Annotated[Any, BeforeValidator(_state), PlainSerializer(_input_record)]
 """State or vector accepted by a Problem field, such as `Expectation.state` or `LinearSystem.b`.
@@ -112,12 +127,14 @@ Pass one of these forms:
 
 The field keeps the vector's magnitude and phase. A circuit is copied without
 simulating or synthesizing it. Converting the input is limited to the
-physical memory of the computer, counted as known bytes. Pass
-`state_input(value, max_bytes=...)` to set another limit. A saved
-description, a dict with a `manifest` entry, gives an input object with
-metadata only, which raises an error on numerical access.
-Loading a saved Result or Run restores the data. See [Supply
-inputs](../inputs.md).
+physical memory of the computer, counted as
+[known bytes](../glossary.md#known-bytes). Pass
+`state_input(value, max_bytes=...)` to set another limit.
+
+A saved description, a dict with a `manifest` entry, gives an input object
+with metadata only, which raises an error on numerical access. Loading a
+saved [Result](../glossary.md#result) or [Run](../glossary.md#run) restores
+the data. See [Supply inputs](../inputs.md).
 """
 
 
@@ -205,12 +222,14 @@ def _field_summary(value):
 class ProblemRecord(_ScientificModel):
     """The optional fields that every Problem accepts besides its own inputs.
 
-    Build a Problem class, such as
+    Build a [Problem](../glossary.md#problem) class, such as
     [`Eigenproblem`][nwqlib.problems.records.Eigenproblem], with keyword
-    arguments. Every Problem also accepts the optional fields below. A
-    Problem is immutable. `problem.revise(**changes)` returns a validated
+    arguments. Every Problem also accepts the optional fields below.
+
+    A Problem is immutable. `problem.revise(**changes)` returns a validated
     copy with the changes, and a Problem with changed inputs has its own
-    content hash. A Problem holds no Method setting.
+    content hash. A Problem holds no [Method](../glossary.md#method)
+    setting.
 
     Attributes:
         unit: Default `None`, which leaves the unit unspecified. Unit of the
@@ -218,12 +237,13 @@ class ProblemRecord(_ScientificModel):
             observable's expectation or the objective. A string such as
             `"Hartree"` becomes a `Unit` of dimension `"custom"`. NWQLib
             converts no units. [Units](../problems.md#units) lists the unit
-            of each output. Without a unit, error evidence about the Problem
-            is stated in an explicitly unspecified unit.
+            of each output. Without a unit,
+            [error evidence](../glossary.md#error-evidence) about the
+            Problem is stated in an explicitly unspecified unit.
         scope: Default `None`, which makes no physical claim. A `Scope` that
             states the physical or model meaning of the Problem. Without it,
-            error evidence about the Problem is scoped to the Problem kind in
-            its original input coordinates.
+            the scope of error evidence about the Problem is the Problem kind
+            in its original input coordinates.
         coordinates: Default `None`. One label per input coordinate, in the
             input's index order. Labels do not change the basis or add
             missing state amplitudes.
@@ -301,8 +321,8 @@ class ProblemRecord(_ScientificModel):
         Each built-in Problem returns its default output, such as
         `Eigenvalue()` for an `Eigenproblem`. A Problem type of a Method
         author defines its own, as [Run your own circuit](../own_circuit.md)
-        shows. This base raises, so a Problem without its own default needs
-        an explicit `output`.
+        shows. This base raises `TypeError`, so a Problem without its own
+        default needs an explicit `output`.
 
         Returns:
             output (OutputRecord): The default output.
@@ -317,12 +337,14 @@ class Eigenproblem(ProblemRecord):
     """The smallest eigenvalue of a Hermitian matrix or operator `A`.
 
     Build it with keyword arguments, for example `Eigenproblem(A=matrix)`,
-    and pass it to [`solve`][nwqlib.scientist.solve] or `plan` with a Method
-    such as `Lanczos`. `A` is the only required argument. The other fields
-    below have defaults, and the optional `unit`, `scope`, `coordinates`,
-    `assumptions` and `facts` of
+    and pass it to [`solve`][nwqlib.scientist.solve] or `plan` with a
+    [Method](../glossary.md#method) such as `Lanczos`. `A` is the only
+    required argument. The other fields below have defaults, and the
+    optional `unit`, `scope`, `coordinates`, `assumptions` and `facts` of
     [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are accepted
-    too. Without `output=`, the requested output is
+    too.
+
+    Without `output=`, the requested output is
     [`Eigenvalue`][nwqlib.problems.records.Eigenvalue], in the Problem's
     `unit`.
 
@@ -342,9 +364,9 @@ class Eigenproblem(ProblemRecord):
             change the full-space target.
         sector: Default `None`. Name of a symmetry sector, as text, which
             requires a compatible state preparation. A Method that would
-            draw its own random initial state rejects a Problem with a
-            sector with `ApplicabilityError`, so supply an initial state in
-            that sector.
+            draw its own random initial state raises `ApplicabilityError`
+            for a Problem with a sector, so supply an initial state in that
+            sector.
 
     Raises:
         ValueError: If `A` is not exactly Hermitian. If the Hermitian part
@@ -394,17 +416,267 @@ class Eigenproblem(ProblemRecord):
         return self
 
 
+_Mode = Annotated[StrictInteger, Field(ge=0)]
+
+
+def _canonical_normal(creations, annihilations):
+    """Return ``(key, sign)`` of one normal-ordered ladder product, or None when a mode repeats within a kind.
+
+    The canonical order puts the creations first, then the annihilations,
+    each kind with higher modes first. Sorting a kind of k anticommuting
+    operators multiplies the product by the parity of the sorting
+    permutation, and a repeated mode within one kind makes it zero
+    (``a_p a_p = 0``). The key lists ``(mode, action)`` pairs in that order.
+    """
+    sign = 1
+    keys = []
+    for modes, action in ((creations, 1), (annihilations, 0)):
+        if len(set(modes)) != len(modes):
+            return None
+        order = sorted(range(len(modes)), key=lambda i: -modes[i])
+        # Parity of the permutation: one sign flip per inversion.
+        inversions = sum(1 for i in range(len(order)) for j in range(i + 1, len(order)) if order[i] > order[j])
+        sign = -sign if inversions % 2 else sign
+        keys.extend((modes[i], action) for i in order)
+    return tuple(keys), sign
+
+
+def _fermion_structure(table, alpha, beta):
+    """Return ``(skew, scale, nonconserving, exchange)`` of an ordered fermionic table after normal ordering.
+
+    Each string is brought to the canonical normal order of
+    ``_canonical_normal``. A string whose operators already stand with every
+    creation left of every annihilation only needs that sorting. Any other
+    string is expanded with the canonical anticommutation relations
+    ``a_p a_q^dagger = delta_pq - a_q^dagger a_p``, which add the contracted
+    lower-order terms (``subroutines.fermionic_pool._normal_ordered_term``).
+    Equal canonical strings are summed with ``math.fsum`` on the real and
+    imaginary parts, so the sum is correctly rounded and independent of the
+    input order. The adjoint of a canonical string reverses it and flips each
+    action. Its canonical form keeps the creations of the original
+    annihilations and vice versa, so with ``c_s`` the summed coefficient of
+    canonical string ``s``, the operator is Hermitian exactly when
+    ``c_s = conj(c_{s^dagger})`` for every s. ``skew`` is the largest
+    ``|c_s - conj(c_{s^dagger})|``, ``scale`` the largest ``|c_s|``, and
+    ``nonconserving`` counts the canonical strings with a nonzero coefficient
+    that change the number of alpha or of beta electrons. Normal ordering
+    preserves these per-spin counts term by term, so a contraction never
+    turns a conserving string into a nonconserving one.
+
+    ``exchange`` is the largest change of a coefficient when alpha orbital k
+    and beta orbital k are exchanged, the mode permutation S with
+    ``S(alpha[k]) = beta[k]`` and ``S(beta[k]) = alpha[k]``, or None when the
+    two lists differ in length. Its unitary U has ``U a_p U^dagger =
+    a_S(p)``, so it maps canonical string s to ``sign * S(s)``, where S(s) is
+    the canonical form of the string with every mode exchanged and sign the
+    parity of re-sorting its creations and its annihilations. The operator
+    is invariant, ``U H U^dagger = H``, exactly when ``c_{S(s)} = sign *
+    c_s`` for every s. ``exchange`` is the largest ``|c_s - sign *
+    c_{S(s)}|``, with an absent coefficient zero. S is an involution, so the
+    nonzero coefficients cover every pair. The coefficients are those of
+    any written order, so equal operators have equal ``exchange``.
+    """
+    from math import fsum
+
+    from nwqlib.subroutines.fermionic_pool import _normal_ordered_term
+
+    offsets, modes, actions = table.offsets, table.modes.tolist(), table.actions.tolist()
+    buckets = {}
+    for row, coefficient in enumerate(table.coefficients.tolist()):
+        start, end = int(offsets[row]), int(offsets[row + 1])
+        ops = tuple(zip(modes[start:end], actions[start:end]))
+        kinds = actions[start:end]
+        if all(kinds[i] >= kinds[i + 1] for i in range(len(kinds) - 1)):
+            canonical = _canonical_normal([m for m, a in ops if a == 1], [m for m, a in ops if a == 0])
+            terms = () if canonical is None else ((canonical[0], canonical[1] * coefficient),)
+        else:
+            terms = []
+            for normal, value in _normal_ordered_term(ops, coefficient).items():
+                canonical = _canonical_normal([m for m, a in normal if a == 1], [m for m, a in normal if a == 0])
+                if canonical is not None:
+                    terms.append((canonical[0], canonical[1] * value))
+        for key, value in terms:
+            buckets.setdefault(key, []).append(value)
+    summed = {}
+    for key, values in buckets.items():
+        value = complex(fsum(v.real for v in values), fsum(v.imag for v in values))
+        if value != 0:
+            summed[key] = value
+    spin = {mode: 0 for mode in alpha} | {mode: 1 for mode in beta}
+    paired = len(alpha) == len(beta)
+    exchanged = dict(zip(alpha, beta)) | dict(zip(beta, alpha))
+    skew, scale, nonconserving, exchange = 0.0, 0.0, 0, 0.0 if paired else None
+    for key, value in summed.items():
+        scale = max(scale, abs(value))
+        change = [0, 0]
+        for mode, action in key:
+            change[spin[mode]] += 1 if action else -1
+        nonconserving += change != [0, 0]
+        # The adjoint reverses the string, so its creations are this string's
+        # annihilations in reverse order and vice versa.
+        adjoint = _canonical_normal([m for m, a in reversed(key) if a == 0], [m for m, a in reversed(key) if a == 1])
+        skew = max(skew, abs(value - summed.get(adjoint[0], 0.0).conjugate() * adjoint[1]))
+        if paired:
+            image = _canonical_normal([exchanged[m] for m, a in key if a == 1], [exchanged[m] for m, a in key if a == 0])
+            exchange = max(exchange, abs(value - image[1] * summed.get(image[0], 0.0)))
+    return skew, scale, nonconserving, exchange
+
+
+class ActiveSpaceProblem(ProblemRecord):
+    """The lowest eigenvalue of a fermionic Hamiltonian `H` with fixed numbers of alpha and beta electrons.
+
+    Build it with keyword arguments and pass it to
+    [`solve`][nwqlib.scientist.solve] or [`plan`][nwqlib.scientist.plan]
+    with the `QSCI` [Method](../glossary.md#method) of `nwqlib.algorithms`,
+    for example
+
+        ActiveSpaceProblem(H=ingest_fermion(terms, num_modes=4), alpha_modes=(0, 1),
+                           beta_modes=(2, 3), n_alpha=1, n_beta=1,
+                           spin_orbitals="restricted",
+                           orbital_basis="RHF canonical orbitals")
+
+    Every field except the optional ones of
+    [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] and
+    `hermitian_tol` is required. Without `output=`, the requested output is
+    [`Eigenvalue`][nwqlib.problems.records.Eigenvalue], in the Problem's
+    `unit`.
+
+    `H` acts on Slater determinants of `len(alpha_modes) + len(beta_modes)`
+    spin orbitals. A determinant with occupied modes `p1 < p2 < ... < pN` of
+    `H` is `a_{p1}^dagger a_{p2}^dagger ... a_{pN}^dagger |vac>`. The answer
+    is the lowest eigenvalue of `H` restricted to determinants with `n_alpha`
+    occupied alpha modes and `n_beta` occupied beta modes. The Problem
+    never forms that sector's matrix.
+
+    `hermitian_tol`. The eigensolver of QSCI (quantum-selected
+    configuration interaction) reads one triangle of each projected matrix
+    and reports, per step, the largest difference between that matrix and
+    its adjoint.
+
+    Attributes:
+        kind: Fixed `"active_space"`, the record's type name in its JSON form.
+        H: Required. Ordered fermionic operator, an `OperatorInput` from
+            [`ingest_fermion`][nwqlib.operators._fermion.ingest_fermion],
+            with mode p of `H` the spin orbital p. Its strings may be in any
+            order of creation and annihilation operators. It must conserve
+            the numbers of alpha and of beta electrons and be Hermitian
+            within `hermitian_tol` after normal ordering.
+        alpha_modes: Required. Modes of `H` that hold alpha electrons, in the
+            order of the alpha spatial orbitals of `orbital_basis`.
+        beta_modes: Required. Modes of `H` that hold beta electrons, in the
+            order of the beta spatial orbitals. Together with `alpha_modes`
+            it lists every mode of `H` exactly once.
+        n_alpha: Required. Number of alpha electrons, from 0 to
+            `len(alpha_modes)`.
+        n_beta: Required. Number of beta electrons, from 0 to
+            `len(beta_modes)`.
+        spin_orbitals: Required. `"restricted"` when alpha orbital i and beta
+            orbital i are the same spatial orbital, as in a restricted
+            Hartree–Fock basis, or `"unrestricted"` when the two spins have
+            their own orbitals, as in an unrestricted basis. Only a
+            restricted basis lets a Method relate a determinant to the one
+            with the spins exchanged.
+        orbital_basis: Required. Name of the orbital basis in which `H` is
+            written, such as `"RHF canonical orbitals, H2/STO-3G, 0.74 A"`.
+            Measured occupations analyzed with this Problem must name the
+            same basis, because counts taken in another basis describe other
+            determinants.
+        hermitian_tol: Default `0.0`. Largest accepted difference
+            `|c_s - conj(c_t)|`, in the Problem's `unit`, between the
+            normal-ordered coefficient of each operator string s and the
+            complex conjugate of the coefficient of its adjoint string t.
+            Integrals rounded when they were printed, or rotated in floating
+            point, can differ from Hermitian by such amounts. State the
+            difference your input has. See `hermitian_tol` above.
+
+    Raises:
+        ValueError: If `H` is not a fermionic operator, the mode lists do not
+            list every mode of `H` exactly once, an electron count lies
+            outside its spin's modes, a string of `H` changes the number of
+            alpha or beta electrons, or `H` differs from Hermitian by more
+            than `hermitian_tol`.
+
+    Examples:
+        One spatial orbital with one alpha and one beta mode, with
+        `H = -a_0^dagger a_0 - a_1^dagger a_1 + 0.5 n_0 n_1` and one electron
+        of each spin, has the single determinant `|11>` with energy
+        `-1 - 1 + 0.5 = -1.5`:
+
+        >>> from nwqlib.operators import ingest_fermion
+        >>> from nwqlib.problems import ActiveSpaceProblem
+        >>> H = ingest_fermion([(-1.0, ((0, 1), (0, 0))), (-1.0, ((1, 1), (1, 0))),
+        ...                     (0.5, ((0, 1), (1, 1), (1, 0), (0, 0)))], num_modes=2)
+        >>> problem = ActiveSpaceProblem(H=H, alpha_modes=(0,), beta_modes=(1,), n_alpha=1, n_beta=1,
+        ...                              spin_orbitals="restricted", orbital_basis="one site")
+        >>> print(problem.dimension)
+        4
+    """
+
+    kind: Literal["active_space"] = "active_space"
+    H: OperatorData
+    alpha_modes: tuple[_Mode, ...]
+    beta_modes: tuple[_Mode, ...]
+    n_alpha: _Mode
+    n_beta: _Mode
+    spin_orbitals: Literal["restricted", "unrestricted"]
+    orbital_basis: Text
+    hermitian_tol: Annotated[Real, Field(ge=0)] = 0.0
+    # The largest change of a normal-ordered coefficient of H when alpha orbital k and beta orbital k are
+    # exchanged (`_fermion_structure`), found by the check of H below. None without the data of H or when the
+    # two mode lists differ in length.
+    _exchange_skew: float | None = PrivateAttr(default=None)
+
+    def default_output(self):
+        return Eigenvalue()
+
+    @property
+    def dimension(self):
+        """Number of coordinates of `H`, `2**q` for q modes."""
+        return self.H.manifest.basis.dimension
+
+    @property
+    def basis(self):
+        """The occupation-number basis of `H` (a `Basis` record with its dimension and ordering)."""
+        return self.H.manifest.basis
+
+    @model_validator(mode="after")
+    def _fermionic_sector(self):
+        if "fermion_terms" not in self.H.manifest.access:
+            raise ValueError("H must be an ordered fermionic operator; build it with "
+                             "nwqlib.operators.ingest_fermion")
+        num_modes = self.dimension.bit_length() - 1
+        if sorted(self.alpha_modes + self.beta_modes) != list(range(num_modes)):
+            raise ValueError(f"alpha_modes and beta_modes must list each of the {num_modes} modes of H exactly once")
+        if self.n_alpha > len(self.alpha_modes) or self.n_beta > len(self.beta_modes):
+            raise ValueError("n_alpha and n_beta must not exceed the number of alpha and beta modes")
+        if self.H._data is None:
+            # A saved description without data cannot be checked; loading restores the data.
+            return self
+        skew, scale, nonconserving, self._exchange_skew = _fermion_structure(
+            self.H.fermion_terms(), self.alpha_modes, self.beta_modes)
+        if nonconserving:
+            raise ValueError(f"{nonconserving} normal-ordered strings of H change the number of alpha or beta "
+                             "electrons; the sector of n_alpha and n_beta electrons is not invariant under H")
+        if skew > self.hermitian_tol:
+            raise ValueError(f"H differs from Hermitian by {skew!r} (largest normal-ordered coefficient {scale!r}), "
+                             f"above hermitian_tol={self.hermitian_tol!r}. If this difference is rounding in your "
+                             "integrals, pass hermitian_tol at least as large")
+        return self
+
+
 class LinearDynamics(ProblemRecord):
     """The solution `u(time)` of the linear equation `du/dt = -A u + source` with constant `A` and `source`.
 
     Build it with keyword arguments, for example
     `LinearDynamics(A=matrix, initial_state=u0, time=1.0)`, and pass it to
     [`solve`][nwqlib.scientist.solve] or [`plan`][nwqlib.scientist.plan]
-    with a Method such as `LCHS`. `A`, `initial_state` and `time` are
-    required. The optional `unit`, `scope`, `coordinates`, `assumptions` and
-    `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are
-    accepted too, and `unit` labels the solution amplitudes. Without
-    `output=`, the requested output is
+    with a [Method](../glossary.md#method) such as `LCHS`. `A`,
+    `initial_state` and `time` are required. The optional `unit`, `scope`,
+    `coordinates`, `assumptions` and `facts` of
+    [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are accepted
+    too, and `unit` labels the solution amplitudes.
+
+    Without `output=`, the requested output is
     [`Solution`][nwqlib.problems.records.Solution]: `u(time)` in the original
     coordinates, with its magnitude and phase.
 
@@ -415,7 +687,8 @@ class LinearDynamics(ProblemRecord):
             accepts.
         initial_state: Required. The vector `u(initial_time)`, with its
             magnitude and phase, in the coordinates of `A` and in a form that
-            [`StateData`](inputs.md#nwqlib.problems.records.StateData) accepts.
+            `StateData` accepts. See
+            [`StateData`](inputs.md#nwqlib.problems.records.StateData).
         time: Required. Final time, at least `initial_time`.
         source: Default `None`, which means zero. Constant source vector, with
             its magnitude and phase, in the coordinates of `A`.
@@ -431,8 +704,9 @@ class LinearDynamics(ProblemRecord):
 
     Examples:
         For `A = diag(1, 2)` the solution at `time=0.5` from `u = (1, 1)` is
-        `(exp(-0.5), exp(-1)) = (0.6065..., 0.3679...)`. The default LCHS
-        approximation, evaluated classically, gives:
+        `(exp(-0.5), exp(-1)) = (0.6065..., 0.3679...)`. The default
+        approximation of LCHS (linear combination of Hamiltonian
+        simulation), evaluated classically, gives:
 
         >>> import numpy as np
         >>> from nwqlib import LinearDynamics, solve
@@ -487,13 +761,16 @@ class LinearSystem(ProblemRecord):
 
     Build it with keyword arguments, `LinearSystem(A=matrix, b=vector)`, and
     pass it to [`solve`][nwqlib.scientist.solve] or
-    [`plan`][nwqlib.scientist.plan] with a Method such as `QLS`. `A` and `b`
-    are required. The optional `unit`, `scope`, `coordinates`, `assumptions`
-    and `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord]
-    are accepted too, and `unit` labels the solution. Without `output=`, the
-    requested output is [`Solution`][nwqlib.problems.records.Solution]: `x`
-    in the original coordinates, with its magnitude and phase. The Method
-    chooses any encoding or dilation of `A`.
+    [`plan`][nwqlib.scientist.plan] with a [Method](../glossary.md#method)
+    such as `QLS`. `A` and `b` are required. The optional `unit`, `scope`,
+    `coordinates`, `assumptions` and `facts` of
+    [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are accepted
+    too, and `unit` labels the solution.
+
+    Without `output=`, the requested output is
+    [`Solution`][nwqlib.problems.records.Solution]: `x` in the original
+    coordinates, with its magnitude and phase. The Method chooses any
+    encoding or dilation of `A`.
 
     Attributes:
         kind: Fixed `"linear_system"`, the record's type name in its JSON form.
@@ -501,8 +778,8 @@ class LinearSystem(ProblemRecord):
             in a form that [`OperatorData`][nwqlib.problems.records.OperatorData]
             accepts.
         b: Required. Right-hand side, with its magnitude and phase, in the
-            coordinates of `A` and in a form that
-            [`StateData`](inputs.md#nwqlib.problems.records.StateData) accepts.
+            coordinates of `A` and in a form that `StateData` accepts. See
+            [`StateData`](inputs.md#nwqlib.problems.records.StateData).
 
     Raises:
         ValueError: If `b` has another dimension or coordinate order than
@@ -510,9 +787,9 @@ class LinearSystem(ProblemRecord):
 
     Examples:
         The solution of this system is `(25/28, 5/28) = (0.8929..., 0.1786...)`.
-        QLS selects its inverse polynomial for its default
-        `epsilon_inv=0.01`, a construction target that does not bound the
-        total error, and returns an approximation:
+        QLS (quantum linear system solver) selects its inverse polynomial
+        for its default `epsilon_inv=0.01`, a construction target that does
+        not bound the total error, and returns an approximation:
 
         >>> import numpy as np
         >>> from nwqlib import LinearSystem, solve
@@ -555,8 +832,9 @@ class Expectation(ProblemRecord):
     [`plan`][nwqlib.scientist.plan] with `ExpectationMethod`. Both arguments
     are required. The optional `unit`, `scope`, `coordinates`, `assumptions`
     and `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord]
-    are accepted too, and `unit` labels the normalized expectation. Without
-    `output=`, the requested output is
+    are accepted too, and `unit` labels the normalized expectation.
+
+    Without `output=`, the requested output is
     [`NormalizedExpectation`][nwqlib.problems.records.NormalizedExpectation]
     with this observable, the value `u† O u / (u† u)`. Request
     [`QuadraticForm`][nwqlib.problems.records.QuadraticForm] for the
@@ -565,8 +843,8 @@ class Expectation(ProblemRecord):
     Attributes:
         kind: Fixed `"expectation"`, the record's type name in its JSON form.
         state: Required. The state `u`, with its magnitude and phase, in a
-            form that [`StateData`](inputs.md#nwqlib.problems.records.StateData)
-            accepts.
+            form that `StateData` accepts. See
+            [`StateData`](inputs.md#nwqlib.problems.records.StateData).
         observable: Required. Exactly Hermitian observable `O`, with the
             dimension and coordinate order of `state`, in a form that
             [`OperatorData`][nwqlib.problems.records.OperatorData] accepts.
@@ -627,25 +905,29 @@ class SpectralEstimation(ProblemRecord):
     Build it with keyword arguments, for example
     `SpectralEstimation(hamiltonian=H, initial_state=psi)`, and pass it to
     [`solve`][nwqlib.scientist.solve] or [`plan`][nwqlib.scientist.plan] with
-    a phase-estimation Method: `QCELS`, `SPE`, `RFE` or `RWPE`.
-    `initial_state` is required, and exactly one of `hamiltonian` and
-    `unitary`. The optional `unit`, `scope`, `coordinates`, `assumptions` and
-    `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are
-    accepted too. Without `output=`, the requested output is
+    a phase-estimation [Method](../glossary.md#method): `QCELS`, `SPE`,
+    `RFE` or `RWPE`. Supply `initial_state` and exactly one of
+    `hamiltonian` and `unitary`. RWPE requires a Hamiltonian for
+    evolution at noninteger relative times. The optional `unit`, `scope`,
+    `coordinates`, `assumptions` and `facts` of
+    [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are accepted
+    too. Without `output=`, the requested output is
     [`Eigenphase`][nwqlib.problems.records.Eigenphase], a phase in turns.
+
     For the normalized direction `psi` of `initial_state` and an
     orthonormal eigenbasis ``v_j`` of the supplied operator, eigenvector
     ``v_j`` has spectral weight ``abs(<v_j|psi>)**2``. The measurements
-    probe these weights. The Method chooses its sampling
-    schedule and branch convention. A unitary alone does not define an
-    energy.
+    probe these weights. The Method chooses its sampling schedule and
+    branch convention. A unitary alone does not define an energy.
 
-    The component each Method targets follows from its estimator. SPE, for
-    example, targets the lowest value in the prepared support, which is the
-    lowest energy of a Hamiltonian but the lowest principal eigenphase of a
-    unitary. For `U = exp(-i tau H)` with `tau |E| < pi/2` for every
-    prepared energy E, that eigenphase belongs to the highest energy of the
-    support.
+    SPE (statistical phase estimation) estimates a lower spectral edge by
+    scanning a filtered cumulative distribution. For a Hamiltonian its
+    target is the lowest energy with weight in the preparation. For a
+    unitary the scan orders signed eigenangles in radians on [-pi/2, pi/2).
+    For example, give it `U = exp(-i tau H)` with positive tau and
+    `tau |E| < pi/2` for every prepared energy E. The signed angle is
+    then `-tau E`, so the lowest angle belongs to the highest prepared
+    energy. The reported phase wraps the estimated angle into [0, 1) turns.
 
     Attributes:
         kind: Fixed `"spectral_estimation"`, the record's type name in its JSON form.
@@ -656,10 +938,11 @@ class SpectralEstimation(ProblemRecord):
             [`OperatorData`][nwqlib.problems.records.OperatorData] accepts.
             Give it or `hamiltonian`. The Method checks that it is unitary.
         initial_state: Required. State whose normalized direction gives the
-            spectral weights probed by the measurements as the squared
-            magnitudes of its overlaps with an orthonormal eigenbasis, in
-            the coordinates of the operator and in a form that
-            [`StateData`](inputs.md#nwqlib.problems.records.StateData) accepts.
+            spectral weights probed by the measurements, in the coordinates
+            of the operator and in a form that `StateData` accepts. The
+            weights are the squared magnitudes of the overlaps of that
+            normalized direction with an orthonormal eigenbasis. See
+            [`StateData`](inputs.md#nwqlib.problems.records.StateData).
 
     Raises:
         ValueError: If both or neither of `hamiltonian` and `unitary` are
@@ -760,15 +1043,18 @@ def _admit_box(variables, bounds, expressions):
 class Optimization(ProblemRecord):
     """The minimum of a SymPy objective over a finite box of real variables.
 
-    Build it with keyword arguments, for example
-    `Optimization(objective=(x - 0.2)**2, variables=(x,), bounds=((-1.0, 1.0),))`
-    with `x = sympy.Symbol("x", real=True)`, and pass it to
+    Build it with keyword arguments and pass it to
     [`solve`][nwqlib.scientist.solve] or [`plan`][nwqlib.scientist.plan] with
-    `QHD`. The three arguments are required. The optional `unit`, `scope`,
-    `coordinates`, `assumptions` and `facts` of
-    [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are accepted
-    too, and `unit` labels the objective. Without `output=`, the requested
-    output is
+    `QHD`, for example
+
+        Optimization(objective=(x - 0.2)**2, variables=(x,), bounds=((-1.0, 1.0),))
+
+    with `x = sympy.Symbol("x", real=True)`. The three arguments are
+    required. The optional `unit`, `scope`, `coordinates`, `assumptions` and
+    `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are
+    accepted too, and `unit` labels the objective.
+
+    Without `output=`, the requested output is
     [`OptimizationCandidate`][nwqlib.problems.records.OptimizationCandidate],
     a candidate point and its objective value, which is not a proof of
     optimality.
@@ -790,8 +1076,9 @@ class Optimization(ProblemRecord):
             that is not in `variables`.
 
     Examples:
-        QHD's default grid has two interior points per variable, `-1/3` and
-        `1/3` on `[-1, 1]`, and the objective is smaller at `1/3`:
+        The default grid of QHD (quantum Hamiltonian descent) has two
+        interior points per variable, `-1/3` and `1/3` on `[-1, 1]`, and
+        the objective is smaller at `1/3`:
 
         >>> import sympy as sp
         >>> from nwqlib import Optimization, solve
@@ -884,30 +1171,40 @@ class ConstrainedOptimization(ProblemRecord):
     """The minimum of a SymPy objective over a finite box of real variables, subject to equality and inequality constraints.
 
     Build it with keyword arguments, for example
-    `ConstrainedOptimization(objective=..., variables=(x,), bounds=((-1.0, 1.0),), inequalities=(sympy.Le(x, 0.5),))`.
+
+        ConstrainedOptimization(objective=..., variables=(x,), bounds=((-1.0, 1.0),),
+                                inequalities=(sympy.Le(x, 0.5),))
+
     `objective`, `variables`, `bounds` and at least one constraint are
     required. The optional `unit`, `scope`, `coordinates`, `assumptions` and
     `facts` of [`ProblemRecord`][nwqlib.problems.records.ProblemRecord] are
     accepted too. Without `output=`, the requested output is
     [`OptimizationCandidate`][nwqlib.problems.records.OptimizationCandidate].
-    The QHD augmented-Lagrangian layer, `solve_augmented_lagrangian`, solves
-    it as a sequence of QHD box problems ([Constrained
-    problems](../algorithms/qhd.md#constrained-problems)). This record is not
-    an `Optimization`, so a Method for box problems alone, such as `QHD`,
+
+    The augmented-Lagrangian layer of QHD (quantum Hamiltonian descent),
+    `solve_augmented_lagrangian`, solves it as a sequence of QHD box
+    problems ([Constrained problems](../algorithms/qhd.md#constrained-problems)).
+    This record is not an `Optimization`, so a
+    [Method](../glossary.md#method) for box problems alone, such as `QHD`,
     rejects it at planning with `ApplicabilityError`, and no constraint is
     silently dropped.
 
     The stored constraints are residual expressions with the conventions
-    `h_i(x) = 0` for equalities and `g_j(x) <= 0` for inequalities, the
-    form of problem (4.1) in Birgin and Martínez, *Practical Augmented
-    Lagrangian Methods for Constrained Optimization*, SIAM 2014,
-    doi:10.1137/1.9781611973365, with the box as its set Omega. The QHD
-    augmented-Lagrangian layer follows that book, so a residual here enters
-    its multiplier updates and stopping tests with the book's signs. A
-    constraint given as a scalar SymPy expression is the residual itself.
-    A SymPy relation may also be given: `Eq(a, b)` as an equality, stored
-    as `a - b`, and `Le(a, b)` or `Ge(a, b)` as an inequality, stored as
-    `a - b` or `b - a`.
+    `h_i(x) = 0` for equalities and `g_j(x) <= 0` for inequalities. These
+    conventions are those of Birgin and Martínez (2014), problem (4.1), with
+    the box as its set Omega. The QHD augmented-Lagrangian layer follows
+    that book, so a residual here enters its multiplier updates and
+    stopping tests with the book's signs.
+
+    A constraint can be given in these forms:
+
+    - a scalar SymPy expression, which is the residual itself
+    - `Eq(a, b)`, an equality stored as `a - b`
+    - `Le(a, b)`, an inequality stored as `a - b`
+    - `Ge(a, b)`, an inequality stored as `b - a`
+
+    `ValueError`. For a strict inequality, give a non-strict form with an
+    explicit margin, for example `Le(x, 1 - margin)` for `x < 1`.
 
     Attributes:
         kind: Fixed `"constrained_optimization"`, the record's type name in its JSON form.
@@ -930,9 +1227,7 @@ class ConstrainedOptimization(ProblemRecord):
             has already evaluated to True or False, another Boolean object, a
             matrix or a relation in the wrong field, if a constraint contains
             a symbol outside `variables`, or if the box is invalid as for
-            `Optimization`. For a strict inequality, give a non-strict form
-            with an explicit margin, for example `Le(x, 1 - margin)` for
-            `x < 1`.
+            `Optimization`. See `ValueError` above.
 
     Examples:
         The inequality `x >= 0.5` is stored as the residual `0.5 - x <= 0`:
@@ -994,9 +1289,12 @@ class OutputRecord(_ScientificModel):
     An output names the quantity to compute, for example `Eigenvalue()`,
     and is passed as `output=` to [`solve`][nwqlib.scientist.solve],
     [`plan`][nwqlib.scientist.plan] or [`compare`][nwqlib.scientist.compare].
-    It holds no measured value and takes its scope from the Problem. The
-    Method's Result holds the value. Build an output class, not this base.
-    [Units](../problems.md#units) gives the unit of each output.
+    Build an output class, not this base.
+
+    An output holds no measured value and takes its scope from the
+    [Problem](../glossary.md#problem). The [Result](../glossary.md#result)
+    of the Method holds the value. [Units](../problems.md#units) gives the
+    unit of each output.
 
     Attributes:
         unit: Default `None`. Label of a quantity whose unit neither the
@@ -1096,15 +1394,21 @@ class Eigenphase(OutputRecord):
 
     It is the default output of `SpectralEstimation`. Pass `Eigenphase()` as
     `output=` to request it explicitly. Its unit is the turn, fixed by the
-    output kind. For a Hamiltonian input, U is `exp(-i tau H)` at the time
-    tau that the Method selects, so an energy E has phase
+    output kind.
+
+    For a Hamiltonian input, U is `exp(-i tau H)` at the time tau that the
+    [Method](../glossary.md#method) selects, so an energy E has phase
     `(-tau E / (2 pi)) mod 1` and the phase order need not follow the
-    energy order. A Method that targets the lowest principal eigenphase of a
-    supplied unitary `exp(-i tau H)`, as SPE does, therefore reports the
-    phase of the highest prepared energy of H when `tau |E| < pi/2` for
-    every prepared E. The error metric of this output is the circular
-    distance `min(|d|, 1 - |d|)` of the difference d between two phases in
-    [0, 1), so estimates on either side of phase zero are close.
+    energy order. For a supplied unitary, SPE (statistical phase estimation)
+    searches for the lowest signed eigenangle in radians on [-pi/2, pi/2).
+    If that unitary is `exp(-i tau H)`, tau is positive, and every prepared
+    energy E satisfies `tau |E| < pi/2`, the target angle belongs to the
+    highest prepared energy. Its reported phase is the estimated angle
+    divided by 2 pi and reduced modulo one.
+
+    The error metric of this output is the circular distance
+    `min(|d|, 1 - |d|)` of the difference d between two phases in [0, 1), so
+    estimates on either side of phase zero are close.
 
     Attributes:
         kind: Fixed `"eigenphase"`, the record's type name in its JSON form.
@@ -1132,14 +1436,18 @@ class _ObservableOutput(OutputRecord):
 class NormalizedExpectation(_ObservableOutput):
     """The normalized expectation `u† O u / (u† u)` of a Hermitian observable `O`.
 
-    u is the state of an `Expectation` Problem, or the solution of a
-    `LinearDynamics` or `LinearSystem` Problem. The value is undefined when u
-    is zero. Build it with keyword arguments, for example
+    u is the state of an `Expectation` [Problem](../glossary.md#problem), or
+    the solution of a `LinearDynamics` or `LinearSystem` Problem. The value
+    is undefined when u is zero.
+
+    Build it with keyword arguments, for example
     `NormalizedExpectation(observable=O)`, and pass it as `output=` to
     [`solve`][nwqlib.scientist.solve] or `plan`. An `Expectation` Problem
     requests it by default with its own observable. `observable` is the only
-    required argument. For an `Expectation` Problem with a `unit`, the value
-    is in that unit. Otherwise the optional `unit` of
+    required argument.
+
+    For an `Expectation` Problem with a `unit`, the value is in that unit.
+    Otherwise the optional `unit` of
     [`OutputRecord`][nwqlib.problems.records.OutputRecord] labels it, and
     without one the unit stays unspecified.
 
@@ -1161,13 +1469,15 @@ class NormalizedExpectation(_ObservableOutput):
 class QuadraticForm(_ObservableOutput):
     """The quadratic form `u† O u` of a Hermitian observable `O`, using the magnitude of `u`.
 
-    u is the state of an `Expectation` Problem, or the solution of a
-    `LinearDynamics` or `LinearSystem` Problem. Build it with keyword
-    arguments, for example `QuadraticForm(observable=O)`, and pass it as
-    `output=` to [`solve`][nwqlib.scientist.solve] or
+    u is the state of an `Expectation` [Problem](../glossary.md#problem), or
+    the solution of a `LinearDynamics` or `LinearSystem` Problem. Build it
+    with keyword arguments, for example `QuadraticForm(observable=O)`, and
+    pass it as `output=` to [`solve`][nwqlib.scientist.solve] or
     [`plan`][nwqlib.scientist.plan]. `observable` is the only required
-    argument. The value's unit stays unspecified unless the optional `unit`
-    of [`OutputRecord`][nwqlib.problems.records.OutputRecord] labels it,
+    argument.
+
+    The value's unit stays unspecified unless the optional `unit` of
+    [`OutputRecord`][nwqlib.problems.records.OutputRecord] labels it,
     because NWQLib infers neither the observable's unit nor the unit of the
     product `u† O u`. This holds even when the Problem's `unit` labels u,
     as it does for `LinearDynamics` and `LinearSystem`.
@@ -1205,10 +1515,13 @@ class Samples(OutputRecord):
     """Measured outcomes in the original coordinates, counted over the shots in which the Method succeeded.
 
     Pass `Samples()` as `output=`, together with a number of shots. The
-    success event is, for example, the post-selection flag of QLS or LCHS.
-    `shots` sets the number of shots, and the stored counts include only the
-    shots in which that event occurred. Its unit is 1, and its error metric
-    is the total variation distance between distributions.
+    success event is, for example, the post-selection flag of QLS (quantum
+    linear system solver) or LCHS (linear combination of Hamiltonian
+    simulation). `shots` sets the number of shots, and the stored counts
+    include only the shots in which that event occurred.
+
+    Its unit is 1, and its error metric is the total variation distance
+    between distributions.
 
     Attributes:
         kind: Fixed `"samples"`, the record's type name in its JSON form.
@@ -1244,12 +1557,14 @@ class StateVector(OutputRecord):
 
     Build it with keyword arguments, for example
     `StateVector(normalization="physical")`, and pass it as `output=`. Every
-    argument is optional. With `normalization="physical"` the vector keeps
-    the magnitude of the solution, in the Problem's `unit`. With `"unit"` it
-    has length 1 and is dimensionless. Its error metric is the l2 norm of
-    the difference, or with `global_phase="modulo_global_phase"` the l2 norm
-    after the global phases are aligned. Full amplitudes come from a
-    simulator, not from a hardware measurement.
+    argument is optional. Full amplitudes come from a simulator, not from a
+    hardware measurement.
+
+    With `normalization="physical"` the vector keeps the magnitude of the
+    solution, in the `unit` of the [Problem](../glossary.md#problem). With
+    `"unit"` it has length 1 and is dimensionless. Its error metric is the
+    l2 norm of the difference, or with `global_phase="modulo_global_phase"`
+    the l2 norm after the global phases are aligned.
 
     Attributes:
         kind: Fixed `"state_vector"`, the record's type name in its JSON form.
@@ -1272,11 +1587,12 @@ class OptimizationCandidate(OutputRecord):
     """A candidate point of the box and its objective value, with the objective gap as error.
 
     It is the default output of `Optimization` and `ConstrainedOptimization`.
-    Pass `OptimizationCandidate()` as `output=` to request it explicitly. The
-    objective gap is the candidate's objective value minus a reference
+    Pass `OptimizationCandidate()` as `output=` to request it explicitly.
+
+    The objective gap is the candidate's objective value minus a reference
     minimum in objective units, for example the grid minimum that an
-    explicit QHD check evaluates. A candidate is not an optimality
-    certificate.
+    explicit check of QHD (quantum Hamiltonian descent) evaluates. A
+    candidate is not an optimality certificate.
 
     Attributes:
         kind: Fixed `"optimization_candidate"`, the record's type name in its JSON form.
@@ -1295,15 +1611,23 @@ class Accuracy(_ScientificModel):
     Build it with keyword arguments, for example
     `Accuracy(absolute_tolerance=0.01, component="sampling")`. Exactly one of
     `absolute_tolerance` and `relative_tolerance` is required. The quantity
-    and unit it refers to come from the output. Pass it as `accuracy=` to
-    [`plan`][nwqlib.scientist.plan], [`solve`][nwqlib.scientist.solve] or
-    [`compare`][nwqlib.scientist.compare], where only a Method that defines
-    `sampling_shots` uses it, to choose the shots. `ExpectationMethod`
-    accepts only an absolute tolerance on the sampling component for
-    finite Pauli counts. Pass it to `Result.assess(accuracy=...)` to check a
-    Result against it, for the total or the sampling component. An Accuracy
-    states a request and records no achieved accuracy. A total or relative
-    target is not silently interpreted as the narrower sampling request.
+    and unit it refers to come from the output.
+
+    Pass it:
+
+    - as `accuracy=` to [`plan`][nwqlib.scientist.plan],
+      [`solve`][nwqlib.scientist.solve] or
+      [`compare`][nwqlib.scientist.compare], where only a
+      [Method](../glossary.md#method) that defines `sampling_shots` uses
+      it, to choose the shots. `ExpectationMethod` accepts only an absolute
+      tolerance on the sampling component for finite Pauli counts.
+    - to `Result.assess(accuracy=...)`, to check a
+      [Result](../glossary.md#result) against it, for the total or the
+      sampling component.
+
+    An Accuracy states a request and records no achieved accuracy. A total
+    or relative target is not silently interpreted as the narrower sampling
+    request.
 
     Attributes:
         absolute_tolerance: Default `None`. Positive bound on the error, in

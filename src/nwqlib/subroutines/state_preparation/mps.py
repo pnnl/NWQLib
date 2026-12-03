@@ -1,15 +1,22 @@
-"""NumPy TT-SVD of a state vector into MPS cores, and scalar analysis of those cores.
+"""NumPy tensor-train singular value decomposition (TT-SVD) of a state vector into matrix product state (MPS) cores, and scalar analysis of those cores.
 
-The decomposition follows Algorithm 1 (TT-SVD, p. 2301) of Oseledets,
-"Tensor-train decomposition", SIAM J. Sci. Comput. 33(5), 2295-2317 (2011),
-doi:10.1137/090752286, with the per-value truncation rule stated in
-``decompose_state_to_mps``. The truncation estimates of
-``analyze_mps_state_compression`` rest on the orthogonality step in the
-proof of Theorem 2.2 (p. 2299). The work and byte limits are checked for
-the whole sweep before the first SVD. The
+The decomposition follows Oseledets (2011), Algorithm 1 (TT-SVD, p. 2301),
+with the per-value truncation rule stated in ``decompose_state_to_mps``.
+The truncation estimates of ``analyze_mps_state_compression`` rest on the
+orthogonality step in the proof of Theorem 2.2 (p. 2299).
+
+The work and byte limits are checked for the whole sweep before the first
+SVD. The
 [layered MPS construction formula](../../ENGINEERING_CONSTANTS.md#layered-mps-construction-law)
 bounds the work of the layered circuit that ``mps_circuit`` builds from
 these cores and gives a coarse estimate of its dominant arrays' bytes.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Oseledets, I. V. (2011). Tensor-train decomposition. SIAM Journal on Scientific
+    Computing, 33(5), 2295–2317. doi:10.1137/090752286
 """
 
 import weakref
@@ -81,28 +88,43 @@ def _selected_target_id(target, decomposition):
 
 @dataclass(frozen=True, kw_only=True)
 class MPSDecomposition:
-    """The tensor-train (MPS) cores of one normalized state vector, most significant qubit first.
+    """The tensor-train (matrix product state, MPS) cores of one normalized state vector, most significant qubit first.
 
     [`decompose_state_to_mps`][nwqlib.subroutines.state_preparation.mps.decompose_state_to_mps]
     returns it. `discarded_weight` is the sum of squared singular values
     discarded in the sweep. Floating-point truncation metrics are estimates,
     not bounds on SVD roundoff or fidelity of a synthesized layered circuit.
-    Construction checks that there are `max(1, n)` cores of shape
-    `(r_i, 2, 1, r_{i+1})` with boundary ranks one, finite and read-only,
-    that `discarded_weight` lies in `[0, 1]` and that `input_norm` is
-    positive. The fields below are read-only.
+
+    With n = `num_qubits` and `r_i = bond_dimensions[i]`, construction
+    checks that:
+
+    - there are `max(1, n)` cores of shape `(r_i, 2, 1, r_{i+1})` with
+      boundary ranks one, finite and read-only
+    - `discarded_weight` lies in `[0, 1]`
+    - `input_norm` is positive
+
+    The fields below are read-only.
 
     Attributes:
-        cores: Immutable MSB-first TT cores with shape (left rank, physical size, 1, right rank).
-        num_qubits: Number of binary physical sites. Zero represents a scalar input.
-        original_dimension: Input length, exactly 2**num_qubits.
-        bond_dimensions: Boundary and internal TT ranks. The first and last equal one.
-        max_bond_dim: Requested cap on the kept rank, or None for no explicit rank cap.
-        threshold: Individual singular-value truncation threshold, not a total error tolerance.
-        discarded_weight: Sum of discarded squared singular values for the normalized TT-SVD input.
+        cores: Immutable MSB-first TT cores with shape (left rank, physical
+            size, 1, right rank).
+        num_qubits: Number of binary physical sites. Zero represents a
+            scalar input.
+        original_dimension: Input length, exactly `2**num_qubits`.
+        bond_dimensions: Boundary and internal TT ranks. The first and last
+            equal one.
+        max_bond_dim: Requested upper limit on the kept rank, or None for no
+            explicit rank limit.
+        threshold: Individual singular-value truncation threshold, not a
+            total error tolerance.
+        discarded_weight: Sum of discarded squared singular values for the
+            normalized input of the tensor-train singular value
+            decomposition (TT-SVD).
         input_id: Content hash of the normalized input that was compressed.
-        input_norm: Positive norm removed from the original input before TT-SVD.
-        provenance: How the cores were computed and ordered, with the source of the algorithm.
+        input_norm: Positive norm removed from the original input before
+            TT-SVD.
+        provenance: How the cores were computed and ordered, with the source
+            of the algorithm.
     """
 
     cores: tuple[np.ndarray, ...]
@@ -187,7 +209,7 @@ class MPSDecomposition:
 
 @dataclass(frozen=True, kw_only=True)
 class MPSCompressionAnalysis:
-    """Truncation estimates of an MPS decomposition, and an optional comparison with a reference vector.
+    """Truncation estimates of a matrix product state (MPS) decomposition, and an optional comparison with a reference vector.
 
     [`analyze_mps_state_compression`][nwqlib.subroutines.state_preparation.mps.analyze_mps_state_compression]
     returns it. The estimates follow from the discarded weight alone. The
@@ -197,20 +219,35 @@ class MPSCompressionAnalysis:
 
     Attributes:
         decomposition: The analyzed decomposition, shared, not copied.
-        estimated_raw_l2: Floating estimate sqrt(discarded_weight) under the TT-SVD exact-arithmetic relation.
-        estimated_norm_squared: Floating estimate 1-discarded_weight for the raw compressed tensor.
-        estimated_normalized_fidelity: Estimated normalized fidelity from that relation, or None for an undefined zero tensor.
-        reference_id: Content hash of the supplied comparison reference after normalization, or None without one.
-        reference_matches_input: Whether that hash matches the compressed input, or None without a reference.
-        reference_norm: Norm of the supplied reference before normalization, or None without one.
-        measured_raw_l2: Raw-tensor distance to the normalized reference, computed from the contracted cores, or None if not computed.
-        measured_normalized_fidelity: Normalized fidelity to the supplied reference, computed from the contracted cores and clipped to [0, 1], or None if unavailable.
-        raw_measured_fidelity: Computed ``|<t,r>|**2 / (<t,t> <r,r>)`` for the normalized reference t
-            and the raw tensor r before clipping to [0, 1], or None if not computed.
-        fidelity_roundoff_window: Bound on how far rounding can push that value above one, from
-            NWQLib's rounding analysis of this evaluation (see the
-            [constants registry](../../ENGINEERING_CONSTANTS.md)). None if not computed. It is never
-            an approximation allowance.
+        estimated_raw_l2: Floating-point estimate `sqrt(discarded_weight)`
+            under the relation that the tensor-train singular value
+            decomposition (TT-SVD) satisfies in exact arithmetic.
+        estimated_norm_squared: Floating-point estimate
+            `1-discarded_weight` for the raw compressed tensor.
+        estimated_normalized_fidelity: Estimated normalized fidelity under
+            the relation that the TT-SVD satisfies in exact arithmetic, or
+            None for an undefined zero tensor.
+        reference_id: Content hash of the supplied comparison reference
+            after normalization, or None without one.
+        reference_matches_input: Whether the content hash of the supplied
+            comparison reference after normalization matches the compressed
+            input, or None without a reference.
+        reference_norm: Norm of the supplied reference before
+            normalization, or None without one.
+        measured_raw_l2: Raw-tensor distance to the normalized reference,
+            computed from the contracted cores, or None if not computed.
+        measured_normalized_fidelity: Normalized fidelity to the supplied
+            reference, computed from the contracted cores and clipped to
+            [0, 1], or None if unavailable.
+        raw_measured_fidelity: Computed ``|<t,r>|**2 / (<t,t> <r,r>)`` for
+            the normalized reference t and the raw tensor r before clipping
+            to [0, 1], or None if not computed.
+        fidelity_roundoff_window: Bound on how far rounding can push
+            `raw_measured_fidelity` above one, from NWQLib's rounding
+            analysis of this evaluation. None if not computed. It is never
+            an allowance for the approximation error. See the
+            [constants registry](../../ENGINEERING_CONSTANTS.md) for this
+            analysis.
         method: Name of the analysis, `"mps_ttsvd_analysis"`.
     """
 
@@ -237,28 +274,32 @@ class MPSCompressionAnalysis:
 
 def decompose_state_to_mps(vector, *, max_bond_dim=None, threshold=1e-14,
                            max_bytes=None, max_svd_work=None):
-    """Normalize a state vector and compute its tensor-train (MPS) cores by TT-SVD, without reconstructing the state.
+    """Normalize a state vector and compute its tensor-train (matrix product state, MPS) cores by tensor-train singular value decomposition (TT-SVD), without reconstructing the state.
 
-    Each site follows steps 4 to 7 of Oseledets (2011),
-    doi:10.1137/090752286, Algorithm 1
+    Each site follows Oseledets (2011), Algorithm 1, steps 4 to 7
     (p. 2301): reshape the remaining tensor into a
     ``(left_rank*2, right_size)`` matrix, take its truncated SVD, keep the
     left singular vectors ``U`` as the core and carry ``S Vh`` to the next
-    site. The truncation rule differs from the paper. Step 5 keeps the
-    delta-rank, the smallest rank whose discarded tail has Frobenius norm
-    at most ``delta = eps ||A||_F / sqrt(d - 1)`` for a prescribed relative
-    accuracy eps and d tensor modes, here the qubit count. This function
-    instead drops every singular value at or below ``threshold``
-    individually, keeps at least one, and then caps the rank at
-    ``max_bond_dim``. NumPy C-order makes the cores MSB-first in the
-    original flattened ordering. The whole economy-SVD work of the sweep,
-    including factors computed before truncation, is checked before the
-    first SVD.
+    site. NumPy C-order makes the cores MSB-first in the original flattened
+    ordering.
+
+    The truncation rule differs from Oseledets (2011):
+
+    - Step 5 of Oseledets (2011) keeps the delta-rank, the smallest rank
+      whose discarded tail has Frobenius norm at most
+      ``delta = eps ||A||_F / sqrt(d - 1)`` for a prescribed relative
+      accuracy eps and d tensor modes, here the qubit count.
+    - This function instead drops every singular value at or below
+      ``threshold`` individually, keeps at least one, and then limits the
+      rank to ``max_bond_dim``.
+
+    The whole economy-SVD work of the sweep, including factors computed
+    before truncation, is checked before the first SVD.
 
     Args:
         vector (array_like): Nonzero state amplitudes of power-of-two
             length. The input is normalized first.
-        max_bond_dim (int | None): Default `None` (no cap). Largest kept
+        max_bond_dim (int | None): Default `None` (no limit). Largest kept
             rank at each bond.
         threshold (float): Default `1e-14`. Singular values at or below it
             are dropped individually. It is not a total error tolerance.
@@ -274,10 +315,13 @@ def decompose_state_to_mps(vector, *, max_bond_dim=None, threshold=1e-14,
             `discarded_weight`.
 
     Raises:
-        ValueError: If `threshold` is negative or not finite, `max_bond_dim`
-            is not a positive integer, the vector is not one-dimensional, has
-            a length that is not a power of two or has zero norm, or the
-            sweep would exceed `max_svd_work` or `max_bytes`.
+        ValueError: If any of these holds:
+
+            - `threshold` is negative or not finite.
+            - `max_bond_dim` is not a positive integer.
+            - The vector is not one-dimensional, has a length that is not a
+              power of two or has zero norm.
+            - The sweep would exceed `max_svd_work` or `max_bytes`.
         TypeError: If `vector` holds non-numeric values.
     """
     target, norm = _input(vector, max_bytes)
@@ -351,15 +395,21 @@ def _decompose_normalized_state(normalized_state, *, max_bond_dim, threshold,
 
 def analyze_mps_state_compression(decomposition, *, reference=None,
                                   max_bytes=None, max_products=None):
-    """Estimate the truncation error of MPS cores, and compare them with a reference vector on request.
+    """Estimate the truncation error of matrix product state (MPS) cores, and compare them with a reference vector on request.
 
-    The estimates use only the stored discarded weight D: raw L2 distance
-    `sqrt(D)`, raw norm squared `1 - D` and normalized fidelity `1 - D`,
+    The estimates use only the stored discarded weight D, and they come
     from the orthogonality step in the proof of Oseledets (2011),
-    doi:10.1137/090752286, Theorem 2.2 (p. 2299). They are floating-point
-    estimates, not measured circuit fidelity or certificates. No SVD or
-    contraction runs unless `reference` is given, which requests one
-    contraction of the cores and a numerical comparison.
+    Theorem 2.2 (p. 2299). They are:
+
+    - raw L2 distance `sqrt(D)`
+    - raw norm squared `1 - D`
+    - normalized fidelity `1 - D`
+
+    These are floating-point estimates, not measured circuit fidelity or
+    certificates.
+
+    A `reference` requests one contraction of the cores and a numerical
+    comparison. Without it, no SVD or contraction runs.
 
     Args:
         decomposition (MPSDecomposition): Cores from `decompose_state_to_mps`.
@@ -566,15 +616,24 @@ def _sweep_work(num_qubits, max_bond_dim) -> tuple[int, tuple[int, ...]]:
 def admit_mps_circuit(num_qubits, *, max_bond_dim, num_layers, max_svd_work) -> None:
     """Raise before the TT-SVD of an MPS circuit whose whole construction exceeds an explicit ``max_svd_work``.
 
-    The work is the TT-SVD sweep plus the circuit route that the largest
-    bond dimensions the sweep can keep select in the builder: nothing for a
-    scalar, one gate per site (``layered_construction_size``) when every
-    bond is one, and otherwise the at most ``num_layers * (n - 1)`` exact
-    two-qubit syntheses (``_dense_synthesis.dense_synthesis_size``) and the
-    layered construction at those bonds. The construction law does not
-    decrease when a bond dimension grows, and actual bonds that are all one
-    take the cheaper product route, so the actual construction never needs
-    more. Without a limit nothing is computed.
+    TT-SVD is the tensor-train singular value decomposition, and MPS means
+    matrix product state. For n = ``num_qubits``, the work is the TT-SVD
+    sweep plus the circuit construction that the builder selects from the
+    largest bond dimensions the sweep can keep. That construction adds:
+
+    - nothing for a scalar
+    - one gate per site (``layered_construction_size``) when every bond is
+      one
+    - otherwise, at most ``num_layers * (n - 1)`` exact two-qubit syntheses
+      (``_dense_synthesis.dense_synthesis_size``) and the layered
+      construction at those bonds
+
+    The construction formula does not decrease when a bond dimension grows.
+    When all the bonds that the sweep keeps are one, the builder takes the
+    cheaper product construction. So the construction that runs never needs
+    more.
+
+    Without a limit, nothing is computed.
     """
     if max_svd_work is None:
         return

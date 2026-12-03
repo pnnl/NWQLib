@@ -22,11 +22,14 @@ AER_STATEVECTOR_TARGET = BackendTarget(
 
 It declares the `statevector` capability and the readouts `pauli_expectation`,
 `probabilities`, `amplitudes` and `trajectory`, with the trajectory features
-`multi_position` and `views` and every registered reducer. It leaves
-`artifacts`, `instructions` and `program_nodes` unknown. The capability
-checks that read these fields report `"unknown"`, so the capability axis of
-an assessment with this target cannot be `"feasible"` until `revise` declares
-them. Use it as `DeviceConfiguration(target=...)` for exact readouts, and use
+`multi_position` and `views` and every reducer registered by name in
+`nwqlib.core.planning.READOUT_REDUCERS`. It leaves `artifacts`,
+`instructions` and `program_nodes` unknown. The capability checks that read
+these fields report `"unknown"`, so the capability axis of an assessment
+with this target cannot be `"feasible"` until `revise` declares them.
+
+Use it as `DeviceConfiguration(target=...)` for exact readouts, which are
+computed without shot sampling, subject to numerical rounding. Use
 [`AER_COUNTS_TARGET`][nwqlib.backends.targets.AER_COUNTS_TARGET] for sampled
 shots. It is a fixed declaration that imports no SDK, not a description of a
 live device.

@@ -1,6 +1,15 @@
 # Extending NWQLib
 
-This page lists the classes and functions for adding a method: the `Method` base class and its hooks, the checker and registry for a new method, the `Program` (NWQLib's description of a circuit as named steps), the blocks a Program calls, the readouts it requests and the hooks that save its data. [Add a Method](../algorithm_protocol.md) states every requirement of a Method, and [Run your own circuit](../own_circuit.md) builds the smallest Method step by step.
+This page lists the classes and functions for adding a method:
+
+- the `Method` base class and its hooks
+- the checker and registry for a new method
+- the `Program`, NWQLib's description of a circuit as named steps
+- the blocks a Program calls
+- the readouts a Program requests
+- the hooks that save a method's data
+
+[Add a Method](../algorithm_protocol.md) states every requirement of a [Method](../glossary.md#method), and [Run your own circuit](../own_circuit.md) shows how to build the smallest Method step by step.
 
 ```python
 from nwqlib.algorithms import ApplicabilityError, ResourceLimitError
@@ -12,9 +21,20 @@ from nwqlib.ir import (
 )
 ```
 
-The Program records and expressions import from `nwqlib.ir`, the block functions and records from `nwqlib.blocks`, and `Experiment`, `ObservationSpec`, `ReadoutDetails`, `ObservationPoint`, `ObservableEstimateSpec`, `ReductionContext`, `Reducer`, `registered_reducer`, `Realization` and `RandomStreams` from `nwqlib.core.planning`. `PreparedHandle`, `ObservationChunk`, `Histogram`, `PreparedArtifact` and `ReducedValues` import from `nwqlib.execution`, `AmplitudeReadout` from `nwqlib.amplitudes`, `InputRef` from `nwqlib.core.records`, `MethodCase` and `check_method` from `nwqlib.algorithms.authoring`, and the registry entries from `nwqlib.algorithms.registry`.
+The entries on this page import from these modules:
 
-A new Method provides a `case()` function that returns a `MethodCase`, and `check_method` runs it. The reference Hadamard Method lives in the repository's test suite, `tests/_hadamard_method.py`, and is not part of the installed package. In a source checkout with `tests/` on the import path, its case passes the check:
+- the Program records and expressions from `nwqlib.ir`
+- the block functions and records from `nwqlib.blocks`
+- `Experiment`, `ObservationSpec`, `ReadoutDetails`, `ObservationPoint`, `ObservableEstimateSpec`, `ReductionContext`, `Reducer`, `registered_reducer`, `Realization` and `RandomStreams` from `nwqlib.core.planning`
+- `PreparedHandle`, `ObservationChunk`, `Histogram`, `PreparedArtifact` and `ReducedValues` from `nwqlib.execution`
+- `AmplitudeReadout` from `nwqlib.amplitudes`
+- `InputRef` from `nwqlib.core.records`
+- `MethodCase` and `check_method` from `nwqlib.algorithms.authoring`
+- the registry entries from `nwqlib.algorithms.registry`
+
+A new Method provides a `case()` function that returns a `MethodCase`, and `check_method` runs it.
+
+For example, the reference Hadamard Method lives in the repository's test suite, `tests/_hadamard_method.py`, and is not part of the installed package. In a source checkout with `tests/` on the import path, its case passes the check:
 
 ```python
 from nwqlib.algorithms.authoring import check_method
@@ -30,7 +50,7 @@ From a shell, `python -m nwqlib check-method my_methods:case` runs the same chec
 | Task | Entries |
 | --- | --- |
 | Write the Method class | [`Method`](#nwqlib.algorithms.protocol.Method), [`AlgorithmDescriptor`](#nwqlib.algorithms.protocol.AlgorithmDescriptor), [`ApplicabilityError`](#nwqlib.algorithms.protocol.ApplicabilityError), [`ResourceLimitError`](#nwqlib._limits.ResourceLimitError) |
-| Tie a Plan and a Result to their inputs and data | [`Plan._bind`](#nwqlib.core.planning.Plan._bind), [`Result._attach`](#nwqlib.core.analysis.Result._attach), [`Result.validate_plan`](#nwqlib.core.analysis.Result.validate_plan) |
+| Tie a [Plan](../glossary.md#plan) and a [Result](../glossary.md#result) to their inputs and data | [`Plan._bind`](#nwqlib.core.planning.Plan._bind), [`Result._attach`](#nwqlib.core.analysis.Result._attach), [`Result.validate_plan`](#nwqlib.core.analysis.Result.validate_plan) |
 | Inspect a prepared circuit and its resources | [`PreparedHandle`](#nwqlib._prepared_execution.PreparedHandle) |
 | Check a Method against its case | [`MethodCase`](#nwqlib.algorithms.authoring.MethodCase), [`check_method`](#nwqlib.algorithms.authoring.check_method) |
 | Register a Method and resolve it by name | [`Registration`](#nwqlib.algorithms.registry.Registration), [`AlgorithmRegistry`](#nwqlib.algorithms.registry.AlgorithmRegistry), [`direct_method`](#nwqlib.algorithms.registry.direct_method) |
@@ -42,7 +62,11 @@ From a shell, `python -m nwqlib check-method my_methods:case` runs the same chec
 
 ## Implement a method
 
-Subclass `Method`, give it a `descriptor`, and implement `plan` and `analyze`. The other hooks have defaults. Plan and Result have four protected hooks that a Method's code calls or overrides: `Plan._bind`, `Result._attach`, `Result._validate_common_plan` and `Result._summary_lines`. They keep each input and its data tied to the Plan and run no extra computation, and [Supported protected extension hooks](../algorithm_protocol.md#supported-protected-extension-hooks) states what each must do. A Method's Result type overrides `validate_plan`, and a new Problem type defines `default_output`.
+Subclass `Method`, give it a `descriptor`, and implement its `plan` and `analyze` hooks. The other hooks have defaults.
+
+Plan and Result have four protected hooks that a Method's code calls or overrides: `Plan._bind`, `Result._attach`, `Result._validate_common_plan` and `Result._summary_lines`. These four hooks keep each input and its data tied to the Plan and run no extra computation. [Supported protected extension hooks](../algorithm_protocol.md#supported-protected-extension-hooks) states what each must do.
+
+A Method's Result type overrides `validate_plan`, and a new [Problem](../glossary.md#problem) type defines `default_output`.
 
 ::: nwqlib.algorithms.protocol.Method
     options:
@@ -176,7 +200,7 @@ Subclass `Method`, give it a `descriptor`, and implement `plan` and `analyze`. T
 
 ## Describe a circuit as a Program
 
-A `Program` lists named nodes: register allocation, block calls, measurements, repeats and their order. It is checked when it is built. [Describe a circuit as a Program](../ir.md) explains the nodes and [Program checks](../development/program_checks.md) the rules of that check.
+A `Program` lists named nodes: register allocation, block calls, measurements, repeats and their order. It is checked when it is built. [Describe a circuit as a Program](../ir.md) explains the nodes, and [Program checks](../development/program_checks.md) states the rules of that check.
 
 ::: nwqlib.ir.records.Program
     options:
@@ -363,7 +387,7 @@ A `Program` lists named nodes: register allocation, block calls, measurements, r
 
 ## Select blocks and build the Qiskit circuit {#select-and-lower-blocks}
 
-A Program calls blocks by signature name. Each `select_*` function returns a `SelectedBlock` whose record states the block's promised action, recipe and declared costs, and `lower_qiskit` builds the Qiskit circuit from the Program and its blocks. [Compose blocks](../blocks.md) composes a Pauli block encoding from these functions.
+A Program calls blocks by signature name. Each `select_*` function returns a `SelectedBlock`. The record of a `SelectedBlock` states the block's promised action, recipe and declared costs. `lower_qiskit` builds the Qiskit circuit from the Program and its blocks. [Compose blocks](../blocks.md) shows how to compose a Pauli block encoding from these functions.
 
 ::: nwqlib.blocks.selection.select_preparation
     options:
@@ -423,6 +447,11 @@ A Program calls blocks by signature name. Each `select_*` function returns a `Se
       heading_level: 3
       members: false
 
+::: nwqlib.blocks.records.StructuredCall
+    options:
+      heading_level: 3
+      members: false
+
 ::: nwqlib.blocks.records.BlockSemantics
     options:
       heading_level: 3
@@ -449,7 +478,7 @@ A Program calls blocks by signature name. Each `select_*` function returns a `Se
 
 ## Request readouts and reduce observations
 
-A Plan's experiments name the readout each circuit returns. Reducers that turn a saved state into statistics during data collection are registered by name in `nwqlib.core.planning.READOUT_REDUCERS`, and the modules of the built-in reducers are listed in `nwqlib.core.planning.BUILTIN_REDUCER_MODULES`. The reduction-allowance row of [Add a Method](../algorithm_protocol.md#configuration-and-selected-science) describes the registration.
+A Plan's experiments name the readout each circuit returns. Reducers that turn a saved state into statistics during data collection are registered by name in `nwqlib.core.planning.READOUT_REDUCERS`. The modules of the built-in reducers are listed in `nwqlib.core.planning.BUILTIN_REDUCER_MODULES`. [Reducer registration](../algorithm_protocol.md#reducer-registration) describes how to register a reducer.
 
 ::: nwqlib.core.planning.Experiment
     options:
@@ -538,7 +567,7 @@ A Plan's experiments name the readout each circuit returns. Reducers that turn a
 
 ## Save and restore a method's data
 
-A Method whose Runs or Results are saved implements `save_archive(plan, files)` and `load_archive(saved, files)` and names its Result class in `result_type`. Both hooks receive an `ArchiveFiles` object, `save_archive` reads the bound blocks from `plan.blocks`, and [When the archive hooks are required](../own_circuit.md#when-the-archive-hooks-are-required) shows them for a small Method. Import `write_blocks` and `read_blocks` from `nwqlib.blocks`.
+A Method whose [Runs](../glossary.md#run) or Results are saved implements `save_archive(plan, files)` and `load_archive(saved, files)` and names its Result class in `result_type`. Both hooks receive an `ArchiveFiles` object. `save_archive` reads the bound blocks from `plan.blocks`. [When the archive hooks are required](../own_circuit.md#when-the-archive-hooks-are-required) shows both hooks for a small Method. Import `write_blocks` and `read_blocks` from `nwqlib.blocks`.
 
 ::: nwqlib._choice_archive.ArchiveFiles
     options:
@@ -572,3 +601,15 @@ A Method whose Runs or Results are saved implements `save_archive(plan, files)` 
     options:
       heading_level: 3
       members: false
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary dynamics with near-optimal dependence on all parameters. Communications in Mathematical Physics, 407(1), 19. [arXiv:2312.03916v2](https://arxiv.org/abs/2312.03916v2)
+- Bergholm, V., Vartiainen, J. J., Möttönen, M., & Salomaa, M. M. (2005). Quantum circuits with uniformly controlled one-qubit gates. Physical Review A, 71, 052330. [arXiv:quant-ph/0410066v2](https://arxiv.org/abs/quant-ph/0410066v2)
+- Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN 978-1-611973-35-8. [doi:10.1137/1.9781611973365](https://doi.org/10.1137/1.9781611973365)
+- Gilyén, A., Su, Y., Low, G. H., & Wiebe, N. (2019). Quantum singular value transformation and beyond: exponential improvements for quantum matrix arithmetics. STOC 2019. [arXiv:1806.01838v1](https://arxiv.org/abs/1806.01838v1)
+- Kirby, W., Motta, M., & Mezzacapo, A. (2023). Exact and efficient Lanczos method on a quantum computer. Quantum, 7, 1018. [arXiv:2208.00567v4](https://arxiv.org/abs/2208.00567v4) [doi:10.22331/q-2023-05-23-1018](https://doi.org/10.22331/q-2023-05-23-1018)
+- Shende, V. V., & Markov, I. L. (2009). On the CNOT-cost of TOFFOLI gates. Quantum Information and Computation, 9, 461–486. [arXiv:0803.2316v1](https://arxiv.org/abs/0803.2316v1)
+- Shende, V. V., Bullock, S. S., & Markov, I. L. (2006). Synthesis of quantum-logic circuits. IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, 25, 1000–1010. [arXiv:quant-ph/0406176v5](https://arxiv.org/abs/quant-ph/0406176v5) [doi:10.1109/TCAD.2005.855930](https://doi.org/10.1109/TCAD.2005.855930)

@@ -1,68 +1,102 @@
-"""QSVT circuits and Jacobi-Anger Hamiltonian-evolution synthesis.
+"""Quantum singular value transformation (QSVT) circuits and Jacobi-Anger Hamiltonian-evolution synthesis.
 
-[GSLW] is Gilyen, Su, Low, and Wiebe, arXiv:1806.01838v1, and [MRTC] is
-Martyn, Rossi, Tan, and Chuang, arXiv:2105.02859v5. Equation, lemma and
-theorem numbers refer to these arXiv versions.
+This module builds Jacobi-Anger evolution from block encodings
+(`BlockEncoding`), in the
+[block-encoding and QSP conventions](../../conventions.md#block-encoding-and-qsp-conventions).
+Equation, lemma and theorem numbers of Gilyén et al. (2019) and Martyn
+et al. (2021) refer to the arXiv versions of these works.
 
-Implements Jacobi-Anger evolution using the shared block-encoding records
-and the
-[block-encoding and QSP conventions](../../conventions.md#block-encoding-and-qsp-conventions):
+**`build_qsvt_circuit`.** Projector-controlled phase QSVT alternates
+``U_BE`` and ``U_BE^dagger`` with ``e^{i phi (2 Pi - 1)}`` phases, where
+``Pi`` projects onto the all-zero block-encoding ancillas (Martyn et al.
+(2021), Sec. II.C-II.D, Eq. (27), Fig. 3, Theorems 3-4, and Gilyén et al.
+(2019), Theorem 17 and Lemma 19).
 
-- ``build_qsvt_circuit``: projector-controlled phase QSVT ([MRTC]
-  arXiv:2105.02859v5, Sec. II.C-II.D, Eq. (27), Fig. 3, Theorems 3-4, and
-  [GSLW] arXiv:1806.01838v1, Theorem 17 and
-  Lemma 19): alternate ``U_BE`` / ``U_BE^dagger`` with
-  ``e^{i phi (2 Pi - 1)}`` phases, where ``Pi`` projects onto the all-zero
-  block-encoding ancillas. The phase operator is implemented by
-  conjugation with X. A signal qubit is flipped onto the ``Pi`` subspace
-  (``X`` controlled on the ancillas being all zero), rotated by
-  ``RZGate(+2 phi)`` (``= e^{-i phi Z}``, the Qiskit sign
-  ``RZGate(theta) = exp(-i theta Z / 2)``), and flipped back. Wx phases, in
-  the convention dictionary of [MRTC] arXiv:2105.02859v5, App. A, are
-  converted with ``wx_phases_to_reflection`` and the ``i^d`` factor becomes
-  circuit global phase, so the encoded block is exactly the Wx polynomial
-  ``P(A / alpha)``.
-- ``build_real_chebyshev_encoding``: block-encodes ``Re P(A / alpha)`` by
-  averaging the ``+Phi`` and ``-Phi`` passes over one pair ancilla
-  ([GSLW] arXiv:1806.01838v1, Corollary 18, Eq. (33)). Both branches
-  share the same ladder of alternating ``U_BE`` and ``U_BE^dagger``
-  applications, because a CNOT from the pair qubit onto the signal qubit
-  conjugates every ``RZ`` and so negates the reflection phases on the
-  pair-one branch (``X RZ(theta) X = RZ(-theta)``). A ``Z`` on the pair qubit for odd
-  degree fixes the ``(-1)^d`` of ``i^d <0|U_R(-Phi')|0> = (-1)^d conj(P)``.
-  The shared ladder is NWQLib's circuit for Corollary 18's controlled
-  ``U_Phi`` / ``U_-Phi`` pair.
-- ``build_qsp_evolution_encoding``: Jacobi-Anger split ([GSLW]
-  arXiv:1806.01838v1, Lemma 57, with the Bessel tails of Eqs. (53)-(56))
+The phase operator is implemented by conjugation with X. A signal qubit
+is flipped onto the ``Pi`` subspace (``X`` controlled on the ancillas
+being all zero), rotated by ``RZGate(+2 phi)`` (``= e^{-i phi Z}``, the
+Qiskit sign ``RZGate(theta) = exp(-i theta Z / 2)``), and flipped back.
+
+Wx phases, in the convention dictionary of Martyn et al. (2021),
+App. A, are converted with ``wx_phases_to_reflection``. The ``i^d``
+factor becomes circuit global phase, so the encoded block is exactly the
+Wx polynomial ``P(A / alpha)``.
+
+**`build_real_chebyshev_encoding`.** It block-encodes ``Re P(A / alpha)``
+by averaging the ``+Phi`` and ``-Phi`` passes over one pair ancilla
+(Gilyén et al. (2019), Corollary 18, Eq. (33)). Both branches share the
+same ladder of alternating ``U_BE`` and ``U_BE^dagger`` applications,
+because a CNOT from the pair qubit onto the signal qubit conjugates every
+``RZ`` and so negates the reflection phases on the pair-one branch
+(``X RZ(theta) X = RZ(-theta)``).
+
+A ``Z`` on the pair qubit for odd degree fixes the ``(-1)^d`` of
+``i^d <0|U_R(-Phi')|0> = (-1)^d conj(P)``. The shared ladder is NWQLib's
+circuit for the controlled ``U_Phi`` / ``U_-Phi`` pair of Corollary 18.
+
+**`build_qsp_evolution_encoding`.** It combines these parts:
+
+- the Jacobi-Anger split
   ``cos(tau x) = J_0(tau) + 2 sum (-1)^k J_2k(tau) T_2k(x)`` (even) and
-  ``sin(tau x) = 2 sum (-1)^k J_2k+1(tau) T_2k+1(x)`` (odd), truncation
-  degree from the Bessel tail bound ``2 sum_{k>d} |J_k(tau)| <= eps`` with
-  the recorded slack, one parity ancilla combining the passes with
-  coefficients ``(1/2, -i/2)`` (the construction in the proof of [GSLW]
-  arXiv:1806.01838v1, Theorem 58), and 3-step oblivious amplitude amplification
-  ``A R A^dagger R A`` ([GSLW] arXiv:1806.01838v1, Theorem 28 with
-  ``n = 3``), which realizes
+  ``sin(tau x) = 2 sum (-1)^k J_2k+1(tau) T_2k+1(x)`` (odd) (Gilyén et al.
+  (2019), Lemma 57, with the Bessel tails of Eqs. (53)-(56))
+- the truncation degree from the Bessel tail bound
+  ``2 sum_{k>d} |J_k(tau)| <= eps`` with the recorded slack
+- one parity ancilla that combines the passes with coefficients
+  ``(1/2, -i/2)``, the construction in the proof of Gilyén et al. (2019),
+  Theorem 58
+- 3-step oblivious amplitude amplification (OAA) ``A R A^dagger R A``
+  (Gilyén et al. (2019), Theorem 28 with ``n = 3``), which realizes
   ``-(3B - 4 B B^dagger B)``, where ``B`` is the all-zero-ancilla block
-  before amplification. The circuit adds a compensating ``pi`` global
-  phase. At block amplitude ``a = 1/(2s)`` the OAA output ``(3a - 4a^3)`` is
-  quadratically insensitive to the recorded target rescale ``s``, so the
-  margin costs only the recorded amplitude deficit.
-- ``build_control_diagonal_generator_encoding``: block encoding of the
-  effective Hamiltonian of the linear combination of Hamiltonian simulation
-  (LCHS) method, adapted from Pocrnic, Johnson, Katabarwa, and
-  Wiebe, arXiv:2506.20760v2, Lemma 7 (p. 15).
-- ``build_shared_qsvt_evolution``: the shared real-QSVT evolution, with one
-  flag for the ``+Phi/-Phi`` average, one parity qubit, one alternating
-  ladder whose first n queries both parities share and one final controlled
-  query ([GSLW] arXiv:1806.01838v1, Corollary 18, Lemma 19, Theorems
-  56/58), raw or with three-use OAA.
-- ``build_qubitized_evolution``: the canonical qubitized GQSP circuit of a
-  general complex Laurent or one-sided target on the walk ``W = (2 Pi - I) U``
-  of a full involution or ``W = (2 Pi_0 - I) V_0`` of the generic lift (Low and
-  Chuang, arXiv:1610.06546v3; Motlagh and Wiebe, arXiv:2308.01501v2,
-  Theorem 6 and Corollary 8; Suenderhauf, arXiv:2312.00723v1, Appendix C.2),
-  for the Jacobi-Anger Laurent and GQET targets and the imaginary-time
-  filter.
+  before amplification
+
+The circuit adds a compensating ``pi`` global phase. At block amplitude
+``a = 1/(2s)`` the OAA output ``(3a - 4a^3)`` is quadratically insensitive
+to the recorded target rescale ``s``, so the margin costs only the
+recorded amplitude deficit.
+
+**`build_control_diagonal_generator_encoding`.** It builds a block
+encoding of the effective Hamiltonian of the linear combination of
+Hamiltonian simulation (LCHS) method, adapted from Pocrnic et al. (2025),
+Lemma 7, p. 15.
+
+**`build_shared_qsvt_evolution`.** It builds the shared real-QSVT
+evolution, raw or with three-use OAA. The evolution has one flag for the
+``+Phi/-Phi`` average, one parity qubit, one alternating ladder whose
+first n queries both parities share, and one final controlled query
+(Gilyén et al. (2019), Corollary 18, Lemma 19, Theorems 56/58).
+
+**`build_qubitized_evolution`.** It builds the canonical qubitized GQSP
+circuit of a general complex Laurent or one-sided target, for the
+Jacobi-Anger Laurent and GQET targets and the imaginary-time filter. The
+walk is ``W = (2 Pi - I) U`` of a full involution or
+``W = (2 Pi_0 - I) V_0`` of the generic lift (Low and Chuang (2019),
+Motlagh and Wiebe (2024), Theorem 6 and Corollary 8, and Sünderhauf
+(2023), Appendix C.2).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Gilyén, A., Su, Y., Low, G. H., & Wiebe, N. (2019). Quantum singular value
+    transformation and beyond: exponential improvements for quantum matrix arithmetics.
+    STOC 2019. arXiv:1806.01838v1
+
+    Low, G. H., & Chuang, I. L. (2019). Hamiltonian simulation by qubitization. Quantum,
+    3, 163. arXiv:1610.06546v3
+
+    Martyn, J. M., Rossi, Z. M., Tan, A. K., & Chuang, I. L. (2021). Grand unification
+    of quantum algorithms. PRX Quantum, 2, 040203. arXiv:2105.02859v5
+
+    Motlagh, D., & Wiebe, N. (2024). Generalized Quantum Signal Processing. PRX Quantum,
+    5(2), 020368. arXiv:2308.01501v2 doi:10.1103/PRXQuantum.5.020368
+
+    Pocrnic, M., Johnson, P. D., Katabarwa, A., & Wiebe, N. (2025). Constant-Factor
+    Improvements in Quantum Algorithms for Linear Differential Equations.
+    arXiv:2506.20760v2
+
+    Sünderhauf, C. (2023). Generalized Quantum Singular Value Transformation.
+    arXiv:2312.00723v1
 """
 
 from __future__ import annotations
@@ -231,7 +265,7 @@ def _combine_generator_children(
 class JacobiAngerExpansion:
     """Cosine and sine Chebyshev series for ``exp(-i tau x)``.
 
-    The finite Bessel suffixes and analytic remainders bound truncation in
+    The finite Bessel tail sums and analytic remainders bound truncation in
     exact arithmetic. Their binary64 evaluations are numerical estimates,
     without outward rounding of Bessel or libm operations.
 
@@ -239,7 +273,7 @@ class JacobiAngerExpansion:
         tau: Nonnegative effective time ``alpha * t``.
         epsilon: Requested combined truncation tolerance in ``(0, 1)``.
         degree: Smallest degree at least ``min_degree`` that meets the
-            computed bound at ``analysis_terminal``; zero when ``tau=0``.
+            computed bound at ``analysis_terminal``, or zero when ``tau=0``.
             This is not a global minimum over all possible tail bounds.
         cos_degree: Even polynomial degree, or zero for constant cosine.
         sin_degree: Odd polynomial degree, or zero for the zero polynomial.
@@ -248,18 +282,18 @@ class JacobiAngerExpansion:
         tail_bound: Combined finite-plus-analytic tail, or None when positive
             but below binary64 range. Exact zero occurs only at ``tau=0``.
         tail_slack: ``epsilon / tail_bound`` when finite and representable.
-        cos_tail_bound: Even finite suffix plus its analytic remainder.
-        sin_tail_bound: Odd finite suffix plus its analytic remainder.
-        analysis_terminal: Last Bessel order used in the finite suffixes.
+        cos_tail_bound: Even finite tail sum plus its analytic remainder.
+        sin_tail_bound: Odd finite tail sum plus its analytic remainder.
+        analysis_terminal: Last Bessel order used in the finite tail sums.
         analytic_infinite_tail_bound: Sum of the even and odd analytic
             remainders, with each omitted order counted once.
         tail_log_bound: Natural logarithm of the positive combined bound,
-            retained when its ordinary value underflows; None at exact zero.
+            kept when its ordinary value underflows, or None at exact zero.
         cos_tail_log_bound: Natural logarithm of the positive even bound.
         sin_tail_log_bound: Natural logarithm of the positive odd bound.
         analytic_infinite_tail_log_bound: Natural logarithm of the positive
             combined analytic remainder. Log bounds are numerical estimates
-            under the same arithmetic qualification as ordinary bounds.
+            with the same arithmetic status as ordinary bounds.
     """
 
     tau: float
@@ -362,30 +396,33 @@ def jacobi_anger_expansion(
 ) -> JacobiAngerExpansion:
     """Truncate ``exp(-i tau x)`` on ``[-1, 1]``.
 
-    The Jacobi--Anger identity gives
-    C=J_0+2*sum_{k>=1}(-1)**k*J_(2k)*T_(2k) and
-    S=2*sum_{k>=0}(-1)**k*J_(2k+1)*T_(2k+1), with target C-i*S.
-    Since |T_k|<=1, the combined truncation error is at most
-    2*sum_{k>d}|J_k(tau)| (GSLW, arXiv:1806.01838v1, Lemma 57).
+    The Jacobi-Anger identity gives
+    ``C=J_0+2*sum_{k>=1}(-1)**k*J_(2k)*T_(2k)`` and
+    ``S=2*sum_{k>=0}(-1)**k*J_(2k+1)*T_(2k+1)``, with target ``C-i*S``.
+    Since ``|T_k|<=1``, the combined truncation error is at most
+    ``2*sum_{k>d}|J_k(tau)|`` (Gilyén et al. (2019), Lemma 57).
 
-    Kapteyn/Watson and factorial geometric bounds, derived in
-    ``_jacobi_anger_log_remainder``, first select a terminal by exponential
-    bracketing and binary search; both remainders decrease to zero with the
-    order, so the search ends. Even and
-    odd remainders use stride two, so their sum counts each order once.
+    Kapteyn and Watson bounds and factorial geometric bounds, derived in
+    [Proposition 24](../../mathematics.md#r24), first select a terminal by
+    exponential bracketing and binary search. Both remainders decrease to
+    zero with the order, so the search ends. Even and odd remainders use
+    stride two, so their sum counts each order once.
+
     A single Bessel table through that terminal then tightens the degree
-    using finite suffixes plus those analytic remainders. All tolerance
-    decisions use logarithms. Positive underflow retains a log bound and
-    an ordinary bound of None. At zero time the exact polynomial is one.
+    using finite tail sums plus those analytic remainders. All tolerance
+    decisions use logarithms. Positive underflow keeps a log bound and an
+    ordinary bound of None. At zero time the exact polynomial is one.
 
-    Selection uses O(log(analysis_terminal+1)) scalar bound evaluations and
-    O(analysis_terminal+1) Bessel values, sums and coefficient storage.
-    The known numerical arrays require at most 96*(analysis_terminal+2)
-    bytes, checked before allocation; Python objects, special-function
-    workspace and process memory are outside that count. No phase solve
-    is performed, and a scalar degree does not qualify a phase solver.
-    Binary64 Bessel values, logarithms and sums are numerical estimates;
-    these inequalities alone do not certify their arithmetic errors.
+    Selection uses ``O(log(analysis_terminal+1))`` scalar bound evaluations
+    and ``O(analysis_terminal+1)`` Bessel values, sums and coefficient
+    storage. The known numerical arrays require at most
+    ``96*(analysis_terminal+2)`` bytes, checked before allocation. Python
+    objects, special-function workspace and process memory are outside that
+    count.
+
+    No phase solve is performed, and a scalar degree does not qualify a phase
+    solver. Binary64 Bessel values, logarithms and sums are numerical
+    estimates. These inequalities alone do not certify their arithmetic errors.
 
     Args:
         tau (float): Finite nonnegative effective time ``alpha * t``.
@@ -546,16 +583,15 @@ def _block_gate_pair(
 
 
 def build_qsvt_circuit(encoding: BlockEncoding, wx_phases: Any) -> QuantumCircuit:
-    """Build the projector-controlled-phase QSVT circuit for Wx phases.
+    """Build the projector-controlled-phase quantum singular value transformation (QSVT) circuit for Wx phases.
 
-    The all-zero block (signal + block-encoding ancillas) equals the Wx
-    polynomial ``P(A / alpha)`` exactly (for Hermitian encoded blocks and
-    definite-parity-compatible phases), as in [MRTC] arXiv:2105.02859v5,
-    Theorem 3. Trivial
-    (all-zero) Wx phases realize the Chebyshev polynomial ``T_d(A / alpha)``
-    ([MRTC] arXiv:2105.02859v5, Sec. II.A, p. 3). That known answer checks
-    the phase, sign and
-    ordering conventions of this module at circuit level.
+    The all-zero block (signal and block-encoding ancillas) equals the Wx
+    polynomial ``P(A / alpha)`` exactly, for Hermitian encoded blocks and
+    definite-parity-compatible phases, as in Martyn et al. (2021),
+    Theorem 3. Trivial (all-zero) Wx phases realize the Chebyshev
+    polynomial ``T_d(A / alpha)`` (Martyn et al. (2021), Sec. II.A, p. 3).
+    Trivial phases thus check the phase, sign and ordering conventions of
+    this module at circuit level.
 
     Args:
         encoding: Block encoding of the operator to transform, including its normalization and ancilla layout.
@@ -641,14 +677,16 @@ def _build_real_chebyshev_encoding(
 def build_real_chebyshev_encoding(encoding: BlockEncoding, wx_phases: Any) -> QuantumCircuit:
     """Block-encode ``Re P(A / alpha)`` with the ``+Phi`` and ``-Phi`` passes on one shared ladder.
 
-    This is [GSLW] arXiv:1806.01838v1, Corollary 18, Eq. (33):
-    ``Re P = (P + P^*)/2``, and the
-    phases ``-Phi`` realize ``P^*``.
-    One pair ancilla in ``H .. H`` averages the ``+Phi`` and ``-Phi`` QSVT
-    passes. Both branches share the ``U_BE`` ladder because a CNOT from the
+    The construction is that of Gilyén et al. (2019), Corollary 18, Eq. (33),
+    which uses ``Re P = (P + P^*)/2``. The phases ``-Phi`` realize ``P^*``.
+
+    One pair ancilla between two Hadamard gates (``H .. H``) averages the
+    ``+Phi`` and ``-Phi`` passes of quantum singular value transformation.
+    Both branches share the ``U_BE`` ladder because a CNOT from the
     pair qubit negates every reflection phase on the pair-one branch, and a
     ``Z`` on the pair qubit for odd degree absorbs the ``(-1)^d`` of the
-    conjugated pass. Register order: pair, signal, block ancillas, system.
+    conjugated pass. The register order is pair, signal, block ancillas,
+    system.
 
     Args:
         encoding (BlockEncoding): Block encoding of the operator to
@@ -780,23 +818,28 @@ def build_control_diagonal_generator_encoding(
 ) -> BlockEncoding:
     """Block-encode the joint generator ``D_L (x) L + D_H (x) H``.
 
-    Following the effective-Hamiltonian SELECT route of Pocrnic et al.,
-    arXiv:2506.20760v2, Lemma 7 (p. 15), adapted to the library's separate ``BE(L)``/``BE(H)``
-    children, the LCHS node coefficients ``(k, 1)`` become real diagonals ``D_L``,
-    ``D_H`` on a control register that joins the encoded operator's system
-    space. Length-one diagonals give the scalar generator ``k L + H``. Each
-    child branch is a one-ancilla multiplexed-RY encoding of its rescaled
-    diagonal tensored with the child encoding, and one LCU combine qubit sums
-    the branches, so
+    The node coefficients ``(k, 1)`` of the linear combination of
+    Hamiltonian simulation (LCHS) become real diagonals ``D_L``, ``D_H`` on
+    a control register that joins the system space of the encoded operator.
+    This follows the effective-Hamiltonian SELECT construction of Pocrnic
+    et al. (2025), Lemma 7, p. 15, adapted to separate child encodings
+    ``BE(L)`` and ``BE(H)``. Length-one diagonals give the scalar generator
+    ``k L + H``.
+
+    Each child branch is a one-ancilla multiplexed-RY encoding of its
+    rescaled diagonal tensored with the child encoding. One combine qubit of
+    a linear combination of unitaries (LCU) sums the branches, so
 
     ``alpha = max|D_L| * alpha_L + max|D_H| * alpha_H``.
 
     A child with fewer ancillas uses a prefix of the shared ancilla register,
-    and the idle ancillas keep its all-zero block. Encoded system order: control
-    register first (low-order), then the child system, so the encoded matrix
-    is ``kron(L, D_L) + kron(H, D_H)`` in numpy index convention. Zero
-    diagonal entries make their control state evolve trivially under the
-    subsequent Hamiltonian simulation (identity padding).
+    and the idle ancillas keep its all-zero block.
+
+    The encoded system order puts the control register first (low-order),
+    then the child system, so the encoded matrix is
+    ``kron(L, D_L) + kron(H, D_H)`` in NumPy index convention. Zero diagonal
+    entries make their control state evolve trivially under the subsequent
+    Hamiltonian simulation (identity padding).
 
     Args:
         encoding_l: Block encoding of the Hermitian part ``L``.
@@ -812,16 +855,17 @@ def build_control_diagonal_generator_encoding(
             A ``dense_dilation`` child is synthesized and controlled once. A
             single active branch is not controlled here.
         max_bytes: Default `None`, the physical memory of this computer. Limit on
-            the working and kept bytes of those syntheses and control steps.
+            the working and kept bytes of the exact dense syntheses and
+            control steps of `max_work`.
         dense_control_route: Default ``"auto"``. ``"gatewise"``,
-            ``"whole_matrix"`` or ``"auto"``, the route by which the combine
+            ``"whole_matrix"`` or ``"auto"``, the option by which the combine
             qubit controls a ``dense_dilation`` child
             ([dense control route](../../development/dense_synthesis.md#dense-control-route)).
-            ``"auto"`` takes the whole-matrix route for this one control.
+            ``"auto"`` takes the whole-matrix option for this one control.
             The child's dilation is then synthesized with the control, and
             the branch's diagonal rotation is controlled gate-wise. A child
-            whose circuit is not one dense unitary is controlled gate-wise on
-            either route.
+            whose circuit is not one dense unitary is controlled gate-wise
+            with either option.
 
     Returns:
         encoding (BlockEncoding): BlockEncoding of the joint generator, with
@@ -1047,8 +1091,8 @@ class QSPPreparedEvolution:
     """The two real-Wx phase solutions and their common scale.
 
     ``scale=max(1, cos_bound, sin_bound)/target_cap`` preserves the relative
-    cosine and sine weights. Each phase result includes its actual FFT
-    attempts, numerical residual and unknown arithmetic enclosure.
+    cosine and sine weights. Each phase result records its FFT attempts and
+    its numerical residual. Its arithmetic enclosure is unknown.
     """
 
     expansion: JacobiAngerExpansion
@@ -1060,7 +1104,7 @@ class QSPPreparedEvolution:
 
     @property
     def recovery_scale(self):
-        """Return 1/(3a-4a³), a=1/(2 scale), for the OAA success amplitude."""
+        """Return ``1/(3a-4a³)``, ``a=1/(2 scale)``, for the success amplitude of oblivious amplitude amplification."""
         amplitude = .5 / self.scale
         return 1.0 / (3.0 * amplitude - 4.0 * amplitude**3)
 
@@ -1092,23 +1136,33 @@ def prepare_qsp_evolution(*, tau, epsilon, expansion=None, max_bytes=None,
                           residual_tolerance=QSP_SOLVER_RESIDUAL_TOLERANCE):
     """Prepare the two real parity targets of exp(-i tau x) and their Wx phases.
 
-    ``tau`` is positive alpha*t, and ``epsilon`` in (0,1) controls the
-    Jacobi-Anger truncation. ``expansion`` optionally supplies that already
-    selected expansion. ``max_bytes`` (default None, the physical memory)
-    limits the dominant arrays of each step.
+    The arguments are:
 
-    ``target_cap`` defaults to 0.999 and fixes the common normalization before
-    synthesis. Each target's FFT length doubles until its actual residual is
-    at most ``residual_tolerance`` (`solve_wx_qsp_phases`), in the normalized
-    target frame and for each parity; ``max_fft`` optionally caps the doubling.
+    - ``tau`` is positive ``alpha*t``.
+    - ``epsilon`` in (0,1) controls the Jacobi-Anger truncation.
+    - ``expansion`` optionally supplies that already selected expansion.
+    - ``max_bytes`` (default None, the physical memory) limits the dominant
+      arrays of each step.
+    - ``target_cap`` defaults to 0.999 and fixes the common normalization
+      before synthesis.
+    - ``residual_tolerance`` limits the absolute coefficient one-norm
+      residual for each normalized parity polynomial. The FFT length of each
+      target doubles until its residual is at most this tolerance
+      (`solve_wx_qsp_phases`).
+    - ``max_fft`` optionally limits the doubling.
+
     A caller without a total allowance keeps the solver's default 1e-12. A
-    caller with one derives the tolerance from it (``qsp_evolution_error_terms``
-    gives the relation; ``coherent_selection._shared_row`` is the LCHS owner).
-    Failure changes neither target, scale nor polynomial degree.
+    caller with one derives the tolerance from it
+    (`qsp_evolution_error_terms` gives the relation, and LCHS (linear
+    combination of Hamiltonian simulation) derives it in
+    ``coherent_selection._shared_row``). Failure changes neither target,
+    scale nor polynomial degree.
 
-    Returns numerical phase evidence and the shared OAA recovery scale.
-    Arithmetic enclosures remain unknown. Invalid premises, a memory
-    refusal or a failed actual-angle residual check raises ValueError.
+    The result holds numerical phase evidence and the shared oblivious
+    amplitude amplification (OAA) recovery scale. Arithmetic enclosures
+    remain unknown. `ValueError` is raised for invalid inputs, for arrays
+    above the memory limit, or for a failed residual check of the returned
+    angles.
     """
     tau = finite_real(tau, "tau")
     epsilon = finite_real(epsilon, "epsilon")
@@ -1147,15 +1201,20 @@ def _solve_qsp_targets(expansion, targets, target_cap, *, residual_tolerance, ma
 def qsp_evolution_error_terms(prepared, *, evolution_time, child_error_bound):
     """Return raw and recovered error bounds without constructing a circuit.
 
-    The parity combination has half block B=a(F+E), a=1/(2s)<=1/2,
-    where F is the unitary evolution of the Hermitian encoded operator.
-    Its unscaled polynomial error obeys
+    The bounds inherit the arithmetic status of the Bessel and phase-solver
+    evaluations. A missing child bound or underflowed combined tail leaves
+    dependent ordinary bounds unknown. Logarithmic tail evidence remains
+    available in ``prepared.expansion``.
+
+    **Derivation.** The parity combination has half block B=a(F+E),
+    a=1/(2s)<=1/2, where F is the unitary evolution of the Hermitian encoded
+    operator. Its unscaled polynomial error obeys
     ``||E||<=delta=tail_c+tail_s+s*(resid_c+resid_s)``. The returned
     ``polynomial_part_error`` is the raw half-block bound ``a*delta``.
 
-    Three-use OAA gives T(B)=3B-4BB^dagger B (GSLW,
-    arXiv:1806.01838v1, Theorem 28). Set r=3a-4a^3. Direct expansion with
-    F^dagger F=I gives
+    Three-use oblivious amplitude amplification (OAA) gives
+    T(B)=3B-4BB^dagger B (Gilyén et al. (2019), Theorem 28). Set
+    r=3a-4a^3. Direct expansion with F^dagger F=I gives
 
     ```text
     T(B)-rF = a(3-8a^2)E - 4a^3 F E^dagger F
@@ -1173,15 +1232,11 @@ def qsp_evolution_error_terms(prepared, *, evolution_time, child_error_bound):
     For Hermitian target A and encoded A', Duhamel's identity integrates
     exp(-i(t-v)A)(A-A')exp(-ivA') over v. Both exponentials have norm one,
     so their evolution difference is at most ``abs(t)*child_error_bound``
-    (GSLW, Lemma 61). Add this once after Phi_a, in the recovered frame.
-    The raw bound against exp(-itA) is ``(1-r)+r*(Phi_a(delta)+child_error)``.
-    Native full-circuit error, if assessed separately, needs its own
+    (Gilyén et al. (2019), Lemma 61). This difference is added once after
+    Phi_a, to the error of the recovered block ``T(B)/r``. The raw bound
+    against exp(-itA) is ``(1-r)+r*(Phi_a(delta)+child_error)``. Native
+    full-circuit error, if assessed separately, needs its own
     multiplication by 1/r and is not included in these bounds.
-
-    The bounds inherit the Bessel and phase-solver arithmetic qualification.
-    A missing child bound or underflowed combined tail leaves dependent
-    ordinary bounds unknown; logarithmic tail evidence remains available
-    in ``prepared.expansion``.
 
     Args:
         prepared (QSPPreparedEvolution): Output of ``prepare_qsp_evolution``.
@@ -1190,15 +1245,23 @@ def qsp_evolution_error_terms(prepared, *, evolution_time, child_error_bound):
             encoding in physical generator units, or None if unknown.
 
     Returns:
-        terms (dict): Half-block ``amplitude`` a, ``oaa_amplitude_factor`` r,
-            ``deficit`` 1-r, ``polynomial_error`` delta (the recovered error
-            of the raw route, zeta=2s), ``algorithmic_error``
-            Phi_a(delta) (the recovered OAA error before the child term),
-            ``polynomial_part_error`` a*delta,
-            ``child_error`` abs(t)*child_error_bound,
-            ``oaa_residual_error_bound`` in the raw frame,
-            ``recovery_scale`` 1/r, ``compensated_recovery_error_bound``
-            in the recovered frame, and raw ``error_bound``.
+        terms (dict): Error terms by key:
+
+            - ``amplitude``, the half-block amplitude a
+            - ``oaa_amplitude_factor``, r
+            - ``deficit``, 1-r
+            - ``polynomial_error``, delta, the recovered error of the raw
+              option, with zeta=2s
+            - ``algorithmic_error``, Phi_a(delta), the recovered OAA error
+              before the child term
+            - ``polynomial_part_error``, ``a*delta``
+            - ``child_error``, ``abs(t)*child_error_bound``
+            - ``oaa_residual_error_bound``, the OAA residual bound for the
+              raw block
+            - ``recovery_scale``, 1/r
+            - ``compensated_recovery_error_bound``, the bound for the
+              recovered block
+            - ``error_bound``, the raw bound
     """
     expansion = prepared.expansion
     cos_solution, sin_solution = prepared.cos_solution, prepared.sin_solution
@@ -1266,35 +1329,75 @@ def build_qsp_evolution_encoding(
     """Synthesize a block encoding of ``exp(-i t A)`` from ``BE(A)``.
 
     This construction controls each whole parity pass and so uses
-    ``3 * (d_cos + d_sin)`` queries. The shared real QSVT routes of LCHS's
-    `qsp_block_encoding` backend use `build_shared_qsvt_evolution` instead,
-    which shares one ladder and uses n uncontrolled queries and one
-    controlled query per use.
+    ``3 * (d_cos + d_sin)`` queries. The shared real quantum singular value
+    transformation (QSVT) constructions of the `qsp_block_encoding` backend
+    of LCHS (linear combination of Hamiltonian simulation) use
+    `build_shared_qsvt_evolution` instead. That function shares one ladder
+    and uses n uncontrolled queries and one controlled query per use.
 
-    Follows the proof of [GSLW] arXiv:1806.01838v1, Theorem 58: Jacobi-Anger
-    parity split
-    (Lemma 57) at effective time ``tau = alpha * t``, one real-Chebyshev
-    pass per parity (each a shared ladder over the ``+-Phi`` pair), a parity
-    ancilla combining them with coefficients ``(1/2, -i/2)``, and 3-step
-    OAA (Theorem 28, ``n = 3``) raising the amplitude from ``a = 1/(2s)`` to
-    ``3a - 4a^3``, close to one because ``s`` is close to one. The error
-    terms are derived in ``qsp_evolution_error_terms``.
+    The construction follows the proof of Gilyén et al. (2019), Theorem 58:
 
-    GSLW, arXiv:1806.01838v1, Lemma 61 (p. 53), bounds the change in
-    evolution by ``abs(t) * ||A - A_encoded||`` when both generators are
-    Hermitian. The QSVT polynomial calculus also needs a Hermitian encoded
-    block. For an externally constructed encoding, the caller can record
-    these separately as ``target_operator_is_hermitian`` and
+    - the Jacobi-Anger parity split (Gilyén et al. (2019), Lemma 57) at
+      effective time ``tau = alpha * t``
+    - one real-Chebyshev pass per parity, each a shared ladder over the
+      ``+-Phi`` pair
+    - a parity ancilla that combines the passes with coefficients
+      ``(1/2, -i/2)``
+    - 3-step oblivious amplitude amplification (OAA) (Gilyén et al. (2019),
+      Theorem 28, ``n = 3``), which raises the amplitude from
+      ``a = 1/(2s)`` to ``3a - 4a^3``, close to one because ``s`` is close
+      to one
+
+    `qsp_evolution_error_terms` derives the error terms.
+
+    When both generators are Hermitian, the change in evolution is at most
+    ``abs(t) * ||A - A_encoded||`` (Gilyén et al. (2019), Lemma 61, p. 53).
+    The QSVT polynomial calculus also needs a Hermitian encoded block.
+
+    For an externally constructed encoding, the caller can record the two
+    properties separately as ``target_operator_is_hermitian`` and
     ``encoded_operator_is_hermitian`` after establishing them. A dense
     numerical check is left to the caller, in the representation of the
     source and within its resource budget, because a circuit matrix needs
     memory exponential in the circuit width.
 
     Dense Hermitian evidence uses exact entry equality, so even an asymmetry
-    from rounding during assembly is rejected. If the intended target is Hermitian, the
-    caller can explicitly choose ``(A + A.conj().T)/2`` before encoding.
-    That changes the supplied target and belongs to the caller's input model.
-    The check never performs this projection implicitly.
+    from rounding during assembly is rejected. If the intended target is
+    Hermitian, the caller can explicitly choose ``(A + A.conj().T)/2``
+    before encoding. This choice changes the supplied target and is part of
+    the caller's input model. The check never performs this projection
+    implicitly.
+
+    `max_work`. A child that holds a dense ``UnitaryGate``, such as a
+    ``dense_dilation`` encoding, has that unitary synthesized once for each
+    pass, and its adjoint once for each pass of degree two or more. The
+    parity control unrolls the synthesized gates at every query of the
+    pass. The parity control is gate-wise whatever `dense_control_route`
+    the joint generator uses, because its controlled object is the whole
+    pass.
+
+    A gate that an earlier control already synthesized, such as a branch of
+    a two-child joint generator, is controlled again outside the
+    `max_work` count. Neither this builder nor the joint-generator builder
+    counts that second control, which is left to the caller that composes
+    them.
+
+    `residual_tolerance`. Before amplification the residual adds
+    ``s * (residual_cos + residual_sin)`` to the error ``d`` of the block,
+    for the common rescale ``s``.
+
+    This builder always applies the three-use OAA, whose error ``Phi_a(d)``
+    is nonlinear in ``d``. For a known total allowance,
+    ``(allowance - tail_bound) / (2 s)`` is therefore only an upper limit
+    and can overshoot the allowance. If ``Phi^-1(allowance) > tail_bound``,
+    a sufficient common phase tolerance is
+    ``(Phi^-1(allowance) - tail_bound) / (2 s)``, where
+    ``Phi(d) = d + d**2 (3 + d) / 2``.
+    This is ``Phi_a`` at ``a = 1/2``. The coefficient of ``d**2 (3+d)``
+    in ``Phi_a`` is ``4a**2/(3-4a**2)``, which increases to 1/2 on
+    ``0 < a <= 1/2``. Thus ``Phi`` bounds the recovered OAA error from
+    the polynomial and both phase residuals over this amplitude range
+    ([phase targets](../../algorithms/lchs.md#shared-route-phase-target)).
 
     Args:
         encoding: Block encoding of a Hermitian operator ``A`` (the QSVT
@@ -1312,32 +1415,15 @@ def build_qsp_evolution_encoding(
             dense syntheses that controlling the two passes makes, and of Qiskit's
             control of the synthesized gates, in the work units of
             [Exact dense synthesis](../../development/dense_synthesis.md#admission-of-the-exact-synthesis).
-            A child that holds a dense
-            ``UnitaryGate``, such as a ``dense_dilation`` encoding, has that
-            unitary synthesized once for each pass, and its adjoint once
-            for each pass of degree two or more, and the parity control
-            unrolls the synthesized gates at every query of the pass. The
-            parity control takes the gate-wise route whatever route the
-            joint generator uses, because its controlled object is the whole
-            pass. A gate that an earlier control already synthesized, such
-            as a branch of a two-child joint generator, is controlled again
-            outside this count. Neither this builder nor the joint-generator
-            builder counts that second control, which is left to the caller
-            that composes them.
+            See `max_work` above.
         max_bytes: Default `None`, the physical memory of this computer. Limit on
-            the working and kept bytes of those syntheses and control steps.
-        residual_tolerance: Default `1e-12`. Positive limit on the actual
-            coefficient residual of each parity's phases, relative to its
-            normalized target. Before amplification the residual adds
-            ``s * (residual_cos + residual_sin)`` to the error ``d`` of the
-            block, for the common rescale ``s``. This builder always applies
-            the three-use OAA, whose error ``Phi_a(d)`` is nonlinear in ``d``,
-            so ``(allowance - tail_bound) / (2 s)`` is only an upper limit for
-            a known total allowance and can overshoot it. The sufficient
-            choice is ``(Phi^-1(allowance) - tail_bound) / (2 s)`` with
-            ``Phi(d) = d + d**2 (3 + d) / 2``
-            ([phase targets](../../algorithms/lchs.md#shared-route-phase-target)).
+            the working and kept bytes of the exact dense syntheses and
+            control steps of `max_work`.
+        residual_tolerance: Default `1e-12`. Positive limit on the
+            absolute coefficient one-norm difference between each normalized
+            parity target and the polynomial reconstructed from its phases.
             It is ignored when `_prepared` is given.
+            See `residual_tolerance` above.
         _prepared: Default `None`. A `prepare_qsp_evolution` result for
             ``tau = encoding.alpha * evolution_time`` and the same `epsilon`,
             used in place of a new phase solve. A caller leaves it at its
@@ -1352,15 +1438,19 @@ def build_qsp_evolution_encoding(
             compensated-recovery scale and bound, and query counts).
 
     Raises:
-        ValueError: If `evolution_time` is not positive, `epsilon` is not in
-            the open interval (0, 1), the metadata declares the target or
-            encoded operator non-Hermitian, `require_hermitian_evidence` is
-            True and either declaration is missing, `_prepared` was solved
-            for another `tau` or `epsilon`, or the dense syntheses would
-            exceed `max_work` or `max_bytes`. With `_prepared` left at None,
-            also when `prepare_qsp_evolution` fails for
-            ``tau = encoding.alpha * evolution_time``: a memory refusal, or a
-            phase residual above `residual_tolerance`.
+        ValueError: If one of these holds:
+
+            - `evolution_time` is not positive
+            - `epsilon` is not in the open interval (0, 1)
+            - the metadata declares the target or encoded operator
+              non-Hermitian
+            - `require_hermitian_evidence` is True and either declaration is
+              missing
+            - `_prepared` was solved for another `tau` or `epsilon`
+            - the dense syntheses would exceed `max_work` or `max_bytes`
+            - `_prepared` is left at None and `prepare_qsp_evolution` fails
+              for ``tau = encoding.alpha * evolution_time``, at its memory
+              limit or with a phase residual above `residual_tolerance`
         TypeError: If `require_hermitian_evidence` is not a bool.
 
     Warns:
@@ -1585,7 +1675,7 @@ def _rotation(circuit, gate_class, angle, target, controls, state):
 
 @dataclass(frozen=True, kw_only=True)
 class SharedQSVTEvolutionPlan:
-    """The shared real-QSVT evolution of one encoding, described without a circuit.
+    """The shared real quantum singular value transformation (QSVT) evolution of one encoding, described without a circuit.
 
     Attributes:
         evolution_time: T_e, the physical time of the encoded generator.
@@ -1598,33 +1688,39 @@ class SharedQSVTEvolutionPlan:
         hermitian_target_premise: ``"construction"`` or ``"caller_assumption"``.
         cos_degree: Degree of the even cosine polynomial.
         sin_degree: Degree of the odd sine polynomial.
-        ladder_degree: n, the shared uncontrolled queries before the one
-            controlled final query; the short branch is padded with
-            cancelling query pairs to degree n when the degrees differ by
-            more than one.
+        ladder_degree: n, the number of shared uncontrolled queries before
+            the one controlled final query, where the short branch is padded
+            with cancelling query pairs to degree n when the degrees differ
+            by more than one.
         long_branch: ``"cosine"`` or ``"sine"``, the branch with the
             controlled final query.
         polynomial_scale: s, the common rescale of both polynomials.
         raw_amplitude: ``a = 1/(2s)``.
         oaa_factor: ``r = 3a - 4a^3``.
-        recovery: zeta, ``2s`` (raw) or ``1/r`` (OAA). The evolution block
-            times zeta approximates ``exp(-i T_e S)``.
+        recovery: The recovery zeta, ``2s`` (raw) or ``1/r`` (OAA). The
+            evolution block times zeta approximates ``exp(-i T_e S)``.
         algorithmic_error_bound: ``delta`` (raw) or ``Phi_a(delta)`` (OAA),
             None when a tail underflowed or is unknown.
         child_error: ``T_e delta_S``, None when ``delta_S`` is unknown.
-        error_bound: Their sum, the bound on
-            ``||zeta B - exp(-i T_e S)||`` for the success block B, without
-            native gate error.
+        error_bound: The sum of `algorithmic_error_bound` and `child_error`,
+            the bound on ``||zeta B - exp(-i T_e S)||`` for the success
+            block B, without native gate error.
         num_ancillas: Flag, parity and base ancillas (``a_U + 2`` direct,
             ``a_U + 3`` lift).
         system_qubits: Width of the encoded system.
-        query_census: Calls of the original encoding per forward evolution
-            and per evolution with one external control, as
-            ``(query, controls, adjoint, count)`` rows, plus phase slots,
-            flag toggles, reflections, the lift's ``X_h`` gates as
-            ``(controls, count)`` rows (``helper_x``) and the CX the emitter
-            adds around the queries of the uncontrolled evolution
-            (``forward_gate_cx``, `_shared_gate_cx`).
+        query_census: Counts of the queries of the original encoding and of
+            other gates of one evolution. They are:
+
+            - the queries per forward evolution and per evolution with one
+              external control, as ``(query, controls, adjoint, count)``
+              rows
+            - the projector-controlled phases, the flag toggles and the
+              reflections
+            - the lift's ``X_h`` gates as ``(controls, count)`` rows
+              (``helper_x``)
+            - the CX that `build_shared_qsvt_evolution` adds around the
+              queries of the uncontrolled evolution (``forward_gate_cx``,
+              `_shared_gate_cx`)
         phase_qualification: The numerical status of the phases and tails.
     """
 
@@ -1726,23 +1822,28 @@ def _shared_gate_cx(n, base, lift, amplification):
 
 def plan_shared_qsvt_evolution(source, prepared: QSPPreparedEvolution, *, evolution_time: float,
                                amplification: str = "oaa") -> SharedQSVTEvolutionPlan:
-    r"""Describe the shared real-QSVT evolution of an encoding without building a circuit.
+    r"""Describe the shared real quantum singular value transformation (QSVT) evolution of an encoding without building a circuit.
 
-    The construction merges the ``+Phi/-Phi`` pair qubit and the
-    signal into one flag f: with ``R = 2 Pi - I`` for the base success
-    projector ``Pi``,
-    ``G_phi = C_Pi X_f RZ_f(2 phi) C_Pi X_f = |0><0|_f e^{i phi R} +
-    |1><1|_f e^{-i phi R}``, so preparing and projecting f on ``|+>``
-    averages ``P`` and its conjugate. A parity qubit p multiplexes the
-    cosine and sine phases on one alternating ladder ``U, U^dagger, ...``;
-    the first n queries are shared and uncontrolled and the longer branch
-    ends with one p-controlled query. The Wx-to-reflection conversion
-    keeps ``g_d = d pi/2`` per branch as a p-relative phase, ``Z_f`` on
-    the odd branch, and the sine coefficient ``-i``. The raw block is
-    ``a (C - i S)``, ``a = 1/(2s)``, so ``zeta = 2s``; three-use OAA gives
-    ``3B - 4B B^dagger B`` with ``zeta = 1/(3a - 4a^3)``. The error
-    in the recovered frame is ``delta`` or ``Phi_a(delta)`` (from
-    ``qsp_evolution_error_terms``) plus ``T_e delta_S`` added once after the
+    The construction merges the ``+Phi/-Phi`` pair qubit and the signal into
+    one flag f. With ``R = 2 Pi - I`` for the base success projector ``Pi``,
+
+        G_phi = C_Pi X_f RZ_f(2 phi) C_Pi X_f = |0><0|_f e^{i phi R} + |1><1|_f e^{-i phi R}
+
+    so preparing and projecting f on ``|+>`` averages ``P`` and its
+    conjugate.
+
+    A parity qubit p multiplexes the cosine and sine phases on one
+    alternating ladder ``U, U^dagger, ...``. The first n queries are shared
+    and uncontrolled, and the longer branch ends with one p-controlled
+    query. The Wx-to-reflection conversion keeps ``g_d = d pi/2`` per branch
+    as a p-relative phase, ``Z_f`` on the odd branch, and the sine
+    coefficient ``-i``.
+
+    The raw block is ``a (C - i S)``, ``a = 1/(2s)``, so ``zeta = 2s``.
+    Three-use oblivious amplitude amplification (OAA) gives
+    ``3B - 4B B^dagger B`` with ``zeta = 1/(3a - 4a^3)``. The error after
+    recovery is ``delta`` or ``Phi_a(delta)`` (from
+    `qsp_evolution_error_terms`) plus ``T_e delta_S``, added once after the
     transformation.
 
     Args:
@@ -1751,11 +1852,11 @@ def plan_shared_qsvt_evolution(source, prepared: QSPPreparedEvolution, *, evolut
         prepared (QSPPreparedEvolution): Phases from
             ``prepare_qsp_evolution`` for ``tau = alpha_S T_e``.
         evolution_time (float): T_e > 0.
-        amplification (str): Default ``"oaa"``; or ``"raw"``.
+        amplification (str): Default ``"oaa"``, or ``"raw"``.
 
     Returns:
         plan (SharedQSVTEvolutionPlan): Degrees, recovery, error and query
-        census.
+            counts.
 
     Raises:
         ValueError: For a non-Hermitian target, a ``prepared`` solved for a
@@ -1930,19 +2031,20 @@ def _shared_evolution_circuit(source, prepared, plan, *, num_controls, ctrl_stat
 def build_shared_qsvt_evolution(source, prepared: QSPPreparedEvolution, *, evolution_time: float,
                                 amplification: str = "oaa", max_bytes: int | None = None,
                                 max_work: int | None = None) -> BlockEncoding:
-    """Build the shared real-QSVT evolution ``exp(-i T_e S)`` of an encoding of S.
+    """Build the shared real quantum singular value transformation (QSVT) evolution ``exp(-i T_e S)`` of an encoding of S.
 
     See `plan_shared_qsvt_evolution` for the construction. The returned
-    encoding has ``alpha = zeta`` and ``error_bound`` the recovered-frame
-    bound ``||zeta B - exp(-i T_e S)||``, both from that plan, so it follows
-    the block-encoding convention: the success block times alpha
-    approximates the evolution. Native gate error is not included.
+    encoding has ``alpha = zeta``, and its ``error_bound`` is the bound on
+    ``||zeta B - exp(-i T_e S)||`` after recovery, both from that plan. The
+    encoding therefore follows the block-encoding convention, in which the
+    success block times alpha approximates the evolution. Native gate error
+    is not included.
 
     Args:
         source (BlockEncodingPlan | BlockEncoding | OperatorInput | JointEncodingPlan | ScaledBranchAccess | UniformNodeRecipe | DiagonalTable | ComplexDiagonalTable): Encoding of the Hermitian generator S.
         prepared (QSPPreparedEvolution): Phases for ``tau = alpha_S T_e``.
         evolution_time (float): T_e > 0.
-        amplification (str): Default ``"oaa"``; or ``"raw"``.
+        amplification (str): Default ``"oaa"``, or ``"raw"``.
         max_bytes (int | None): Default None, the physical memory. Limit on
             the dominant arrays of each child query, which each query checks
             before it builds them.
@@ -1950,9 +2052,10 @@ def build_shared_qsvt_evolution(source, prepared: QSPPreparedEvolution, *, evolu
             limit of each child query.
 
     Returns:
-        encoding (BlockEncoding): Implementation ``"shared_qsvt_evolution"``;
-        ancillas flag, parity, (helper), child ancillas; metadata holds the
-        plan record and the phase evidence.
+        encoding (BlockEncoding): Implementation ``"shared_qsvt_evolution"``.
+            Its ancillas are the flag, the parity qubit, the helper qubit for
+            the lift only, and the child ancillas. Its metadata holds the
+            plan record and the phase evidence.
 
     Raises:
         ValueError: As for `plan_shared_qsvt_evolution`, or for an exceeded
@@ -1981,20 +2084,26 @@ def build_shared_qsvt_evolution_query(source, prepared: QSPPreparedEvolution, *,
                                       max_bytes: int | None = None, max_work: int | None = None):
     """Build the shared evolution, its adjoint, or either with external controls, as a gate.
 
-    With controls, the inactive branch is the identity on every qubit: the
-    flag and parity Hadamards are left uncontrolled because everything
-    between them is the identity there (every phase angle, branch phase and
-    odd correction carries the controls, and the ``C_Pi X_f`` pairs cancel),
-    and when n is odd the first ladder query also carries the controls, so
-    the uncontrolled queries cancel in pairs. The final query carries p and
-    the controls. The OAA reflections and the restored sign carry the
-    controls. Census: `SharedQSVTEvolutionPlan.query_census`.
+    With controls, the inactive branch is the identity on every qubit. The
+    construction ensures this as follows:
+
+    - The flag and parity Hadamards are left uncontrolled, because
+      everything between them is the identity on the inactive branch. Every
+      phase angle, branch phase and odd correction carries the controls,
+      and the ``C_Pi X_f`` pairs cancel.
+    - When n is odd, the first ladder query also carries the controls, so
+      the uncontrolled queries cancel in pairs.
+    - The final query carries p and the controls.
+    - The oblivious amplitude amplification (OAA) reflections and the
+      restored sign carry the controls.
+
+    `SharedQSVTEvolutionPlan.query_census` gives the query counts.
 
     Args:
         source (BlockEncodingPlan | BlockEncoding | OperatorInput | JointEncodingPlan | ScaledBranchAccess | UniformNodeRecipe | DiagonalTable | ComplexDiagonalTable): Encoding of the Hermitian generator S.
         prepared (QSPPreparedEvolution): Phases for ``tau = alpha_S T_e``.
         evolution_time (float): T_e > 0.
-        amplification (str): Default ``"oaa"``; or ``"raw"``.
+        amplification (str): Default ``"oaa"``, or ``"raw"``.
         num_controls (int): Default `0`. Number of external controls.
         ctrl_state (int | str | None): Default `None`, all controls one.
         adjoint (bool): Default `False`. Reverse the whole construction.
@@ -2018,10 +2127,10 @@ def build_shared_qsvt_evolution_query(source, prepared: QSPPreparedEvolution, *,
 
 @dataclass(frozen=True, kw_only=True)
 class QubitizedTarget:
-    """A Laurent or one-sided target with its canonical phases, cap, recovery and error terms.
+    """A Laurent or one-sided target with its canonical phases, circle bound, recovery and error terms.
 
     The qubitized circuit realizes ``J^dagger f(W) J = f_target(x)`` with
-    ``x`` the normalized encoded operator; the recovered operator is
+    ``x`` the normalized encoded operator. The recovered operator is
     ``scale`` times the success block.
 
     Attributes:
@@ -2031,22 +2140,26 @@ class QubitizedTarget:
             ``"laurent_polynomial"`` from a supplied polynomial.
         solution: Canonical phases (``LaurentQSPPhases``), or None for the
             exact identity of a zero imaginary-time beta.
-        scale: sigma, the recovery zeta of the route.
+        scale: The scale sigma, which is the recovery zeta of the
+            construction.
         polynomial_time: ``tau = alpha_S T_e`` for real time, beta for the
             imaginary-time filter.
-        margin: eta, the normalized target cap is at most ``1 - eta``.
+        margin: The margin eta, such that the bound on the normalized target
+            is at most ``1 - eta``.
         norm_cap: The circle bound B of the polynomial before division by
             scale.
-        norm_cap_qualification: What B rests on.
+        norm_cap_qualification: What the circle bound B of the polynomial
+            rests on.
         tail_bound: ``delta_T`` (or ``delta_m``), None when positive but
             below binary64 range (see ``tail_log_bound``).
         tail_log_bound: Natural logarithm of the positive tail, or None.
         synthesis_residual: Coefficient one-norm residual of the realized
             normalized target, a numerical estimate.
         expansion: The Jacobi-Anger or imaginary-time expansion used.
-        approximation_error_bound: Recovered-frame individual polynomial
-            error when supplied. None means unknown for ``"laurent_polynomial"``;
-            other kinds then retain their expansion's truncation error.
+        approximation_error_bound: Individual polynomial error after
+            recovery, when supplied. None means unknown for
+            ``"laurent_polynomial"``. Other kinds then keep the truncation
+            error of their expansion.
     """
 
     kind: str
@@ -2067,39 +2180,51 @@ class QubitizedTarget:
 class QubitizedTargetPlan:
     """A Laurent or GQET target and its phase allowance, before any phase solve.
 
-    `plan_jacobi_anger_laurent` and `plan_jacobi_anger_gqet` own the target
-    coefficients, support, scale and circle cap; `with_phase_allowance`
-    adds the residual allowance and solve limits; `prepare_qubitized_target`
-    solves exactly this target with exactly these controls.
+    These functions build and use it, in this order:
+
+    1. `plan_jacobi_anger_laurent` and `plan_jacobi_anger_gqet` compute the
+       target coefficients, support, scale and circle bound.
+    2. `with_phase_allowance` adds the residual allowance and the limits of
+       the solve.
+    3. `prepare_qubitized_target` solves exactly this target with exactly
+       this allowance and these limits.
 
     Attributes:
         kind: ``"jacobi_anger_laurent"``, ``"jacobi_anger_gqet"`` or
             ``"laurent_polynomial"``.
         expansion: The Jacobi-Anger expansion, or None for a supplied polynomial.
         polynomial_time: Effective real time of the approximated exponential.
-        approximation_error_bound: Recovered-frame individual polynomial error,
-            including coefficient construction when applicable; None means unknown.
+        approximation_error_bound: Individual polynomial error after
+            recovery, including coefficient construction when applicable, or
+            None when unknown.
         tail_bound: Reference truncation error, separate from an individual
-            stochastic member's error; None means unknown.
+            stochastic member's error, or None when unknown.
         tail_log_bound: Logarithm of the reference truncation error, if available.
-        margin: eta, the normalized target cap is at most ``1 - eta``.
-        coefficients: Normalized target ``f = p/sigma``; entry j multiplies
-            ``z**(minimum_power + j)``.
-        minimum_power: Lowest retained power after removing exact endpoint zeros.
+        margin: The margin eta, such that the bound on the normalized target
+            is at most ``1 - eta``.
+        coefficients: Normalized target ``f = p/sigma``, whose entry j
+            multiplies ``z**(minimum_power + j)``.
+        minimum_power: Lowest power kept after removing exact endpoint zeros.
         signals: Analytic degree d of the walk sequence: ``2m`` (Laurent) or
             m (GQET), with m the expansion degree.
-        negative_signals: m (Laurent) or 0 (GQET).
-        scale: sigma, the recovery zeta of the route.
+        negative_signals: m (Laurent) or 0 (GQET), with m the expansion
+            degree.
+        scale: The scale sigma, which is the recovery zeta of the
+            construction.
         norm_cap: The circle bound B of the polynomial before division by sigma.
-        norm_cap_qualification: What B rests on.
-        norm_bound: Strict cap of ``|f|`` on the unit circle passed to the solver.
-        solver_qualification: The cap's qualification as the solver records it.
+        norm_cap_qualification: What the circle bound B of the polynomial
+            rests on.
+        norm_bound: Strict bound on ``|f|`` on the unit circle, passed to
+            the solver.
+        solver_qualification: The description of `norm_bound` as the solver
+            records it.
         full_ja: ``(sigma, delta_T)`` of the near-flat aliasing option (Laurent
             only, a full complex approximation of a unit-modulus target), else None.
-        epsilon_phase: Normalized-frame residual allowance, None before
-            `with_phase_allowance`.
-        max_bytes: Memory limit of the solve; None uses the physical memory.
-        max_fft: Optional FFT length cap of the solve.
+        epsilon_phase: Absolute coefficient one-norm tolerance for the normalized
+            target, or None before `with_phase_allowance`.
+        max_bytes: Memory limit of the solve, where None uses the physical
+            memory.
+        max_fft: Optional limit on the FFT length of the solve.
     """
 
     kind: str
@@ -2125,7 +2250,7 @@ class QubitizedTargetPlan:
 
     @property
     def maximum_power(self):
-        """Highest retained power; internal zero coefficients remain present."""
+        """Highest power kept. Internal zero coefficients remain present."""
         return self.minimum_power + len(self.coefficients) - 1
 
 
@@ -2135,18 +2260,27 @@ def plan_laurent_target(coefficients, *, minimum_power: int, polynomial_time: fl
                         tail_bound: float | None = None, tail_log_bound: float | None = None) -> QubitizedTargetPlan:
     """Describe a supplied normalized Laurent polynomial before phase synthesis.
 
-    ``coefficients[j]`` multiplies ``z**(minimum_power+j)``. ``scale`` is
-    its positive physical recovery, and ``polynomial_time`` is the nonnegative
-    effective time of the approximated exponential. ``norm_bound`` is a supplied
-    circle cap in [0, 1-margin], qualified by ``norm_cap_qualification``.
-    ``approximation_error_bound`` bounds this individual recovered polynomial's
-    error, not an ensemble mean; None preserves an unknown error. The optional
-    tail and log-tail describe a separate reference truncation.
+    The arguments are:
+
+    - ``coefficients[j]`` multiplies ``z**(minimum_power+j)``.
+    - ``scale`` is the positive physical recovery of the polynomial.
+    - ``polynomial_time`` is the nonnegative effective time of the
+      approximated exponential.
+    - ``norm_bound`` is a supplied circle bound in [0, 1-margin], described
+      by ``norm_cap_qualification``.
+    - ``approximation_error_bound`` bounds the error of this individual
+      recovered polynomial, not an ensemble mean. None preserves an unknown
+      error.
+    - The optional ``tail_bound`` and ``tail_log_bound`` describe a
+      separate reference truncation.
 
     Only exact endpoint zeros are removed. The signal degree is
-    max(0,-minimum_power)+max(0,maximum_power), including zero in the walk's
-    interval. No full-JA or real-Wx premise is inferred. Invalid scalar domains or coefficients raise ValueError.
-    The returned plan is consumed by ``with_phase_allowance``.
+    ``max(0,-minimum_power)+max(0,maximum_power)``, including zero in the
+    walk's interval. No full Jacobi-Anger or real-Wx assumption is
+    inferred. Invalid coefficients or scalars outside their domains raise
+    `ValueError`.
+
+    Pass the returned plan to `with_phase_allowance`.
     """
     values = tuple(complex(value) for value in coefficients)
     if not values or any(not (math.isfinite(v.real) and math.isfinite(v.imag)) for v in values):
@@ -2209,20 +2343,24 @@ def plan_jacobi_anger_laurent(expansion: JacobiAngerExpansion, *, margin: float)
     From the expansion's Chebyshev arrays ``C = sum a_k T_k`` and
     ``S = sum b_k T_k``, ``f_0 = a_0 - i b_0`` and
     ``f_{+-k} = (a_k - i b_k)/2``, since
-    ``T_k((z + 1/z)/2) = (z^k + z^{-k})/2``. On the circle
-    ``|p_m| <= 1 + delta_T`` in exact arithmetic, so
-    ``sigma = (1 + delta_T)/(1 - eta)``, rounded up, caps the normalized
-    target at ``1 - eta``; the binary64 Bessel coefficients carry no
-    enclosure, which the recorded qualification states. The analytic degree
-    is ``d = 2m`` and the walk uses 2m signals, m of them inverse
-    (``D_-``), not extra walks. The near-flat aliasing option of the phase
-    owner applies with ``full_ja_scale = sigma`` and ``full_ja_error =
-    delta_T`` (T15, A3/A4; a positive tail below binary64 range counts as 0
-    in sigma, which rounding up absorbs).
+    ``T_k((z + 1/z)/2) = (z^k + z^{-k})/2``.
+
+    On the circle ``|p_m| <= 1 + delta_T`` in exact arithmetic, so
+    ``sigma = (1 + delta_T)/(1 - eta)``, rounded up, limits the normalized
+    target to at most ``1 - eta``. The binary64 Bessel coefficients carry
+    no enclosure, which the recorded `solver_qualification` states.
+
+    The analytic degree is ``d = 2m``, and the walk uses 2m signals, m of
+    them inverse (``D_-``), not extra walks.
+
+    The near-flat aliasing option of `solve_laurent_qsp_phases` applies
+    with ``full_ja_scale = sigma`` and ``full_ja_error = delta_T``. A
+    positive tail below binary64 range counts as 0 in sigma, which rounding
+    up absorbs.
 
     Args:
         expansion (JacobiAngerExpansion): From `jacobi_anger_expansion`.
-        margin (float): eta in (0, 1).
+        margin (float): The margin eta, in (0, 1).
 
     Returns:
         plan (QubitizedTargetPlan): Kind ``"jacobi_anger_laurent"``, without an allowance.
@@ -2242,9 +2380,9 @@ def plan_jacobi_anger_laurent(expansion: JacobiAngerExpansion, *, margin: float)
         polynomial_time=expansion.tau, approximation_error_bound=expansion.tail_bound,
         tail_bound=expansion.tail_bound, tail_log_bound=expansion.tail_log_bound,
         coefficients=tuple(complex(c) for c in coefficients), minimum_power=-m, signals=2 * m,
-        negative_signals=m, scale=sigma, norm_cap=1.0 + tail, norm_cap_qualification="1 + delta_T (A4)",
+        negative_signals=m, scale=sigma, norm_cap=1.0 + tail, norm_cap_qualification="1 + delta_T (Jacobi-Anger tail bound)",
         norm_bound=1.0 - margin,
-        solver_qualification="jacobi_anger_A4: |p_m| <= 1 + delta_T on the unit circle in exact arithmetic; "
+        solver_qualification="jacobi_anger_tail: |p_m| <= 1 + delta_T on the unit circle in exact arithmetic; "
                              "binary64 Bessel coefficients without enclosure",
         full_ja=(sigma, tail))
 
@@ -2252,19 +2390,24 @@ def plan_jacobi_anger_laurent(expansion: JacobiAngerExpansion, *, margin: float)
 def plan_jacobi_anger_gqet(expansion: JacobiAngerExpansion, *, margin: float) -> QubitizedTargetPlan:
     r"""Plan the one-sided GQET target ``P_E(z) = sum_k c_k z^k`` of ``C - i S``, without a phase solve.
 
-    ``c_k = a_k - i b_k`` for ``k = 0..m``, so ``J^dagger P_E(W) J =
-    sum_k c_k T_k(x)``, the same truncated series as the Laurent target
-    with the same tail ``delta_T``. The circle cap is the finite coefficient
-    one-norm ``B_E = sum |c_k|``, which bounds ``|P_E(z)|`` on the whole
-    unit circle by the triangle inequality; neither the Chebyshev interval
-    norm nor a sampled circle maximum does. ``sigma_E = max(1, B_E)/(1 -
-    eta)``, rounded up, and the stored normalized one-norm, rounded up, is
-    the cap passed to the phase owner. m signals, none inverse (T17). The
-    full Jacobi-Anger near-flat premise does not apply to this target.
+    ``c_k = a_k - i b_k`` for ``k = 0..m``, so
+    ``J^dagger P_E(W) J = sum_k c_k T_k(x)``, the same truncated series as
+    the Laurent target with the same tail ``delta_T``.
+
+    The circle bound ``norm_cap`` is the finite coefficient one-norm
+    ``B_E = sum |c_k|``, which bounds ``|P_E(z)|`` on the whole unit circle
+    by the triangle inequality. Neither the Chebyshev interval norm nor a
+    sampled circle maximum does.
+
+    The scale is ``sigma_E = max(1, B_E)/(1 - eta)``, rounded up. The stored
+    normalized one-norm, rounded up, is the bound passed to
+    `solve_laurent_qsp_phases`. The walk sequence has m signals, none of
+    them inverse. The full Jacobi-Anger near-flat assumption does not apply
+    to this target.
 
     Args:
         expansion (JacobiAngerExpansion): From `jacobi_anger_expansion`.
-        margin (float): eta in (0, 1).
+        margin (float): The margin eta, in (0, 1).
 
     Returns:
         plan (QubitizedTargetPlan): Kind ``"jacobi_anger_gqet"``, without an allowance.
@@ -2296,15 +2439,18 @@ def with_phase_allowance(plan: QubitizedTargetPlan, *, epsilon_phase: float, max
     Args:
         plan (QubitizedTargetPlan): From `plan_jacobi_anger_laurent`,
             `plan_jacobi_anger_gqet` or `plan_laurent_target`.
-        epsilon_phase (float): Positive normalized-frame residual allowance:
+        epsilon_phase (float): Positive absolute coefficient one-norm tolerance on the
+            normalized target, chosen so that
             ``epsilon_synth <= (epsilon_alg_allow - delta_T)/sigma`` for an
-            algorithmic allowance ``epsilon_alg_allow`` (E15, T15, T17).
+            algorithmic allowance ``epsilon_alg_allow``.
         max_bytes (int | None): Default None, the physical memory. Memory
             limit of each FFT attempt of the solve.
-        max_fft (int | None): Default None. Optional FFT length cap.
+        max_fft (int | None): Default None. Optional limit on the FFT
+            length.
 
     Returns:
-        plan (QubitizedTargetPlan): ``plan`` with these controls.
+        plan (QubitizedTargetPlan): ``plan`` with this allowance and these
+            limits.
 
     Raises:
         ValueError: For a nonpositive allowance or an invalid limit.
@@ -2335,18 +2481,21 @@ def _check_target_start(plan: QubitizedTargetPlan) -> None:
 
 
 def prepare_qubitized_target(plan: QubitizedTargetPlan) -> QubitizedTarget:
-    """Solve the canonical phases of one target with its frozen coefficients, cap and controls.
+    """Solve the canonical phases of one target with its fixed coefficients, norm bound, allowance and limits.
 
     Args:
         plan (QubitizedTargetPlan): From `with_phase_allowance`.
 
     Returns:
-        target (QubitizedTarget): The kind of ``plan``.
+        target (QubitizedTarget): The solved target, of the kind of
+            ``plan``.
 
     Raises:
-        ValueError: For a plan without an allowance, a memory refusal of
-            `solve_laurent_qsp_phases`, or its residual failure, which keeps
-            its class and evidence and names the allowance to change.
+        ValueError: If ``plan`` has no allowance, or if
+            `solve_laurent_qsp_phases` stops at its memory limit or misses
+            its residual allowance. For a missed residual allowance, the
+            raised error keeps the class and evidence of the solver error,
+            and its message names the allowance to change.
     """
     from nwqlib.subroutines.qsp.phases import solve_laurent_qsp_phases
 
@@ -2374,26 +2523,29 @@ def prepare_jacobi_anger_laurent(expansion: JacobiAngerExpansion, *, margin: flo
                                  max_bytes: int | None = None, max_fft: int | None = None) -> QubitizedTarget:
     """Prepare the symmetric Jacobi-Anger Laurent target and its canonical phases.
 
-    The target is `plan_jacobi_anger_laurent`, its controls
-    `with_phase_allowance` and the solve `prepare_qubitized_target`.
+    `plan_jacobi_anger_laurent` forms the target, `with_phase_allowance`
+    attaches its allowance and limits, and `prepare_qubitized_target`
+    solves its phases.
 
     Args:
         expansion (JacobiAngerExpansion): From `jacobi_anger_expansion`.
-        margin (float): eta in (0, 1).
-        epsilon_phase (float): Normalized-frame residual allowance of the
-            phase solve, from the caller's error allocation:
+        margin (float): The margin eta, in (0, 1).
+        epsilon_phase (float): Absolute coefficient one-norm tolerance for the normalized
+            target, chosen from the caller's error allocation so that
             ``epsilon_synth <= (epsilon_alg_allow - delta_T)/sigma`` for an
             algorithmic error allowance ``epsilon_alg_allow``.
         max_bytes (int | None): Default None, the physical memory. Memory
             limit of the phase solve.
-        max_fft (int | None): Default None. Optional FFT length cap.
+        max_fft (int | None): Default None. Optional limit on the FFT
+            length.
 
     Returns:
         target (QubitizedTarget): Kind ``"jacobi_anger_laurent"``.
 
     Raises:
-        ValueError: For an invalid margin or allowance, or a memory refusal
-            or residual failure of `solve_laurent_qsp_phases`, which
+        ValueError: If the margin or the allowance is invalid, or if
+            `solve_laurent_qsp_phases` stops at its memory limit or misses
+            its residual allowance. The error of `solve_laurent_qsp_phases`
             propagates unchanged with its evidence.
     """
     return prepare_qubitized_target(with_phase_allowance(
@@ -2405,16 +2557,19 @@ def prepare_jacobi_anger_gqet(expansion: JacobiAngerExpansion, *, margin: float,
                               max_bytes: int | None = None, max_fft: int | None = None) -> QubitizedTarget:
     """Prepare the one-sided GQET target ``P_E(z) = sum_k c_k z^k`` of ``C - i S`` and its phases.
 
-    The target is `plan_jacobi_anger_gqet`, its controls
-    `with_phase_allowance` and the solve `prepare_qubitized_target`.
+    `plan_jacobi_anger_gqet` forms the target, `with_phase_allowance`
+    attaches its allowance and limits, and `prepare_qubitized_target`
+    solves its phases.
 
     Args:
         expansion (JacobiAngerExpansion): From `jacobi_anger_expansion`.
-        margin (float): eta in (0, 1).
-        epsilon_phase (float): Normalized-frame residual allowance.
+        margin (float): The margin eta, in (0, 1).
+        epsilon_phase (float): Absolute coefficient one-norm tolerance for the
+            normalized target.
         max_bytes (int | None): Default None. As for
             `prepare_jacobi_anger_laurent`.
-        max_fft (int | None): Default None. Optional FFT length cap.
+        max_fft (int | None): Default None. Optional limit on the FFT
+            length.
 
     Returns:
         target (QubitizedTarget): Kind ``"jacobi_anger_gqet"``.
@@ -2430,21 +2585,23 @@ def prepare_jacobi_anger_gqet(expansion: JacobiAngerExpansion, *, margin: float,
 def imaginary_time_target(prepared) -> QubitizedTarget:
     """Wrap an imaginary-time filter from `prepare_imaginary_time_filter` as a qubitized target.
 
-    The analytic ``Q_m(z) = e^{-beta} [I_0 + 2 sum I_k z^k]`` has
-    nonnegative coefficients, so its circle maximum is ``Q_m(1) = w_m <=
-    1``. The filter owner already fixed the scale, the margin and
-    the phases; this record reuses them and its cumulative work without a
-    new fit. ``scale`` multiplies the normalized residual once. The walk
-    must encode ``X = -L_0/alpha`` (or, with time factors, the
+    The walk must encode ``X = -L_0/alpha`` (or, with time factors, the
     contraction ``X_a`` of `block_encoding.joint.plan_convex_contraction`),
     so the child term is ``beta delta_X``.
+
+    The analytic ``Q_m(z) = e^{-beta} [I_0 + 2 sum I_k z^k]`` has
+    nonnegative coefficients, so its circle maximum is
+    ``Q_m(1) = w_m <= 1``. `prepare_imaginary_time_filter` already fixed
+    the scale, the margin and the phases. The returned record reuses them
+    and the cumulative work of the filter without a new fit. ``scale``
+    multiplies the normalized residual once.
 
     Args:
         prepared (PreparedImaginaryTimeFilter): The prepared filter.
 
     Returns:
-        target (QubitizedTarget): Kind ``"imaginary_time_gqet"``;
-        ``solution`` is None for a structural beta of zero.
+        target (QubitizedTarget): Kind ``"imaginary_time_gqet"``.
+            ``solution`` is None for a structural beta of zero.
     """
     expansion = prepared.expansion
     selection = expansion.selection
@@ -2471,25 +2628,32 @@ class QubitizedEvolutionPlan:
             (``W = (2 Pi_0 - I) V_0``).
         hermitian_target_premise: ``"construction"`` or ``"caller_assumption"``.
         degree: Number of signals d.
-        negative_signals: Signals ``D_-(W) = diag(I, W^dagger)``, the first
-            ones of the mathematical sequence.
-        recovery: zeta = the target scale sigma.
+        negative_signals: Number of signals ``D_-(W) = diag(I, W^dagger)``,
+            which are the first ones of the mathematical sequence.
+        recovery: The recovery zeta, equal to the target scale sigma.
         algorithmic_error_bound: Individual polynomial approximation error plus
-            ``sigma epsilon_synth``; the approximation is ``delta_T`` for a
-            full expansion without an explicit override. None when unknown.
-        child_error: ``(tau/alpha) delta`` of the encoding: ``T_e delta_S``
-            or ``beta delta_X``; None when unknown.
-        error_bound: Their sum (no native gate error).
+            ``sigma epsilon_synth``, where the approximation error is
+            ``delta_T`` for a full expansion without an explicit override.
+            None when unknown.
+        child_error: ``(tau/alpha) delta`` of the encoding, that is
+            ``T_e delta_S`` or ``beta delta_X``, or None when unknown.
+        error_bound: The sum of `algorithmic_error_bound` and `child_error`,
+            without native gate error.
         num_ancillas: Processing qubit plus walk ancillas (``a_U + 1``
             direct, ``a_U + 2`` lift).
         system_qubits: Width of the encoded system.
-        query_census: Calls of the original encoding per forward circuit and
-            per circuit with one external control, as
-            ``(query, controls, adjoint, count)`` rows (`_qubitized_census`),
-            the controlled walk reflections, processing rotations, the lift's
-            ``X_h`` gates as ``(controls, count)`` rows (``helper_x``) and
-            the CX the emitter adds around the queries of the uncontrolled
-            circuit (``forward_gate_cx``, `_qubitized_gate_cx`).
+        query_census: Counts of the queries of the original encoding and of
+            other gates of the circuit. They are:
+
+            - the queries per forward circuit and per circuit with one
+              external control, as ``(query, controls, adjoint, count)``
+              rows (`_qubitized_census`)
+            - the controlled walk reflections and the processing rotations
+            - the lift's ``X_h`` gates as ``(controls, count)`` rows
+              (``helper_x``)
+            - the CX that `build_qubitized_evolution` adds around the
+              queries of the uncontrolled circuit (``forward_gate_cx``,
+              `_qubitized_gate_cx`)
     """
 
     kind: str
@@ -2512,7 +2676,7 @@ class QubitizedEvolutionPlan:
 
 
 def _qubitized_census(degree, lift, k):
-    """Rows ``(query, controls, adjoint, count)`` of the original U for d signals and k external controls (T24).
+    """Rows ``(query, controls, adjoint, count)`` of the original U for d signals and k external controls.
 
     A direct full-involution walk calls U once per signal, controlled by the
     processing qubit and the external controls; ``W^dagger = U R`` uses the
@@ -2546,25 +2710,31 @@ def plan_qubitized_evolution(source, target: QubitizedTarget, *,
                              evolution_time: float | None = None) -> QubitizedEvolutionPlan:
     r"""Describe the qubitized circuit of a target on an encoding, without building it.
 
-    The walk is ``W = (2 Pi - I) U`` when the whole unitary is a
-    recorded Hermitian involution, otherwise ``W = (2 Pi_0 - I) V_0`` with
-    ``V_0 = H_h D_U X_h D_U^dagger H_h``, ``D_U = diag(U, I)_h``, whose
-    controlled form uses two singly controlled calls of the original U per
-    signal and controls only ``X_h``. For both,
-    ``J^dagger W^{+-k} J = T_k(S_tilde/alpha)`` with ``S_tilde`` the
-    Hermitian part of the encoded block, which is within ``delta_S`` of S
-    even for an anti-Hermitian encoded defect. The GQSP sequence is
-    ``A_0 D(W) A_1 ... D(W) A_d iX`` with ``D(W) = diag(W, I)_g`` and the
-    first ``ell`` signals replaced by ``D_-(W) = diag(I, W^dagger)_g``,
-    which give the negative powers of a Laurent target.
+    The walk W takes one of two forms:
+
+    - ``W = (2 Pi - I) U`` when the whole unitary is a recorded Hermitian
+      involution.
+    - Otherwise ``W = (2 Pi_0 - I) V_0``, the generic lift, with
+      ``V_0 = H_h D_U X_h D_U^dagger H_h`` and ``D_U = diag(U, I)_h``. Its
+      controlled form uses two singly controlled queries of the original U
+      per signal and controls only ``X_h``.
+
+    For both, ``J^dagger W^{+-k} J = T_k(S_tilde/alpha)`` with ``S_tilde``
+    the Hermitian part of the encoded block. ``S_tilde`` is within
+    ``delta_S`` of S even for an anti-Hermitian encoded defect.
+
+    The GQSP sequence is ``A_0 D(W) A_1 ... D(W) A_d iX`` with
+    ``D(W) = diag(W, I)_g``. Its first ``ell`` signals are replaced by
+    ``D_-(W) = diag(I, W^dagger)_g``, which give the negative powers of a
+    Laurent target.
 
     Args:
         source (BlockEncodingPlan | BlockEncoding | OperatorInput | JointEncodingPlan | ScaledBranchAccess | UniformNodeRecipe | DiagonalTable | ComplexDiagonalTable): The encoding, any source accepted by
             ``block_encoding.joint.access_summary``.
         target (QubitizedTarget): Phases, recovery and individual approximation error.
         evolution_time (float | None): T_e for a real-time target, which
-            must satisfy ``target.polynomial_time == alpha T_e``; None for an
-            imaginary-time target, whose encoding has normalization one.
+            must satisfy ``target.polynomial_time == alpha T_e``, or None for
+            an imaginary-time target, whose encoding has normalization one.
 
     Returns:
         plan (QubitizedEvolutionPlan): The description above.
@@ -2694,10 +2864,14 @@ def build_qubitized_evolution(source, target: QubitizedTarget, *, evolution_time
                               max_bytes: int | None = None, max_work: int | None = None) -> BlockEncoding:
     """Build the qubitized GQSP circuit of a Laurent, GQET or imaginary-time target on an encoding.
 
-    See `plan_qubitized_evolution`. The returned encoding has ``alpha =
-    target.scale`` and ``error_bound`` the recovered-frame bound of the
-    plan: for real time ``||sigma B - exp(-i T_e S)||``, for the filter
-    ``||sigma B - exp[-beta(1 - X)]||``. Native gate error is not included.
+    See `plan_qubitized_evolution` for the construction. The returned
+    encoding has ``alpha = target.scale``, and its ``error_bound`` is the
+    bound of the plan after recovery:
+
+    - for real time, on ``||sigma B - exp(-i T_e S)||``
+    - for the filter, on ``||sigma B - exp[-beta(1 - X)]||``
+
+    Native gate error is not included.
 
     Args:
         source (BlockEncodingPlan | BlockEncoding | OperatorInput | JointEncodingPlan | ScaledBranchAccess | UniformNodeRecipe | DiagonalTable | ComplexDiagonalTable): The encoding.
@@ -2709,10 +2883,11 @@ def build_qubitized_evolution(source, target: QubitizedTarget, *, evolution_time
         max_work (int | None): Default None, no limit.
 
     Returns:
-        encoding (BlockEncoding): Implementation ``"qubitized_<kind>"``,
-        ancillas g, (h), child ancillas, metadata with the plan record and
-        the phase evidence. A zero imaginary-time beta returns the identity
-        with no ancilla.
+        encoding (BlockEncoding): Implementation ``"qubitized_<kind>"``.
+            Its ancillas are g, then h for the lift only, then the child
+            ancillas. Its metadata holds the plan record and the phase
+            evidence. A zero imaginary-time beta returns the identity with
+            no ancilla.
     """
     from nwqlib.subroutines.block_encoding import BlockEncoding
 
@@ -2735,11 +2910,13 @@ def build_qubitized_evolution_query(source, target: QubitizedTarget, *, evolutio
                                     max_work: int | None = None):
     """Build the qubitized circuit, its adjoint, or either with external controls, as a gate.
 
-    External controls are added to every processing rotation and to the
-    signal controls: for the direct walk the encoding query carries g and
-    the controls, for the lift only ``X_h`` and the reflection do, while
-    ``D_U`` keeps its single control on h. The inactive branch is then the
-    identity on all qubits.
+    With external controls, the inactive branch is the identity on all
+    qubits. For this, the external controls are added to every processing
+    rotation and to the signal controls:
+
+    - For the direct walk, the encoding query carries g and the controls.
+    - For the lift, only ``X_h`` and the reflection carry them, while
+      ``D_U`` keeps its single control on h.
 
     Args:
         source (BlockEncodingPlan | BlockEncoding | OperatorInput | JointEncodingPlan | ScaledBranchAccess | UniformNodeRecipe | DiagonalTable | ComplexDiagonalTable): The encoding.
@@ -2775,10 +2952,10 @@ def imaginary_time_filter_error_terms(target: QubitizedTarget, *, contraction_er
         \[\epsilon_I\le\delta_m+\sigma_I\epsilon_{\rm synth}
           +\beta\delta_X+\sigma_I\epsilon_{\rm native}.\]
 
-    Unitary-target OAA is not available for this nonunitary filter (it
-    transforms singular values nonlinearly), so the recovery is
-    ``sigma_I`` alone; the physical scalars ``kappa_a`` belong to the
-    application weights.
+    Unitary-target oblivious amplitude amplification (OAA) is not available
+    for this nonunitary filter (it transforms singular values nonlinearly),
+    so the recovery is ``sigma_I`` alone. The physical scalars ``kappa_a``
+    are part of the application weights.
 
     Args:
         target (QubitizedTarget): An ``"imaginary_time_gqet"`` target.
@@ -2788,11 +2965,11 @@ def imaginary_time_filter_error_terms(target: QubitizedTarget, *, contraction_er
 
     Returns:
         terms (dict): ``tail``, ``synthesis`` (``sigma_I epsilon_synth``),
-        ``child`` (``beta delta_X``), ``native`` and ``filter_error`` (None
-        when a term is unknown), and ``recovery`` sigma_I.
+            ``child`` (``beta delta_X``), ``native`` and ``filter_error``
+            (None when a term is unknown), and ``recovery`` sigma_I.
     """
     if target.kind != "imaginary_time_gqet":
-        raise ValueError("AT13 applies to the imaginary-time filter only")
+        raise ValueError("the contraction-filter error bound applies to the imaginary-time filter only")
     if target.solution is None:
         return {"tail": 0.0, "synthesis": 0.0, "child": 0.0, "native": 0.0, "filter_error": 0.0, "recovery": 1.0}
     synthesis = None if target.synthesis_residual is None else target.scale * target.synthesis_residual

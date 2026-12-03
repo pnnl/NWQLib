@@ -1,4 +1,13 @@
-"""Explicit physical-vector reference comparisons for an LCHS Result."""
+"""Explicit physical-vector reference comparisons for an LCHS Result.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    An, D., Childs, A. M., & Lin, L. (2026). Quantum algorithm for linear non-unitary
+    dynamics with near-optimal dependence on all parameters. Communications in
+    Mathematical Physics, 407(1), 19. arXiv:2312.03916v2
+"""
 
 from nwqlib._limits import memory_limit
 
@@ -26,48 +35,65 @@ class LCHSVerification(Record):
     Build it with keyword arguments and pass it to
     `result.verify(checks=...)`, for example
     `result.verify(checks=LCHSVerification(reference="expm"))`. `reference`
-    is the only required argument. The call returns `(receipt, facts)`,
-    where `receipt` is a `VerificationReceipt` that records the check, its
-    raw values and the numerical calls it made, and `facts` is a tuple of
-    `FramedFact` records that cite the receipt. `facts[0].fact.value.value`
-    is the discrepancy between the Result's physical solution u and the
-    reference `u_ref`. The check is named `name`, and
-    `"ivp_closed_form"` adds `name + ".reference_consistency"`.
+    is the only required argument.
+
+    The call returns `(receipt, facts)`. `receipt` is a `VerificationReceipt`
+    that records the check, its raw values and the numerical calls it made.
+    `facts` is the [error evidence](../../glossary.md#error-evidence) of the
+    check, a tuple of `FramedFact` records that refer to the receipt.
+    `facts[0].fact.value.value` is the discrepancy between the Result's
+    physical solution u and the reference `u_ref`. The check is named
+    `name`, and `"ivp_closed_form"` adds `name + ".reference_consistency"`.
+
     `Certificate.with_verification` turns `facts` into PASS when the value
     is at most `threshold`, FAIL when it is larger, and INCONCLUSIVE when
-    the value or the threshold is missing.
-    Planning, solving and ordinary analysis never compute a reference.
+    the value or the threshold is missing. Planning, solving and ordinary
+    analysis never compute a reference.
 
     The Result must hold a physical solution vector with its phase, from a
     `Solution` output or a physical `StateVector`, and A must be a dense
-    matrix, never converted from a compact input. The work limits cover the
-    whole call, including both references of `"ivp_closed_form"` and every
-    node of `"selected_grid"`. Dense work is a size-based count, not a
-    floating-point operation count. Reference arrays are temporary, and only
-    discrepancies and call counts are kept. A discrepancy is numerical
-    evidence for this input, not a proven error bound. The
+    matrix, never converted from a compact input.
+
+    The work limits cover the whole call, including both references of
+    `"ivp_closed_form"` and every node of `"selected_grid"`. Dense work is a
+    size-based count, not a floating-point operation count. Reference arrays
+    are temporary, and only discrepancies and call counts are kept.
+
+    A discrepancy is numerical evidence for this input, not a proven error
+    bound. The
     [LCHS guide](../../algorithms/lchs.md#explicit-checks-and-saved-results)
     shows a complete check.
 
+    `reference`. The references other than `"selected_grid"` are:
+
+    - `"expm"` compares with `exp(-A T) u0` for dynamics without a source
+      (An et al. (2026), Eq. (2) with b = 0).
+    - `"ivp"` solves `du/dt = -A u + b` with SciPy's RK45 under explicit
+      `rtol`, `atol` and `max_rhs_calls`.
+    - `"closed_form"` evaluates An et al. (2026), Eq. (2), for a constant
+      source with one exponential of `[[-A*T, b*T], [0, 0]]`.
+    - `"ivp_closed_form"` runs both and also reports their signed
+      consistency.
+
+    `"ivp"`, `"closed_form"` and `"ivp_closed_form"` need a source. A matrix
+    with 1-norm above `2**37`, or with an exponential that is not finite in
+    binary64, gives an unknown discrepancy.
+
+    `"selected_grid"` reproduces the saved finite sum, with its nodes and
+    product-formula steps, so its discrepancy excludes the kernel-integral,
+    k- and Duhamel-quadrature and product-formula errors.
+
+    With a product-formula backend, a term can be lost from the
+    `"selected_grid"` reference. This happens when the term's coefficient,
+    multiplied by its time weight and PSD growth factor, leaves the normal
+    binary64 range, as with the subnormal coefficients of a signed-binary
+    grid of very small spacing. The reference then reports a discrepancy
+    even when the solution is correct.
+
     Attributes:
-        reference: Required. `"expm"` compares with `exp(-A T) u0` for
-            dynamics without a source (An, Childs and Lin,
-            arXiv:2312.03916v2, here ACL, Eq. (2) with b = 0). `"ivp"` solves `du/dt = -A u + b` with SciPy's RK45
-            under explicit `rtol`, `atol` and `max_rhs_calls`.
-            `"closed_form"` evaluates ACL Eq. (2) for a constant source with
-            one exponential of `[[-A*T, b*T], [0, 0]]`. `"ivp_closed_form"`
-            runs both and also reports their signed consistency. These three
-            need a source. A matrix with 1-norm above `2**37`, or with an
-            exponential that is not finite in binary64, gives an unknown
-            discrepancy. `"selected_grid"` reproduces the saved finite sum,
-            with its nodes and product-formula steps, so its discrepancy
-            excludes the kernel-integral, k- and Duhamel-quadrature and
-            product-formula errors. With a product-formula backend, a term
-            whose coefficient, multiplied by its time weight and PSD growth
-            factor, leaves the normal binary64 range, as with the subnormal
-            coefficients of a signed-binary grid of very small spacing, can
-            be lost from this reference, which then reports a discrepancy
-            even when the solution is correct.
+        reference: Required. The reference that the solution is compared
+            with, one of `"expm"`, `"ivp"`, `"closed_form"`,
+            `"ivp_closed_form"` and `"selected_grid"`. See `reference` above.
         name: Default `"reference_error"`. Name of the reported discrepancy
             and prefix of its companion values.
         metric: Default `"absolute_l2"`, the norm `||u - u_ref||_2` without a
@@ -79,12 +105,14 @@ class LCHSVerification(Record):
             references, only for `"ivp_closed_form"`.
         rtol: Default `None`. Positive RK45 relative tolerance, at least
             SciPy's floor of 100 times the binary64 machine epsilon. Required
-            for `"ivp"` and `"ivp_closed_form"` and refused otherwise.
+            for `"ivp"` and `"ivp_closed_form"`, and rejected with
+            `ValueError` for another reference.
         atol: Default `None`. Positive RK45 absolute tolerance. Required for
-            `"ivp"` and `"ivp_closed_form"` and refused otherwise.
+            `"ivp"` and `"ivp_closed_form"`, and rejected with `ValueError`
+            for another reference.
         max_rhs_calls: Default `None`. Upper limit on RK45 right-hand-side
-            evaluations. Required for `"ivp"` and `"ivp_closed_form"` and
-            refused otherwise.
+            evaluations. Required for `"ivp"` and `"ivp_closed_form"`, and
+            rejected with `ValueError` for another reference.
         max_bytes: Default `None`, the physical memory of this computer.
             Upper limit on the known arrays of this call.
         max_dense_work: Default `None`, no work limit. Upper limit on the
@@ -102,8 +130,8 @@ class LCHSVerification(Record):
             `max_rhs_calls`, if `rtol` is below SciPy's floor, if these are
             given for another reference, or if `consistency_threshold` is
             given without `"ivp_closed_form"`. `result.verify` also raises
-            for `"expm"` with a source, for the source references without
-            one, and for a non-dense A.
+            `ValueError` for `"expm"` with a source, for the source
+            references without one, and for a non-dense A.
     """
 
     reference: Literal["expm", "ivp", "closed_form", "ivp_closed_form", "selected_grid"]

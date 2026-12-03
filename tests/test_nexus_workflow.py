@@ -189,11 +189,82 @@ def test_public_nexus_archive_resumes_original_compile_and_execution(tmp_path, m
     assert service.calls["local_preparation"] == service.calls["upload"] == service.calls["compile"] == service.calls["execute"] == 1
 
 
+@pytest.mark.parametrize("saved_stage", ["local", "uploaded"])
+def test_named_credential_upgrade_preserves_unsent_work(tmp_path, monkeypatch, nexus_service, saved_stage):
+    service = nexus_service
+    backend = service.backend.revise(credential_name="lab")
+    path = tmp_path / saved_stage
+
+    # Keep the same offline service across restarts. Only the two SDK launch
+    # signatures change between versions; lookup and result access still work.
+    def old_api(start):
+        def start_with_name(*, credential_name, **kwargs):
+            assert credential_name == "lab"
+            return start(**kwargs)
+        return start_with_name
+
+    def start_without_name(**kwargs):
+        pytest.fail("the SDK without named credentials started new work")
+
+    for name in ("start_compile_job", "start_execute_job"):
+        monkeypatch.setattr(qnx, name, old_api(getattr(qnx, name)))
+
+    with Run(choice_for_nexus(), backend=backend, directory=path) as run, monkeypatch.context() as stop:
+        capacity = Run.check_capacity
+        def stop_at_saved_stage(self, **kwargs):
+            if any(p.status == saved_stage for p in run._state["remote_preparations"].values()):
+                raise RuntimeError("interrupted before the next provider request")
+            return capacity(self, **kwargs)
+        stop.setattr(Run, "check_capacity", stop_at_saved_stage)
+        with pytest.raises(RuntimeError, match="interrupted before"):
+            run.resume()
+        pending, = run._state["remote_preparations"].values()
+        assert pending.status == saved_stage
+        before = service.calls.copy()
+
+    with monkeypatch.context() as new:
+        for name in ("start_compile_job", "start_execute_job"):
+            new.setattr(qnx, name, start_without_name)
+        with nwqlib.load_run(path, backend=backend) as run:
+            with pytest.raises(ValueError, match="cannot submit with credential_name"):
+                run.resume()
+        with nwqlib.load_run(path, backend=backend) as run:
+            current, = run._state["remote_preparations"].values()
+            assert (current.status, current.upload_id, current.preparation_id) == (
+                saved_stage, pending.upload_id, pending.preparation_id)
+        assert service.calls == before
+
+    service.compile_lost_ack = True
+    with nwqlib.load_run(path, backend=backend) as run:
+        with pytest.raises(ConnectionError, match="compile accepted"):
+            run.resume()
+        current, = run._state["remote_preparations"].values()
+        assert current.status == "compile_uncertain"
+
+    # The compile now exists. The SDK without named launch must still reconcile
+    # its lost acknowledgement and retrieve its output without starting any work.
+    service.compile_status = JobStatusEnum.COMPLETED
+    with monkeypatch.context() as new:
+        for name in ("start_compile_job", "start_execute_job"):
+            new.setattr(qnx, name, start_without_name)
+        with nwqlib.load_run(path, backend=backend) as run:
+            refresh_preparation(current.preparation_id, run=run)
+            recovered, = run._state["remote_preparations"].values()
+            assert recovered.locator.job_id in service.compile_inputs
+    service.execution_status = JobStatusEnum.COMPLETED
+    with nwqlib.load_run(path, backend=backend) as run:
+        assert run.wait(timeout=2, poll_interval=0).value == 1.5
+    assert [service.calls[k] for k in ("local_preparation", "upload", "compile", "execute")] == [1, 1, 1, 1]
+
+
 def test_nexus_saves_the_synthesis_of_its_local_lowering_with_the_local_data(tmp_path, monkeypatch, nexus_service):
     """A remote preparation counts the exact synthesis of its dense unitary when its local data are saved.
 
-    The work is saved in the transaction of the local data, before any provider call, and stays on the
-    charge when the compilation completes. A reopened Run reports the same total as the live one.
+    The work is saved on the preparation's charge in the transaction of its local data and pending record,
+    before any provider call, and stays on the charge when the compilation completes. Pending cache rows join
+    that transaction, but its specializations stay with its charge until the compilation completes, so a frontier
+    row there keeps the frontier already published, empty for this first preparation. A reopened Run reports the
+    same total as the live one.
     """
     from qiskit import QuantumCircuit
     from qiskit.circuit.library import UnitaryGate
@@ -214,7 +285,7 @@ def test_nexus_saves_the_synthesis_of_its_local_lowering_with_the_local_data(tmp
     def recorded_write(self, records, **kwargs):
         work = sum(row.synthesis_work for kind, _, row in records if kind == "preparation")
         if work:
-            saved.append((work, sorted({kind for kind, _, _ in records})))
+            saved.append((work, records, Counter(service.calls)))
         return write(self, records, **kwargs)
 
     monkeypatch.setattr(Run, "_write", recorded_write)
@@ -223,7 +294,14 @@ def test_nexus_saves_the_synthesis_of_its_local_lowering_with_the_local_data(tmp
         run.resume()
         pending, = run._state["remote_preparations"].values()
         assert pending.status == "compile_pending" and run.trace.synthesis_work == need
-        assert saved[0] == (need, ["payload", "preparation", "remote_preparation"])
+    work, records, calls = saved[0]
+    rows = {kind: [(key, row) for k, key, row in records if k == kind] for kind, _, _ in records}
+    (charge,), (local,), (payload,) = (rows["preparation"], rows["remote_preparation"], rows["payload"])
+    assert work == need and set(rows) <= {"payload", "preparation", "remote_preparation", "cache"}
+    assert local[1].status == "local" and local[1].preparation_id == charge[1].preparation_id == pending.preparation_id
+    assert local[1].local_data.content_id == payload[0] and calls["local_preparation"] == 1
+    assert calls["upload"] == calls["compile"] == calls["execute"] == 0
+    assert all(row["specializations"] == [] for key, row in rows.get("cache", ()) if key == "frontier")
     service.compile_status = JobStatusEnum.COMPLETED
     with load_run(path, backend=service.backend) as run:
         assert run.trace.synthesis_work == need
@@ -232,6 +310,57 @@ def test_nexus_saves_the_synthesis_of_its_local_lowering_with_the_local_data(tmp
         live = run.trace.synthesis_work
     with load_run(path, backend=service.backend) as run:
         assert run.trace.synthesis_work == live == need
+
+
+def test_a_qls_remote_preparation_saves_its_phase_record_with_its_local_data(tmp_path, monkeypatch, nexus_service):
+    """The phases of a QLS circuit are saved in the transaction of its local data, before any provider call.
+
+    The method row of that transaction holds the phase record that the pending preparation's receipt names,
+    while the preparation's specializations stay with its charge, so the frontier row publishes none of them. A
+    Run reopened while the compilation is pending completes the preparation, whose record names the same phases,
+    with no second synthesis.
+    """
+    import numpy as np
+    from nwqlib import LinearSystem, NormalizedExpectation
+    from nwqlib.algorithms.qls import QLS
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.subroutines.qsp import phases
+
+    service = nexus_service
+    solves, solver = [], phases.solve_wx_qsp_phases
+
+    def counted(*args, **kwargs):
+        solves.append(len(args[0]))
+        return solver(*args, **kwargs)
+
+    saved, write = [], Run._write
+
+    def recorded_write(self, records, **kwargs):
+        if any(kind == "remote_preparation" and row.status == "local" for kind, _, row in records):
+            saved.append((records, Counter(service.calls)))
+        return write(self, records, **kwargs)
+
+    monkeypatch.setattr(phases, "solve_wx_qsp_phases", counted)
+    monkeypatch.setattr(Run, "_write", recorded_write)
+    selected = nwqlib.plan(LinearSystem(A=np.array([[1.0, 0.3], [0.3, 0.6]]), b=[0.8, -0.4]),
+                           method=QLS(block_encoding="dense_dilation"),
+                           output=NormalizedExpectation(observable=ingest_pauli((("Z", 1.0),), num_qubits=1)),
+                           shots=4, seed=7)
+    path = tmp_path / "run"
+    with nwqlib.prepare(selected, backend=service.backend, directory=path, progress=False).run as run:
+        pending, = run._state["remote_preparations"].values()
+        assert pending.status == "compile_pending"
+    (records, calls), = saved
+    rows = {(kind, key): row for kind, key, row in records}
+    (identity,) = rows["remote_preparation", pending.preparation_id].logical.evidence
+    assert [entry["identity"] for entry in rows["cache", "method"]["method_context"]["phases"]] == [identity]
+    assert rows["cache", "frontier"]["specializations"] == []
+    assert calls["upload"] == calls["compile"] == 0 and len(solves) == 1
+    service.compile_status = JobStatusEnum.COMPLETED
+    with load_run(path, backend=service.backend) as run:
+        run.resume()
+        assert [artifact.logical.evidence for artifact in run.prepared_artifacts] == [(identity,)]
+    assert len(solves) == 1
 
 
 def test_a_budget_equal_to_the_plan_admits_a_row_whose_compilation_is_pending(tmp_path, nexus_service):

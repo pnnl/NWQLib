@@ -57,6 +57,14 @@ Theorem 4.1) uses sparse-access oracles and encodes ``A / s`` when every
 entry has magnitude at most one, with ``s`` the padded band count. Scaling
 ``A`` into that range gives ``alpha = s * max_b |beta_b|``. The shift LCU
 here has ``alpha = sum_b |beta_b|``, which is never larger.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Camps, D., Lin, L., Van Beeumen, R., & Yang, C. (2024). Explicit quantum circuits
+    for block encodings of certain sparse matrices. SIAM Journal on Matrix Analysis and
+    Applications, 45, 801. arXiv:2203.10236v4
 """
 
 from __future__ import annotations
@@ -89,18 +97,24 @@ class BandSpecification:
     """A periodic banded Toeplitz (circulant) matrix given by its bands, without forming the matrix.
 
     The matrix is `A = sum_b beta_b S^b` with the cyclic shift
-    `S |x> = |x + 1 mod 2**num_qubits>`. Build it with keyword arguments,
-    for example
-    `BandSpecification(offsets=(-1, 0, 1), coefficients=(-1, 2, -1), num_qubits=3)`
-    for `A = 2 I - S - S^-1` on 8 points, and pass it to
+    `S |x> = |x + 1 mod 2**num_qubits>`. Build it with keyword arguments
+    and pass it to
     [`build_block_encoding`][nwqlib.subroutines.block_encoding.build_block_encoding].
-    All three arguments are required. The builder checks that `num_qubits`
-    is positive, that there is one coefficient per offset and at least one
-    band, that the offsets are distinct modulo `2**num_qubits` and that no
-    coefficient is zero.
+    All three arguments are required.
+
+    For example,
+    `BandSpecification(offsets=(-1, 0, 1), coefficients=(-1, 2, -1), num_qubits=3)`
+    is `A = 2 I - S - S^-1` on 8 points.
+
+    The builder checks that:
+
+    - `num_qubits` is positive
+    - there is one coefficient per offset and at least one band
+    - the offsets are distinct modulo `2**num_qubits`
+    - no coefficient is zero
 
     This specification is periodic-only. For broader structured banded
-    block encodings, see Camps et al., arXiv:2203.10236v4, Sec. 4.
+    block encodings, see Camps et al. (2024), Sec. 4.
 
     Args:
         offsets: Signed band offsets `b`. Band `b`
@@ -618,20 +632,26 @@ def build_banded_block_encoding(
     over the ``2**a`` band addresses, where ``a`` is the number of address
     qubits. It is part of this circuit rather than a separate
     state-preparation block of a `Program` (NWQLib's description of a
-    circuit as named steps), so the Run's memory check of declared direct
-    state preparations does not count it. Planning checks it
-    at ``64 * 2**a * (q + 16)`` bytes and ``32 * 2**a * q**2`` work for q
-    system qubits. With at most ``2**q`` distinct bands, the work check
-    allows at most ``2**13`` addresses at a `max_work` of ``10**8`` and
-    ``2**16`` at ``10**9``.
+    circuit as named steps). So the memory check of declared direct state
+    preparations in a [Run](../../glossary.md#run) does not count it.
+
+    To set byte and work limits, construct a planned query with
+    `build_block_encoding_query`. For an uncontrolled query on q ≥ 1
+    system qubits, it counts ``32 * 2**a * q**2`` work units. Its memory
+    estimate includes copies of the query tables, each estimated at
+    ``64 * 2**a * (q + 16)`` bytes. This direct builder accepts no limits.
 
     When the stored coefficients satisfy `beta_{-b} = conj(beta_b)` with
-    offsets taken modulo `2**q`, the operator is Hermitian and the circuit
-    is built so that its whole unitary `U` satisfies `U = U^dagger` and
-    `U @ U = I` (paired labels, see the module docstring). It then adds at
-    most `a + 2` multi-controlled X gates: `a - 1` for the label exchange, one
-    for the half shift and two for the signs of negative self-inverse
-    coefficients. Otherwise the circuit is the
+    offsets taken modulo `2**q`, the operator is Hermitian. The circuit is
+    then built so that its whole unitary `U` satisfies `U = U^dagger` and
+    `U @ U = I`, with paired labels (see the `banded` row of the
+    [constructions table](block_encoding.md#constructions)).
+
+    In this Hermitian case, the circuit adds at most `a + 2`
+    multi-controlled X gates: `a - 1` for the label exchange, one for the
+    half shift and two for the signs of negative self-inverse coefficients.
+
+    When the coefficients do not satisfy this condition, the circuit is the
     unpaired shift combination. The metadata records which one under
     `"full_unitary_involution"`.
 

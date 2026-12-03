@@ -993,6 +993,37 @@ def stop_the_second_preparation(selected, folder, monkeypatch, **options):
             nwqlib.prepare(selected, settings="all", directory=folder, progress=False, **options)
 
 
+def test_a_setting_measured_with_another_runs_circuit_needs_no_preparation_here(tmp_path):
+    """A circuit prepared in one Run of a Plan and measured in another counts as prepared in the second.
+
+    The receiving Run measured Z with the donor's circuit, so it prepares only X, which takes one preparation
+    and a second job. Its max_total_circuits=1 cannot hold that job, so resuming refuses before X is prepared,
+    and raising the limit to 2 continues. The donor keeps its preparation and no job. Z gives +1 on every
+    shot of |0>, so the value is 1 + 2 m for the mean m of the four +1/-1 X outcomes.
+    """
+    from nwqlib.operators.inputs import ingest_pauli
+    from nwqlib.problems import Expectation
+
+    selected = nwqlib.plan(Expectation(state=[1., 0.], observable=ingest_pauli((("Z", 1.), ("X", 2.)), num_qubits=1)),
+                           method=ExpectationMethod(), shots=4, seed=17)
+    with Run(selected, directory=tmp_path / "donor", progress=False) as donor:
+        circuit = prepare_experiment(selected.resolve(selected.experiments[0].name), run=donor)
+        with Run(selected, directory=tmp_path / "run", progress=False,
+                 limits=ExecutionLimits(max_total_circuits=1)) as run:
+            original = submit_experiment(circuit, run=run).attempt
+        assert (donor.trace.preparations, donor.trace.jobs) == (1, 0)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        with pytest.raises(ValueError, match="max_total_circuits=1 cannot admit the requested circuit acquisition"):
+            run.wait(timeout=0)
+        assert (run.trace.preparations, run.trace.jobs) == (0, 1)
+        run.extend_limits(max_total_circuits=2)
+        result = run.wait(timeout=0)
+        z, x = run.observations.chunks
+        assert z.attempt == original != x.attempt and (run.trace.preparations, run.trace.jobs) == (1, 2)
+    outcomes = dict(zip(x.histogram().index_list(), x.histogram().weights.tolist()))
+    assert result.value == pytest.approx(1 + 2 * (outcomes.get(0, 0) - outcomes.get(1, 0)) / 4, abs=1e-14)
+
+
 def test_prepare_all_settings_failure_at_a_later_setting_submits_nothing_on_resume(tmp_path, monkeypatch):
     selected = three_settings()
     value, seeds = uninterrupted(selected, tmp_path / "whole")

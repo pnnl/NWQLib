@@ -23,7 +23,6 @@ from .fixed_basis import (
     GroupMoment,
     OverlapNoiseEstimate,
     PairPreparation,
-    PauliArrays,
     PauliTerm,
     ProjectedPencil,
     ResolvedAcquisition,
@@ -41,58 +40,15 @@ PROCESSING_SOURCE = Source(
 
 
 def label_cache(plan):
-    """Return the dictionary that holds a Plan's decoded commutator rows and label sets.
+    """Return the dictionary that holds a Plan's decoded energy labels.
 
     A bound Plan uses its ``AdaptInputs.cache``, which sampled circuit
-    construction reads too, so each row is decoded once per Plan. A Plan
+    construction reads too, so the labels are sorted once per Plan. A Plan
     without bound inputs uses an ``adapt`` entry of its private cache.
     Neither is saved.
     """
     native = plan._native
     return native["inputs"].cache if native else plan._cache.setdefault("adapt", {})
-
-
-def commutator_index(pool, cache):
-    """Return the sorted distinct commutator labels of the pool and, per member, the index of each row's label.
-
-    ``cache`` is the dictionary of ``label_cache`` or ``AdaptInputs.cache``,
-    and the index is formed once per cache. Member i's ``[H, A_i]`` row r
-    has the label ``labels[indices[i][r]]`` and the coefficient
-    ``pool[i].commutator.coefficients.array[r]``. The label codes of every
-    row, I < X < Y < Z as in the label strings, are packed two bits per
-    letter into one integer for up to 32 qubits, or kept as code rows
-    beyond that, so one ``np.unique`` sorts and deduplicates them in label
-    order, and only the distinct labels become strings. A member without a
-    commutator, as in a classical Plan, has no rows.
-    """
-    if "commutator_index" not in cache:
-        tables = [() if member.commutator is None else member.commutator.labels.array for member in pool]
-        counts = [len(table) for table in tables]
-        if not sum(counts):
-            labels, inverse = (), np.zeros(0, dtype=np.intp)
-        else:
-            q = next(table.shape[1] for table in tables if len(table))
-            if q <= 32:
-                packed = []
-                for table in tables:
-                    key = np.zeros(len(table), dtype=np.uint64)
-                    for column in range(q if len(table) else 0):
-                        key = (key << np.uint64(2)) | table[:, column].astype(np.uint64)
-                    packed.append(key)
-                unique, inverse = np.unique(np.concatenate(packed), return_inverse=True)
-                codes = (unique[:, None] >> np.arange(2 * (q - 1), -1, -2, dtype=np.uint64)) & np.uint64(3)
-            else:
-                codes, inverse = np.unique(np.concatenate([t for t in tables if len(t)]), axis=0,
-                                           return_inverse=True)
-            letters = np.frombuffer(b"IXYZ", dtype=np.uint8)[codes.astype(np.intp)]
-            labels = tuple(word.decode("ascii") for word in np.ascontiguousarray(letters).view(f"S{q}").ravel())
-        cache["commutator_index"] = labels, tuple(np.split(inverse.reshape(-1), np.cumsum(counts)[:-1]))
-    return cache["commutator_index"]
-
-
-def screen_labels(pool, cache):
-    """Return the sorted distinct commutator labels of the pool, which ``groups`` index."""
-    return commutator_index(pool, cache)[0]
 
 
 def energy_labels(labels, cache):
@@ -102,33 +58,16 @@ def energy_labels(labels, cache):
     return cache["energy_labels"]
 
 
-def active_screen_labels(pool, cache, removed):
-    """Return the sorted commutator labels of the members not in ``removed``, and their set.
-
-    The union is formed once per selected chain, keyed by the removed pool
-    indices, so every query of a screening round and its reads share it.
-    Only the current chain's union is kept, because a run screens one chain
-    at a time. ``cache`` is not saved.
-    """
-    key = frozenset(removed)
-    stored = cache.get("active_screen_labels")
-    if stored is None or stored[0] != key:
-        labels, indices = commutator_index(pool, cache)
-        kept = [rows for index, rows in enumerate(indices) if index not in key]
-        chosen = np.unique(np.concatenate(kept)) if kept else ()
-        active = tuple(labels[k] for k in np.asarray(chosen, dtype=np.intp).tolist())
-        stored = cache["active_screen_labels"] = key, active, frozenset(active)
-    return stored[1], stored[2]
-
-
 class AdaptPoolMember(Record):
-    """One checked pool generator, with its raw and processed content hashes, terms and ``[H, A]``.
+    """One checked pool generator, with its raw and processed content hashes, terms and the size of ``[H, A]``.
 
-    ``commutator`` depends on this member's processed generator, the
+    The member's ``[H, A]`` rows depend on its processed generator, the
     reconstruction's processed Hamiltonian, ``processing_source`` and the
     Pauli cutoff. The record asserts that relation. Portable validation does
-    not recompute either ordered product. Only quantum Plans form it,
-    because classical screening applies the generator to the state directly.
+    not recompute either ordered product. Only quantum Plans of the default
+    growth form them, because classical screening applies the generator to
+    the state directly. The rows of every member share one table, which the
+    Plan's archive saves once as arrays (``AdaptReconstruction.commutators``).
 
     Attributes:
         original_input: Content hash of the generator as supplied, before the
@@ -145,9 +84,11 @@ class AdaptPoolMember(Record):
         fermion_terms: ``(coefficient, ((mode, action), ...))`` fermionic terms
             of a ``FermionicGenerator``, empty for qubit-excitation families
             and supplied operators.
-        commutator: Real Pauli terms of the Hermitian ``[H, A]`` whose expectation
-            is the screening gradient, after the Pauli cutoff, as ``PauliArrays``.
-            None when the Plan is classical and forms no commutator.
+        commutator_rows: Number of real Pauli terms of the Hermitian ``[H, A]``,
+            whose expectation is the screening gradient, kept after the Pauli
+            cutoff. Zero when every term cancels or is removed. None when the
+            Plan forms no commutator (classical execution or
+            `BoundedRitzGrowth`).
         commutator_dropped_l1: Sum of the absolute ``[H, A]`` coefficients removed
             by the cutoff, in the Hamiltonian's energy unit. Zero when no
             commutator is formed.
@@ -162,7 +103,7 @@ class AdaptPoolMember(Record):
     spin_orbital_indices: tuple[Count, ...] | None
     terms: tuple[tuple[Text, Complex128], ...]
     fermion_terms: tuple[tuple[Complex128, tuple[tuple[Count, Literal[0, 1]], ...]], ...]
-    commutator: PauliArrays | None = None
+    commutator_rows: Count | None = None
     commutator_dropped_l1: Annotated[Real, Field(ge=0)] = 0.0
 
     @model_validator(mode="after")
@@ -177,7 +118,7 @@ class AdaptPoolMember(Record):
         """
         from nwqlib.subroutines.fermionic_pool import RAW_GENERATOR_SOURCE
 
-        if self.commutator is None and self.commutator_dropped_l1 != 0:
+        if self.commutator_rows is None and self.commutator_dropped_l1 != 0:
             raise ValueError("a member without a commutator has no dropped commutator mass")
         if (
             self.symmetry.target != "anti-Hermitian"
@@ -284,15 +225,41 @@ class AdaptSymmetry(Record):
         return self
 
 
+class AdaptCommutatorTable(Record):
+    """Size and layout of the ``[H, A_i]`` rows that a quantum ADAPT Plan of the default growth screens with.
+
+    The rows themselves are arrays that the Plan's archive saves once,
+    beside the Plan record: the sorted distinct labels as packed label keys,
+    each member's row positions into them with its coefficients, and the
+    member offsets (``adapt_inputs.CommutatorTable``). The member sizes are
+    ``AdaptPoolMember.commutator_rows``. The rows depend on the processed
+    Hamiltonian, the processed generators, the Pauli cutoff and
+    ``processing_source`` of the same reconstruction.
+
+    Attributes:
+        representation: Layout of the saved arrays, ``"sorted_label_rows"``:
+            uint64 label keys of two bits per qubit, highest qubit first, in
+            ``ceil(q/32)`` words per label, int64 member offsets and row
+            positions and float64 coefficients in the energy unit.
+        labels: Number of distinct labels over all members.
+        rows: Number of kept rows over all members.
+    """
+
+    representation: Literal["sorted_label_rows"] = "sorted_label_rows"
+    labels: Count
+    rows: Count
+
+
 class AdaptReconstruction(Record):
     """Bounded finite records and work formulas used by live execution and by report reload without Qiskit.
 
-    It stores the processed Hamiltonian terms, pool members with their
-    commutators, measurement groups and work formulas that every later query,
-    analysis and verification reads. Report reload uses these records without
-    importing Qiskit or rebuilding the pool. Only quantum Plans of the
-    default growth store commutators, and only quantum Plans with shots
-    store measurement groups.
+    It stores the processed Hamiltonian terms, pool members with the size
+    of their commutators, measurement groups and work formulas that every
+    later query, analysis and verification reads. Report reload uses these
+    records without importing Qiskit or rebuilding the pool. Only quantum
+    Plans of the default growth form commutators, whose rows the Plan's
+    archive saves as arrays (``commutators``), and only quantum Plans with
+    shots store measurement groups.
 
     Attributes:
         schema_version: Record layout version.
@@ -347,7 +314,8 @@ class AdaptReconstruction(Record):
             ``1e-6 Omega`` for its default, which is zero when Omega is zero.
         groups: QWC measurement groups for sampled screening. Each group is a
             tuple of indices into the sorted distinct commutator labels of the
-            pool (``screen_labels``). Empty unless the Plan samples.
+            pool (``adapt_inputs.CommutatorTable.labels``). Empty unless the
+            Plan samples.
         energy_groups: QWC measurement groups for sampled energy queries and
             grouped pencil settings, as indices into the sorted nonidentity
             Hamiltonian labels (``energy_labels``). Empty unless the Plan
@@ -384,9 +352,13 @@ class AdaptReconstruction(Record):
             ``max_basis_size=1`` and any growth with an original Hamiltonian
             that is a multiple of the identity measure nothing and resolve
             no choice.
+        commutators: Size and layout of the members' shared ``[H, A_i]``
+            rows (``AdaptCommutatorTable``), or None when the Plan forms no
+            commutator. A table whose rows all cancel or fall below the
+            cutoff has zero rows and labels.
     """
 
-    schema_version: Literal[7] = 7
+    schema_version: Literal[8] = 8
     reference: StatePreparationSpec
     original_hamiltonian: InputRef
     processed_hamiltonian: InputRef
@@ -412,6 +384,7 @@ class AdaptReconstruction(Record):
     offset_free_action_work: Count = 0
     offset_free_action_bytes: Count = 0
     acquisition: ResolvedAcquisition
+    commutators: AdaptCommutatorTable | None = None
 
     @model_validator(mode="after")
     def _one_identity_source(self):
@@ -551,32 +524,61 @@ class BoundedCandidate(Record):
 
     `AdaptRound.candidates` holds them in the order the round examined them
     ([`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]).
-    The energy quantities are in the unit of the `Eigenproblem` and are
+    The fields below are read-only.
+
+    The energy quantities are in the unit of the `Eigenproblem`. They are
     formed without the identity coefficient c of the processed Hamiltonian
-    `A = cI + A0`, which cancels from them. The fields below are read-only.
+    `A = cI + A0`, which cancels from them. The processed Hamiltonian is the
+    operator after `ADAPT.pauli_cutoff`.
+
+    `reason`. An examined extension can have one of these codes:
+
+    - `"accepted"` for the extension added to the basis
+    - `"ranked"` for another scored one
+    - `"below_independence_cutoff"` when `eta` was at most the independence
+      cutoff
+    - `"nonfinite_score"` when a score quantity was not finite
+    - `"duplicate"` for a chain already in the basis
+    - `"depth_unknown"` and `"above_depth_limit"` for an extension that
+      `basis_depth_limit` excluded
+    - `"candidate"` for an extension chosen for scoring, when the run
+      stopped before it had finished obtaining the extension's matrix
+      elements
+
+    With shots, an evaluated extension that the sampled eligibility rule of
+    [`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]
+    does not pass has one of these codes:
+
+    - `"screening_noise_unknown"` when an overlap setting has fewer than two
+      shots or no finite nonnegative variance, or when one set of counts
+      serves two different overlap entries
+    - `"screening_metric_unresolved"` when `metric_epsilon` is at least 1/2
+      or a needed quantity is not finite
+    - `"screening_independence_unresolved"` when `eta_margin` is at most
+      `independence_cutoff`. This code does not show that the extension
+      depends on the basis states.
+
+    `score`. With shots, the score is computed from sampled matrix elements.
+    The sampled eligibility rule does not control the noise of the
+    Hamiltonian elements or of the Ritz pair, so the score is then a raw
+    estimate, not a validated energy decrease.
+
+    `metric_beta`. The variance proxy of each measured real or imaginary
+    part is the larger of its sample-mean variance and `1/(N + 1)**2` for
+    its N shots. The diagonal and an imaginary part that real-only
+    measurement leaves out contribute nothing.
+
+    `eta_resolution`. The second term bounds the change of `eta` beyond
+    first order when the norm conditions in the
+    [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth) hold, and its
+    inputs here are variance proxies. It is a conditional empirical
+    resolution, not a confidence bound.
 
     Attributes:
         chain: The extension's `(pool index, theta)` items in the order they
             act, its parent chain followed by one generator.
-        reason: `"accepted"` for the extension added to the basis,
-            `"ranked"` for another scored one, `"below_independence_cutoff"`
-            when `eta` was at most the independence cutoff,
-            `"nonfinite_score"` when a score quantity was not finite,
-            `"duplicate"` for a chain already in the basis,
-            `"depth_unknown"` and `"above_depth_limit"` for an extension
-            that `basis_depth_limit` excluded, and `"candidate"` for an
-            extension chosen for scoring whose matrix elements the run had
-            not finished obtaining when it stopped. With shots, an
-            evaluated extension that the sampled eligibility rule of
-            [`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]
-            does not pass has `"screening_noise_unknown"` when an overlap
-            setting has fewer than two shots or no finite nonnegative
-            variance, or when one set of counts serves two different overlap
-            entries, `"screening_metric_unresolved"` when
-            `metric_epsilon` is at least 1/2 or a needed quantity is not
-            finite, and `"screening_independence_unresolved"` when
-            `eta_margin` is at most `independence_cutoff`. The last one
-            does not show that the extension depends on the basis states.
+        reason: Code of the round's outcome for this extension. See `reason`
+            above.
         depth_bound: Under `basis_depth_limit`, the extension's CX count
             bound, the reference's count plus that of every generator
             occurrence, or None when it is unknown, no limit is set or the
@@ -586,17 +588,15 @@ class BoundedCandidate(Record):
             subspace of the current basis, or None when it was not computed.
             With shots it is the estimate from the sampled overlaps, which
             can be negative and is not clipped.
-        coupling: `rho = |<q|A - E|psi>|` for that part q, normalized, and
-            the current lowest Ritz state psi and value E, or None.
+        coupling: `rho = |<q|A - E|psi>|` for the extension's part q outside
+            the kept overlap subspace, normalized, and the current lowest Ritz
+            state psi and value E, or None.
         gap: `delta = <q|A|q> - E`, formed from `A0` and the offset-free Ritz
             value, or None.
         score: `(sqrt(delta**2 + 4 rho**2) - delta)/2`, a lower bound on the
             energy decrease that adding q to the kept subspace gives, or
-            None. It is not a prediction of the next solve's energy. With
-            shots it is computed from sampled matrix elements, and the
-            sampled eligibility rule does not control the noise of the
-            Hamiltonian elements or of the Ritz pair, so it is a raw
-            estimate, not a validated energy decrease.
+            None. It is not a prediction of the next solve's energy. See
+            `score` above.
         independence_cutoff: With shots, the floor that `eta_margin` must
             exceed, which is `BoundedRitzGrowth.independence_cutoff` or, when
             that is None, ADAPT's `overlap_cutoff`. Without shots it is None,
@@ -604,12 +604,9 @@ class BoundedCandidate(Record):
         multiplier: With shots, the fixed multiplier k = 3 of the sampled
             eligibility rule.
         metric_beta: With shots, `beta_S = k sqrt(nu_S)`, where `nu_S` is
-            the largest sum over one row of the current overlap matrix of
-            the variance proxies of its off-diagonal entries. Each measured
-            real or imaginary part contributes the larger of its sample-mean
-            variance and `1/(N + 1)**2` for its N shots. The diagonal and
-            an imaginary part that real-only measurement leaves out
-            contribute nothing.
+            the largest, over the rows of the current overlap matrix, of the
+            sum of the variance proxies of the row's off-diagonal entries.
+            See `metric_beta` above.
         metric_epsilon: With shots, `beta_S` divided by the smallest overlap
             eigenvalue that the current solve kept. The extension is scored
             only when it is below 1/2.
@@ -621,13 +618,11 @@ class BoundedCandidate(Record):
             weighted by the squared norm of the matching row of T, the matrix
             that maps coordinates in the kept subspace of the current solve
             to the basis with `T^dagger S T = I`.
-        eta_resolution: With shots, `R = k eta_sigma + (d + metric_epsilon
-            x)**2/(1 - metric_epsilon)` with `d = k sqrt(extension_noise)`
-            and x the norm of the extension's coordinates in the kept
-            subspace. The second term bounds the change of `eta` beyond
-            first order when the norm conditions in the GCiM guide hold, and
-            its inputs here are variance proxies. It is a conditional
-            empirical resolution, not a confidence bound.
+        eta_resolution: With shots,
+            `R = k eta_sigma + (d + metric_epsilon x)**2/(1 - metric_epsilon)`
+            with `d = k sqrt(extension_noise)` and x the norm of the
+            extension's coordinates in the kept subspace. See
+            `eta_resolution` above.
         eta_margin: With shots, `eta - eta_resolution`. The extension is
             scored only when it exceeds `independence_cutoff`.
         overlap_cutoff: With shots, the overlap cutoff of the current solve.
@@ -662,18 +657,40 @@ class AdaptRound(Record):
 
     `ADAPTResult.history` holds one per completed projected analysis. A round
     keeps the values that drove its decision, so a later reanalysis of the
-    Result at another cutoff does not change it. With `BoundedRitzGrowth`
-    a round's basis is the reference and the chains that earlier rounds
-    added (`ADAPTResult.basis`), `selected`, `theta` and `gradients` are
-    empty and `winner` is None, and `candidates` records the extensions the
-    round examined. The fields below are read-only.
+    [Result](../../glossary.md#result) at another cutoff does not change it.
+    The fields below are read-only.
+
+    With `BoundedRitzGrowth`, a round's basis is the reference and the
+    chains that earlier rounds added (`ADAPTResult.basis`). Its `selected`,
+    `theta` and `gradients` are then empty, `winner` is None, and
+    `candidates` records the extensions the round examined.
+
+    `basis_realization`. A query is one evaluation of gradients, matrix
+    elements or an energy. The query whose content hash this field holds
+    depends on the execution:
+
+    - in an exact quantum run, the shared query on the full product state,
+      whose screening values the next screening reuses
+    - in a classical run, the diagonal pair query
+    - in a grouped sampled run, the first-group diagonal setting of the full
+      product
+    - in a termwise sampled run, the query of the first nonidentity Pauli
+      term of the diagonal pair
+
+    With `BoundedRitzGrowth`, the query is the diagonal pair query of the
+    chain added last. The matrix stage of the round, which obtains every
+    matrix element of the current basis, must contain this query. The value
+    is None before any generator is selected and in an exact quantum run
+    whose Hamiltonian has no nonidentity term.
 
     Attributes:
         iteration: Number of selected generators in the basis of this
-            round, or with `BoundedRitzGrowth` the number of chains added
+            round or, with `BoundedRitzGrowth`, the number of chains added
             before it.
-        selected: Pool indices of those generators in selection order.
-        theta: Their angles at this analysis, in radians.
+        selected: Pool indices of the selected generators in the basis of
+            this round, in selection order.
+        theta: Angles of the selected generators at this analysis, in
+            radians.
         energy: Lowest projected Ritz value of this round, or None.
         energy_decrease: The previous round's `energy` minus this one, or
             None for the first round or when either is unavailable, in both
@@ -698,18 +715,8 @@ class AdaptRound(Record):
             the previous round's screening and up to this round's screening,
             including any optimizer energy queries in between.
         basis_realization: Content hash of a query that identifies the full
-            product state of this round's basis, or None. It is the shared
-            query on the full product state in an exact quantum run, whose
-            screening values the next screening reuses, the diagonal pair
-            query in a classical run, the first-group diagonal setting of the
-            full product in a grouped sampled run, or the query of the first
-            nonidentity Pauli term of the diagonal pair in a termwise sampled
-            run. With `BoundedRitzGrowth` it is the diagonal pair query of
-            the chain added last. The matrix stage of the round, which
-            obtains every matrix element of the current basis, must contain
-            this query. The value is None before any generator is selected
-            and in an exact quantum run whose Hamiltonian has no nonidentity
-            term.
+            product state of this round's basis, or None. See
+            `basis_realization` above.
         analysis_attempt: Analysis attempt of the run that produced this round.
         optimizer_attempts: Cumulative optimizer invocations at this round.
         optimizer_rounds: Cumulative completed BFGS iterations at this round.
@@ -722,8 +729,8 @@ class AdaptRound(Record):
         candidates: With `BoundedRitzGrowth`, the
             [`BoundedCandidate`][nwqlib.algorithms.gcim.adapt_records.BoundedCandidate]
             extensions that the round after this analysis examined, in
-            examination order, the added one marked `"accepted"`. Empty
-            otherwise.
+            examination order, the added one marked `"accepted"`. It is
+            empty otherwise.
     """
 
     schema_version: Literal[2] = 2
@@ -755,67 +762,128 @@ class ADAPTResult(Result):
     [`solve`][nwqlib.scientist.solve] returns it for an `ADAPT` method, and
     `load_result` reopens a saved one. The answer is `eigenvalue`, the lowest
     projected Ritz value of the processed Hamiltonian in the basis given by
-    `value_selected` and `value_theta`, in the unit of the `Eigenproblem`. It
-    establishes neither the ground state nor coverage of the adaptive search.
+    `value_selected` and `value_theta`, in the unit of the `Eigenproblem`.
+    The processed Hamiltonian is the operator after `ADAPT.pauli_cutoff`.
+
     `stop_reason` says why the run ended, `history` holds one round per
-    projected analysis, and `pencil` holds the projected matrices. `selected`
-    and `theta` describe the latest generators and angles, while
+    projected analysis, and `pencil` holds the projected matrices.
+
+    `selected` and `theta` describe the latest generators and angles, while
     `value_selected` and `value_theta` describe the basis behind `eigenvalue`
     and `pencil`. They differ when a generator was selected or optimized
     after the last projection, and reanalysis always uses the value basis.
-    With [`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]
+    With [`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth],
     the explicit chains `basis` and `value_basis` take their place, and
     `selected`, `theta`, `value_selected` and `value_theta` are empty.
+
     `print(result)` shows the value, its scope, the stop reason and, when
     `pauli_cutoff` removed Hamiltonian terms, the sum of their
     absolute coefficients. The fields below are read-only. The fields of
     [`Result`][nwqlib.core.analysis.Result] are present too.
+
+    For default growth, `stop_reason` records which threshold, budget,
+    evidence check or pool limit ended the run. Possible values are
+    `gradient_norm_floor`,
+    `flat_counter`, `residual_norm_threshold`, `pool_exhausted`,
+    `max_iterations`, `optimization_evaluation_budget_exhausted`,
+    `no_usable_overlap_subspace` and `invalid_sampled_evidence`. Under
+    either growth, `constant_hamiltonian` means that the operator of the
+    [Problem](../../glossary.md#problem) is a multiple of the identity,
+    whose energy is the same on every state, so the run ends after the
+    reference.
+
+    With `BoundedRitzGrowth`, the following reasons record the condition
+    that ended growth. None certifies ground-state convergence.
+
+    - `max_basis_size`
+    - `max_iterations`
+    - `flat_counter`
+    - `basis_depth_limit`
+    - `parent_window_exhausted`
+    - `candidate_scans_exhausted`
+    - `no_admissible_candidate`
+    - `noise_inconclusive`: with shots, no evaluated extension of the last
+      round passed the sampled eligibility rule, so the growth ends on its
+      current basis
+    - `no_usable_overlap_subspace` without shots
+    - `invalid_sampled_evidence` with shots
+
+    When a round finds no extension to evaluate, `basis_depth_limit` takes
+    precedence over `parent_window_exhausted`, and that over
+    `candidate_scans_exhausted`, each describing only the examined
+    extensions
+    ([`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]).
+
+    Execution states are:
+
+    - `running`
+    - `cancelled`
+    - `not_started`
+    - `partial_observation`: data that a decision needs are missing or
+      unusable
+    - `pending_preparation` and `pending_acquisition`: a circuit preparation
+      or a backend job has not finished
+    - `uncertain_preparation`: an upload or compilation may or may not have
+      completed
+    - `uncertain_native_intent`: a recorded backend submission may or may
+      not have reached the backend
+    - `backend_failed`
+    - `native_depth_refused`: the next circuit's native two-qubit depth
+      exceeds `ADAPT.max_2q_depth` or is unavailable, so it was not
+      submitted, and `pending` holds the refusal. The refusal names the
+      circuit's experiment and preparation record, the limit and the depth
+      or why it is unavailable.
+
+    `pair_preparations`. Under `pair_preparation="vacuum_reference"`, the
+    `route` of each pair of the reference, which names the construction of
+    its joint state, is `"vacuum_reference"`, and every other pair has the
+    `route` `"prefix"`, with its shared blocks. Under `"vacuum_restore"`, every
+    pair, those of the reference included, has the `route`
+    `"vacuum_restore"`, whose circuit for the reference is that of
+    `"vacuum_reference"`.
+
+    The vacuum phase correction of each pair is determined by its recorded
+    `route`, the pair's generator chains and the pool of the
+    [Plan](../../glossary.md#plan). It is determined through the generator
+    circuits built for those chains or, after the
+    [Run](../../glossary.md#run) is reopened, through the generator circuits
+    restored with it.
+
+    Quantum execution with exact readout, that is, without shot sampling,
+    subject to numerical rounding, prepares joint states also when
+    `matrix_measurement="termwise"` is requested, because that choice
+    applies only to shots. Termwise measurement with shots prepares no
+    joint state, because its Hadamard tests place each Pauli term between
+    the two controlled preparations, so the field is then empty.
+
+    The field is also empty for classical execution, for a Plan that
+    measures nothing and when `pencil` is None. A one-state value basis has
+    no off-diagonal pair.
+
+    `shot_allocation`. When the value basis has no setting to measure, both
+    stages have zero shots, the per-setting lists are empty and
+    `effective_fraction` is `"not_applicable"`, while the shots of the
+    growth stay spent.
+
+    Once the main stage has been analyzed, `eigenvalue`, `pencil`,
+    `group_moments`, `sampled_pair_variances` and `contribution_ids` come
+    from the main-stage measurements alone, `group_moments` in the setting
+    order of the decision. `history` keeps the analyses that grew the basis.
+    Loading the Result and `result.analyze(...)` read the decision as saved.
 
     Attributes:
         eigenvalue: Lowest projected Ritz value of the processed Hamiltonian,
             or None. It establishes neither the ground state nor coverage of
             the adaptive search.
         selected: Pool indices chosen so far, in selection order.
-        theta: Current angles of those generators, in radians.
+        theta: Current angles of the generators chosen so far, in radians.
         value_selected: Pool indices of the basis behind `eigenvalue`.
         value_theta: Angles of the basis behind `eigenvalue`.
         history: One [`AdaptRound`][nwqlib.algorithms.gcim.adapt_records.AdaptRound]
             per completed projected analysis.
         pencil: The [`ProjectedPencil`][nwqlib.algorithms.gcim.fixed_basis.ProjectedPencil]
             of the value basis, or None.
-        stop_reason: Why the run stopped. Scientific stops are
-            `gradient_norm_floor`, `flat_counter`, `residual_norm_threshold`,
-            `pool_exhausted`, `max_iterations`,
-            `optimization_evaluation_budget_exhausted`,
-            `no_usable_overlap_subspace` and `invalid_sampled_evidence`.
-            Under either growth, `constant_hamiltonian` means that the
-            Problem's operator is a multiple of the identity, whose energy is
-            the same on every state, so the run ends after the reference.
-            With `BoundedRitzGrowth` the other scientific stops are
-            `max_basis_size`, `max_iterations`, `flat_counter`,
-            `basis_depth_limit`, `parent_window_exhausted`,
-            `candidate_scans_exhausted`, `no_admissible_candidate`,
-            `noise_inconclusive` (with shots, no evaluated extension of the
-            last round passed the sampled eligibility rule, so the growth
-            ends on its current basis), `no_usable_overlap_subspace` without
-            shots and `invalid_sampled_evidence` with shots, all operational
-            limits rather than evidence of convergence. When a round finds
-            no extension to evaluate, `basis_depth_limit` takes precedence over
-            `parent_window_exhausted`, and that over
-            `candidate_scans_exhausted`, each describing only the examined
-            extensions ([`BoundedRitzGrowth`][nwqlib.algorithms.gcim.adapt.BoundedRitzGrowth]).
-            Execution states are `running`, `cancelled`, `not_started`,
-            `partial_observation` (data that a decision needs are missing or
-            unusable), `pending_preparation` and `pending_acquisition` (a
-            circuit preparation or a backend job has not finished),
-            `uncertain_preparation` (an upload or compilation may or may not
-            have completed), `uncertain_native_intent` (a recorded backend
-            submission may or may not have reached the backend),
-            `backend_failed` and `native_depth_refused` (the next circuit's
-            native two-qubit depth exceeds `ADAPT.max_2q_depth`
-            or is unavailable, so it was not submitted, and `pending` holds
-            the refusal, which names the circuit's experiment and preparation
-            record, the limit and the depth or why it is unavailable).
+        stop_reason: Why the run stopped. See `stop_reason` above.
         pending: Labels of queries or statuses that blocked further progress.
         optimizer_attempts: Number of optimizer invocations started.
         optimizer_rounds: Completed BFGS iterations over all invocations.
@@ -831,65 +899,41 @@ class ADAPTResult(Result):
             ([`GroupMoment`][nwqlib.algorithms.gcim.fixed_basis.GroupMoment]),
             at the positions of that basis, as in `FixedGCIMResult`. The
             first group's overlap moments and their covariance with H0
-            belong to the same counts. Empty otherwise.
+            belong to the same counts. It is empty otherwise.
         sampled_pair_variances: For a grouped run with shots, the pooled
             sample-mean variances and overlap–H0 covariance of each pair of
             the value basis
             ([`SampledPairVariance`][nwqlib.algorithms.gcim.fixed_basis.SampledPairVariance]).
-            Empty otherwise. `overlap_noise` summarizes the overlap part as an
+            It is empty otherwise. `overlap_noise` summarizes the overlap part
+            as an
             [`OverlapNoiseEstimate`][nwqlib.algorithms.gcim.fixed_basis.OverlapNoiseEstimate].
         pair_preparations: For a value basis whose pencil entries come from
-            joint states, computed exactly by quantum execution without shots
+            joint states, computed with exact readout by quantum execution
             or measured with grouped shots, the construction of the joint
             state of each off-diagonal pair
             ([`PairPreparation`][nwqlib.algorithms.gcim.fixed_basis.PairPreparation]).
-            Under `pair_preparation="vacuum_reference"` the pairs of the
-            reference have the route `"vacuum_reference"` and every other
-            pair the `"prefix"` route with its shared blocks. Under
-            `"vacuum_restore"` every pair, those of the reference included,
-            has the route `"vacuum_restore"`, whose circuit for the
-            reference is that of `"vacuum_reference"`. Each pair's vacuum
-            phase correction is determined by its recorded route, the pair's
-            generator chains and the Plan's pool, through the generator
-            circuits built for those chains or, after the Run is reopened,
-            the generator circuits restored with it.
-            Exact execution prepares joint states also when
-            `matrix_measurement="termwise"` is requested, because that choice
-            applies only to shots. Termwise measurement with shots prepares
-            no joint state, because its Hadamard tests place each Pauli term
-            between the two controlled preparations, so the field is then
-            empty. It is also empty for classical execution, for a Plan that
-            measures nothing and when `pencil` is None. A one-state value
-            basis has no off-diagonal pair.
+            See `pair_preparations` above.
         basis: With `BoundedRitzGrowth`, the chains of the basis so far in
             basis order, the reference `()` first. Each chain is a tuple of
-            `(pool index, theta)` items in the order they act. Empty
+            `(pool index, theta)` items in the order they act. It is empty
             otherwise.
         value_basis: With `BoundedRitzGrowth`, the chains of the basis
             behind `eigenvalue` and `pencil`, the first chains of `basis`.
-            Empty otherwise.
-        frontier_cursor: With `BoundedRitzGrowth`, `(parent position, next
-            pool index)` of each parent chain of the last examination, with
-            positions in `basis`. The pairs are in cyclic position order
-            ending with the parent of the last examined extension, after
-            which a later round continues the rotation. Empty otherwise.
+            It is empty otherwise.
+        frontier_cursor: With `BoundedRitzGrowth`,
+            `(parent position, next pool index)` of each parent chain of the
+            last examination, with positions in `basis`. The pairs are in
+            cyclic position order ending with the parent of the last examined
+            extension, after which a later round continues the rotation. It
+            is empty otherwise.
         shot_allocation: With `ADAPT.sampling`, the
             [`ShotAllocation`][nwqlib.algorithms.gcim.fixed_basis.ShotAllocation]
             of the pilot and main stages that measure the value basis again
             after its growth has stopped, decided once before the first
             main-stage measurement, with the shots of every grouped setting
             of that basis in its setting order, by pair, quadrature and
-            group. When that basis has no setting to measure, both stages
-            have zero shots, the per-setting lists are empty and
-            `effective_fraction` is `"not_applicable"`, while the shots of
-            the growth stay spent. Once the main stage has been analyzed,
-            `eigenvalue`, `pencil`, `group_moments`,
-            `sampled_pair_variances` and `contribution_ids` come from the
-            main-stage measurements alone, `group_moments` in the setting
-            order of the decision, while `history` keeps the analyses that
-            grew the basis. Loading the Result and
-            `result.analyze(...)` read the decision as saved. None without
-            `sampling` and before the decision.
+            group. It is None without `sampling` and before the decision.
+            See `shot_allocation` above.
         target_identification: Fixed statement of what the value does not establish.
     """
 
@@ -946,7 +990,8 @@ class ADAPTResult(Result):
         not change with `analyze(overlap_cutoff=...)`. Its `population` is
         `"main_after_pilot"` once `ADAPT.sampling` has measured the value basis
         again and that analysis has completed. Otherwise the moments are those of
-        the measurements that also chose the basis, `"adaptive_reuse"`.
+        the measurements that also chose the basis, and its `population` is
+        `"adaptive_reuse"`.
         """
         plan = self.plan
         if plan.execution != "quantum" or plan.shots is None:
@@ -1039,11 +1084,14 @@ class ADAPTResult(Result):
         `result.verify(checks=ProjectedVerificationOptions(...))` uses it.
 
         Returns:
-            diagnostics (ProjectedDiagnostics): Its `overlap`, `spectrum`,
-                `normalization` and `backward_error` are the pencil's
-                `overlap`, `overlap_eigenvalues`, `overlap_normalization_error`
-                and `projected_backward_error`, the last on the physical
-                pencil (H, S). All four are None when there is no pencil.
+            diagnostics (ProjectedDiagnostics): Four fields read from the
+                stored pencil, all None when there is no pencil:
+
+                - `overlap`: the pencil's `overlap`
+                - `spectrum`: its `overlap_eigenvalues`
+                - `normalization`: its `overlap_normalization_error`
+                - `backward_error`: its `projected_backward_error`, on the
+                  physical pencil (H, S)
         """
         from nwqlib.evidence.verification import ProjectedDiagnostics
 

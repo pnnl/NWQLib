@@ -1,14 +1,19 @@
-"""Scientific questions, output quantities, and optional accuracy requests."""
+"""Scientific questions, output quantities, and optional accuracy requests.
+
+The submodule `nwqlib.problems.oscillators` builds `LinearDynamics` Problems
+and energy outputs for passive networks of masses, springs, Maxwell arms and
+dashpots.
+"""
 
 from .records import (
-    Accuracy, ConstrainedOptimization, Eigenphase, Eigenproblem, Eigenvalue, Expectation, LinearDynamics,
+    Accuracy, ActiveSpaceProblem, ConstrainedOptimization, Eigenphase, Eigenproblem, Eigenvalue, Expectation, LinearDynamics,
     LinearSystem, NormalizedExpectation, NormSquared, Optimization,
     OptimizationCandidate, OutputRecord, ProblemRecord, QuadraticForm, Samples,
     Solution, SpectralEstimation, StateVector,
 )
 
 __all__ = [
-    "Accuracy", "ConstrainedOptimization", "Eigenphase", "Eigenproblem", "Eigenvalue", "Expectation",
+    "Accuracy", "ActiveSpaceProblem", "ConstrainedOptimization", "Eigenphase", "Eigenproblem", "Eigenvalue", "Expectation",
     "LinearDynamics", "LinearSystem", "NormalizedExpectation", "NormSquared",
     "Optimization", "OptimizationCandidate", "OutputRecord", "ProblemRecord",
     "QuadraticForm", "Samples", "Solution", "SpectralEstimation", "StateVector",

@@ -2,7 +2,13 @@
 
 `nwqlib.estimate` counts the qubits, gates, shots and memory of a planned quantum algorithm before any circuit is built. Each count carries a label that says whether it is exact, an upper bound, an estimate, conditional on a stated assumption, or unavailable.
 
-Use it to size a problem before running it. [Check device fit and run time](profiles.md) compares these counts with a machine, [Estimate fault-tolerant resources](fault-tolerant-resources.md) gives T counts and physical qubits of small compiled circuits, and the notebook [`examples/resource_estimation_at_scale.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/resource_estimation_at_scale.ipynb) plans QLS, LCHS, QPE and GCiM at 100 system qubits. [Defaults that change your results](ENGINEERING_CONSTANTS.md#defaults-that-change-your-results) lists the defaults that decide the size, accuracy or stopping point of a computation.
+Use it to size a problem before running it. For related tasks, see these pages and the notebook:
+
+- [Check device fit and run time](profiles.md) compares these counts with a machine.
+- [Estimate fault-tolerant resources](fault-tolerant-resources.md) gives T counts and physical qubits of small compiled circuits.
+- The notebook [`examples/resource_estimation_at_scale.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/resource_estimation_at_scale.ipynb) plans QLS (quantum linear system solver), LCHS (linear combination of Hamiltonian simulation), QPE and GCiM (the generator-coordinate-inspired method) at 100 system qubits.
+
+[Defaults that change your results](ENGINEERING_CONSTANTS.md#defaults-that-change-your-results) lists the defaults that decide the size, accuracy or stopping point of a computation.
 
 ## Count qubits, CX gates and shots {#count-qubits-cx-gates-and-shots}
 
@@ -41,7 +47,7 @@ for metric, location in [("logical_width", "logical_device"), ("cx", None),
     print(f"{metric:14}{count(quantity)!s:>9}  {quantity.interpretation}")
 ```
 
-Output:
+The loop prints:
 
 ```text
 logical_width         4  conditional
@@ -62,19 +68,29 @@ Replace `A`, `b`, the observable and `shots` with your own. The [QLS guide](algo
 
 ## Read the labels {#meaning-of-each-quantity}
 
-Each count is a `ResourceQuantity`. It holds the metric, its value with unit, conditions and the kind of support behind it (`fact`), the label (`interpretation`), the gate basis, the location, what exactly it counts (`population`) and the workflow stage (`lifecycle`), which is `planned` for every count of an estimate.
+Each count is a `ResourceQuantity`. It holds these parts:
+
+- the metric
+- its value with unit, conditions and the kind of support behind it (`fact`)
+- the label (`interpretation`)
+- the gate basis
+- the location
+- what exactly it counts (`population`)
+- the workflow stage (`lifecycle`), which is `planned` for every count of an estimate
+
+The label takes one of these values:
 
 | Label | Meaning |
 | --- | --- |
 | `exact` | An exact count. It is only as strong as the rules it came from, so an exact count from an asserted rule remains an assertion. |
 | `upper_bound` | The true count is at most this value, with the same caveat as `exact`. |
-| `estimate` | Derived from observed data, an empirical prediction or a numerical estimate, such as the synthesis model in the example above. |
+| `estimate` | Derived from observed data, an empirical prediction or a numerical estimate, such as the synthesis model in the [QLS example](#count-qubits-cx-gates-and-shots). |
 | `conditional` | Holds only under a stated assumption, such as shots run one after another. |
 | `unavailable` | The count cannot be determined from the construction's declared costs. `fact.reason` names what is missing. |
 
-An unavailable count is never replaced by zero, because a zero would present an incomplete estimate as a cheap and complete one. A missing gate, synthesis, workspace or probability rule each keeps its own reason, except in the estimate of a Plan whose experiments are query templates, described in the last case below, where every unavailable count gives the reason of the templates instead.
+An unavailable count is never replaced by zero, because a zero would present an incomplete estimate as a cheap and complete one. A missing gate, synthesis, workspace or probability rule each keeps its own reason. The exception is the estimate of a Plan whose experiments are query templates, where every unavailable count gives the reason of the templates instead ([Plans of query templates](#plans-of-query-templates)).
 
-`print(quantity)` shows the value, unit, label, basis, what is counted and the conditions the value depends on, and `print(workload)` shows every count. Neither recomputes anything:
+`print(quantity)` shows the value, unit, label, basis, what is counted and the conditions the value depends on. `print(workload)` shows every count. Neither recomputes anything:
 
 ```python
 print(workload.quantity("logical_width", location="logical_device"))
@@ -87,20 +103,33 @@ logical_width at logical_device: 4 count [conditional]
   conditions: independent acquisitions share workspace only under the required serial schedule
 ```
 
-A reported peak width or memory assumes that the circuit executions of a measurement batch, every shot of every circuit, run one after another and reuse the same qubits and memory. Provider jobs are a separate count, and one job can run many shots. With the default `ResourceContext(batch_schedule="unspecified")`, such a peak is `conditional` and has `required_schedule="serial_acquisitions"`, so it is not an unconditional fit. `ResourceContext(basis="cx", batch_schedule="serial")` declares that schedule. The width above then reads `4 count [exact]`, and the required schedule stays recorded for execution to follow. Peaks of data that stay in memory for the whole workload, and a single circuit run once, carry no schedule condition.
+### Peaks and the serial schedule
 
-For exact arithmetic, read `fact.value`, a `Rational` (`numerator`, `denominator`) or a `Float64` (`value`). A symbolic count names a formula in `workload.expressions` (`fact.symbol`), and an unavailable count has no value. Counts are real and nonnegative. Exact counts are integers, except `expected_operations`, and estimates and upper bounds may be fractional.
+A reported peak width or memory assumes that the circuit executions of a measurement batch, every shot of every circuit, run one after another and reuse the same qubits and memory. Provider jobs are a separate count, and one job can run many shots. With the default `ResourceContext(batch_schedule="unspecified")`, such a peak is `conditional` and has `required_schedule="serial_acquisitions"`, so it is not an unconditional fit.
+
+`ResourceContext(basis="cx", batch_schedule="serial")` declares that schedule. The `logical_width` printed above then reads `4 count [exact]`, and the required schedule stays recorded for execution to follow. Peaks of data that stay in memory for the whole workload, and a single circuit run once, carry no schedule condition.
+
+### Numeric values and common cases
+
+For exact arithmetic, read `fact.value`, a `Rational` (`numerator`, `denominator`) or a `Float64` (`value`). A symbolic count names a formula in `workload.expressions` (`fact.symbol`), and an unavailable count has no value. Counts are real and nonnegative. Exact counts are integers, except `expected_operations`. Estimates and upper bounds may be fractional.
 
 Labels arise in these common cases:
 
 - A branch contributes the larger of its alternatives, so the count becomes an upper bound, unless every alternative has the same exact count, which stays exact. NWQLib infers no branch probability and no expected number of rounds.
-- `logical_depth`, `t_depth` and `non_clifford_depth` read the order of the Program as a serial schedule, so each is an upper bound on the depth of the circuit. Two gates on separate qubits count as two steps, except inside an explicit `Parallel`.
+- `logical_depth`, `t_depth` and `non_clifford_depth` read the order of the [`Program`](glossary.md#program) as a serial schedule, so each is an upper bound on the depth of the circuit. Two gates on separate qubits count as two steps, except inside an explicit `Parallel`.
 - A memory peak built from declared `Workspace` bytes is an `estimate`, because a declaration is not an observed allocation.
-- `adaptive_rounds` and `classical_work` count the `AdaptiveLoop` rounds and classical stages that the Program declares, as `population` says. A Method's controller and analysis outside the Program are not counted, so an RWPE Plan reports zero for both although a classical update follows each measured bit. Its `settings`, `shots` and CX count do cover all `max_steps` measured circuits. T, depth and arbitrary-rotation counts stay unavailable, because the feedback angles are not known before running.
+- `adaptive_rounds` and `classical_work` count the `AdaptiveLoop` rounds and classical stages that the `Program` declares, as `population` says. A Method's iteration code and analysis outside the `Program` are not counted, so an RWPE (random-walk phase estimation) Plan reports zero for both although a classical update follows each measured bit. Its `settings`, `shots` and CX count do cover all `max_steps` measured circuits. T, depth and arbitrary-rotation counts stay unavailable, because the feedback angles are not known before running.
 - An adaptive method's per-round cost stays unavailable unless an explicit `resource_envelope` of its adaptive loop (`nwqlib.ir.AdaptiveLoop`) asserts a uniform bound per round over the history. The work and workspace of its decision rule stay separate missing costs.
 - `expected_operations` needs a probability model and stays unavailable without one.
 - In a batch with a parameter range, a cost that changes along the range stays unavailable, and a cost that does not change is multiplied by the number of points. NWQLib does not enumerate the range.
-- The experiments of an ADAPT Plan, or of a FixedGCIM or QFD Plan with `sampling=PencilSampling(...)`, are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim.md#pilot-and-main-shot-allocation) chooses its main-stage shots from its pilot, so the experiments alone are not the workload of a Run. For a Plan of query templates, `nwqlib.estimate(plan)` reports a count as zero only when no query can contribute to it. Every other count is unavailable with the one reason that `plan.method.query_catalog_reason()` returns, which replaces the reason the count would otherwise have, except that the setting declarations and repetitions of a measurement batch at the root of the planned construction keep their values. Width and memory peaks describe the templates at their declared parameter values. [ADAPT queries](algorithms/gcim.md#adapt-queries) shows how to estimate one query from its preparation record.
+
+### Plans of query templates
+
+The experiments of an ADAPT-GCiM Plan, or of a `FixedGCIM` or QFD Plan with `sampling=PencilSampling(...)`, are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim.md#pilot-and-main-shot-allocation) chooses its main-stage shots from its pilot, so the experiments alone are not the workload of a Run.
+
+For a Plan of query templates, `nwqlib.estimate(plan)` reports a count as zero only when no query can contribute to it. Every other count is unavailable with the one reason that `plan.method.query_catalog_reason()` returns, which replaces the reason the count would otherwise have. The exception is the setting declarations and repetitions of a measurement batch at the root of the planned construction, which keep their values. Width and memory peaks describe the templates at their declared parameter values.
+
+[ADAPT queries](algorithms/gcim.md#adapt-queries) shows how to estimate one query from its preparation record.
 
 ## Choose the location of a count {#choose-the-location-of-a-count}
 
@@ -115,41 +144,79 @@ Each register of a `Program`, NWQLib's description of a circuit as named steps, 
 
 ## Choose the gate basis {#selected-laws-and-logical-bases}
 
-`ResourceContext(basis=...)` chooses which gate counts the estimate answers. The bases are `selected_logical` (the default, which counts the planned construction's own operations), `cx`, `clifford_t` and `toffoli`. They are alternative questions about one construction, and counts in different bases are never converted into or added to each other. In the example above, CX is unavailable in the default basis and is an estimate in `basis="cx"`.
+`ResourceContext(basis=...)` chooses which gate counts the estimate answers. The bases are `selected_logical` (the default, which counts the planned construction's own operations), `cx`, `clifford_t` and `toffoli`. They are alternative questions about one construction, and counts in different bases are never converted into or added to each other. In the [QLS example](#count-qubits-cx-gates-and-shots), CX is unavailable in the default basis and is an estimate in `basis="cx"`.
 
 A CX count is a formula or an estimate from the rules of the planned blocks. It is not a count of gates in a built circuit and does not include hardware routing. A block without a CX rule leaves the total unavailable, and a CX bound supplies no T, rotation, depth or workspace counts. The [source map](#source-map) lists the published counts behind these rules.
 
 A Toffoli count and a T decomposition are alternative bases, and neither is converted into the other. An arbitrary rotation gets no fixed T count without its synthesis precision (`precision=`) and synthesis rule (`synthesis=`). With `synthesis=TYPICAL_ROTATION_SYNTHESIS` in the `clifford_t` basis, an arbitrary phase on one qubit of a block's gate list gets the leading-term estimate `ceil(3*log2(1/precision))` T gates ([Estimate fault-tolerant resources](fault-tolerant-resources.md#project-a-resource-estimate-without-compiling)). A fault-tolerant cost rule can give a conditional estimate for a block without an executable circuit.
 
-A one-qubit phase is classified by its recorded angle. An angle of 0, ±pi/2, ±pi, ±3pi/2 or ±2pi is a Clifford gate, and ±pi/4 is a T or T-inverse gate. The comparison is exact, so an angle near these values stays an arbitrary rotation. For example, a controlled preparation of `[i, 0]` is an S gate on its control, with zero non-Clifford depth.
+A one-qubit phase is classified by its recorded angle. An angle of 0, ±pi/2, ±pi, ±3pi/2 or ±2pi is a Clifford gate, and ±pi/4 is a T or T-inverse gate. The comparison is exact, so an angle near these values stays an arbitrary rotation.
+
+For example, a controlled preparation of `[i, 0]` is an S gate on its control, with zero non-Clifford depth.
 
 ## Count shots, settings and exact evaluations {#count-shots-settings-and-exact-evaluations}
 
-Methods measure through measurement batches (`nwqlib.ir.MeasurementBatch`). A batch runs its body, the circuit it repeats, under one or more settings. A setting is one experiment point with a label and parameter values, such as one measurement basis. Settings are independent experiments, and the batch's `repetitions` sets how many times each one runs. A terminal batch measures its settings. Its readout kind (`observation_kind`) is `counts` for sampled shots, `pauli_expectation` or `probabilities` for exact statistics, `trajectory` for one exact evaluation of the body read at its observation points, `estimated_observable` for a provider's estimate, whose shots stay unavailable, or `None` when unknown. The kinds `pauli_expectation`, `probabilities` and `trajectory` are exact readout, which a simulator computes without shot sampling, subject to numerical rounding. An outer batch repeats the batches inside it. Repetitions multiply the work of the batch body, and unknown repetitions leave the work unknown.
+Methods measure through measurement batches (`nwqlib.ir.MeasurementBatch`). These terms describe a batch:
+
+- A batch runs its body, the circuit it repeats, under one or more settings.
+- A setting is one experiment point with a label and parameter values, such as one measurement basis. Settings are independent experiments.
+- The batch's `repetitions` sets how many times each setting runs. Repetitions multiply the work of the batch body, and unknown repetitions leave the work unknown.
+- An outer batch repeats the batches inside it.
+- A terminal batch measures its settings.
+
+The readout kind (`observation_kind`) of a terminal batch takes these values:
+
+| `observation_kind` | Readout |
+| --- | --- |
+| `counts` | Sampled shots |
+| `pauli_expectation` or `probabilities` | Exact statistics |
+| `trajectory` | One exact evaluation of the body, read at its observation points |
+| `estimated_observable` | A provider's estimate, whose shots stay unavailable |
+| `None` | Unknown |
+
+The kinds `pauli_expectation`, `probabilities` and `trajectory` are exact readout, which a simulator computes without shot sampling, subject to numerical rounding.
+
+### Readout counts
+
+The estimate reports these readout counts:
 
 | Count | What it counts |
 | --- | --- |
 | `shots` | Sampled shots of terminal settings with `counts` readout. Exact readout adds none. |
-| `exact_evaluations` | Exact statistics of terminal settings with `pauli_expectation`, `probabilities` or `trajectory` readout. One grouped request is one evaluation, however many labels or bins it returns. A nonempty trajectory counts one evaluation of its body, and its readout points are counted separately. An empty request has no readout. Counts readout adds none. |
-| `settings` | Visits to terminal settings. A terminal batch's own repetitions do not multiply this count, while outer repetitions and `Repeat` do. A visited setting with zero repetitions counts one visit and no readout work. An outer batch with zero repetitions visits nothing. |
-| `unique_settings` | Distinct terminal settings that may be reached, identified by definition, setting and parameter values. Repeated references add nothing. Two different circuit definitions count twice even if they are equivalent. |
+| `exact_evaluations` | Exact statistics of terminal settings with `pauli_expectation`, `probabilities` or `trajectory` readout. A `counts` readout adds none. |
+| `settings` | Visits to terminal settings. |
+| `unique_settings` | Distinct terminal settings that may be reached, identified by definition, setting and parameter values. |
 | `root_setting_declarations` | Settings declared by a `Program` whose root is a measurement batch. Absent for other roots. |
 | `root_repetitions` | Repetitions of that root batch's body, before the readout counts of the batches inside it. |
 
-A QHD plan with `execution="quantum"` uses one measurement setting named `qhd`. A counts measurement with `S` repetitions counts `S` shots, one setting and zero exact evaluations. An exact probability or amplitude readout counts zero shots, one setting and one exact evaluation. A readout that keeps the state amplitudes takes its size from the experiment's declaration of those amplitudes.
+**`exact_evaluations`.** One grouped request is one evaluation, however many labels or bins it returns. A nonempty trajectory counts one evaluation of its body, and its readout points are counted separately. An empty request has no readout.
 
-For example, an outer batch with one setting repeats, three times, an inner batch with two settings of two shots each. The estimate reports 12 shots, 6 setting visits, 2 distinct settings, 1 root setting declaration and 3 root repetitions. Steps in sequence and `Repeat` pass these readout counts on to the enclosing `Program`. With exact readout and one repetition per inner setting instead, it reports 0 shots and 6 exact evaluations. Unknown values propagate as follows:
+**`settings`.** A terminal batch's own repetitions do not multiply this count, while outer repetitions and `Repeat` do. A visited setting with zero repetitions counts one visit and no readout work. An outer batch with zero repetitions visits nothing.
+
+**`unique_settings`.** Repeated references add nothing. Two different circuit definitions count twice even if they are equivalent.
+
+A QHD (quantum Hamiltonian descent) plan with `execution="quantum"` uses one measurement setting named `qhd`. A `counts` measurement with `S` repetitions counts `S` shots, one setting and zero exact evaluations. An exact probability or amplitude readout counts zero shots, one setting and one exact evaluation. A readout that keeps the state amplitudes takes its size from the experiment's declaration of those amplitudes.
+
+For example, an outer batch with one setting repeats, three times, an inner batch with two settings of two shots each. The estimate reports 12 shots, 6 setting visits, 2 distinct settings, 1 root setting declaration and 3 root repetitions. With exact readout and one repetition per inner setting instead, it reports 0 shots and 6 exact evaluations.
+
+Steps in sequence and `Repeat` pass these readout counts on to the enclosing `Program`. Unknown values propagate as follows:
 
 - Unknown inner repetitions never become exactly counted outer readouts.
-- A known readout kind proves the other count exactly zero, even when the repetitions are unknown.
+- A known readout kind proves the other of `shots` and `exact_evaluations` exactly zero, even when the repetitions are unknown.
 - An unknown readout kind with positive repetitions still counts the work of the body but leaves both readout counts unknown.
 - Zero repetitions give zero work.
 - Distinct settings across a parameter range of an outer batch stay unknown, and no range is enumerated.
 - An unresolved control or repetition can make `unique_settings` an upper bound.
 
-These are the declared readout counts. They are not simulator trajectories, hardware-independent state-evolution counts or accuracy guarantees. A plan with no measurement batch, such as the default QLS or LCHS plan that reads exact amplitudes, reports zero shots, settings and exact evaluations because it declares no terminal measurement, not because running it is free. Building the circuit makes one body per batch, so `counts` with four repetitions is one body submitted with four shots, not four bodies submitted four times each. A `Repeat` step still repeats operations inside that body. Execution checks the measurement requirements and does not substitute 1 for an unknown count.
+### Declared counts and built circuits
 
-A gate count or depth of a circuit describes one prepared circuit, while the estimate multiplies gate counts by the repetitions. Depths over several repetitions or settings are summed as if every circuit ran after the previous one, which gives an upper bound on the serial workload. It is not the depth of one circuit and does not claim that the independent jobs depend on each other. An exact evaluation has zero sampled shots and does not fix how many repetitions hardware would need, so a hardware cost that needs that number can stay unknown with a reason.
+The readout counts of the estimate are declared counts. They are not simulator trajectories, hardware-independent state-evolution counts or accuracy guarantees. A plan with no measurement batch, such as the default QLS or LCHS plan that reads exact amplitudes, reports zero shots, settings and exact evaluations because it declares no terminal measurement, not because running it is free.
+
+Building the circuit makes one body per batch, so `counts` with four repetitions is one body submitted with four shots, not four bodies submitted four times each. A `Repeat` step still repeats operations inside that body. Execution checks the measurement requirements and does not substitute 1 for an unknown count.
+
+A gate count or depth of a circuit describes one prepared circuit, while the estimate multiplies gate counts by the repetitions. Depths over several repetitions or settings are summed as if every circuit ran after the previous one, which gives an upper bound on the serial workload. This summed depth is not the depth of one circuit and does not claim that the independent jobs depend on each other.
+
+An exact evaluation has zero sampled shots and does not fix how many repetitions hardware would need, so a hardware cost that needs that number can stay unknown with a reason.
 
 ## Count memory and resident data {#count-memory-and-resident-data}
 
@@ -174,7 +241,7 @@ The JSON keeps every count with its conditions and sources. The schema version a
 
 ## Inspect a prepared circuit {#explicit-native-inspection}
 
-`inspect_resources` counts the operations and depth of a circuit that `prepare` has built. Preparing uses Aer (`nwqlib[aer]`) and runs nothing. Continuing the example above:
+`inspect_resources` counts the operations and depth of a circuit that `prepare` has built. Preparing uses Aer (`nwqlib[aer]`) and runs nothing. This code continues the [QLS example](#count-qubits-cx-gates-and-shots):
 
 ```python
 from nwqlib import prepare
@@ -202,11 +269,13 @@ Inspection reads the existing circuit and names it by its content hash. It submi
 
 - `operations` maps each top-level operation name to its count. Measurements, resets, barriers, simulator saves, `Clifford` objects and user-defined gates are listed under their own names. A composite gate or control-flow operation counts once, and its definition or body is not expanded, so `cx` counts only top-level entries with that name.
 - `total_operations`, `num_qubits`, `num_clbits` and `depth` describe the same circuit. `depth` is Qiskit's default circuit depth, which skips directives such as barriers and simulator saves.
-- `circuit` names what was counted, `basis` the gate basis and `compiler` the Qiskit version and the resolved options of a transpiled copy, or `None`.
+- `circuit` names what was counted.
+- `basis` names the gate basis.
+- `compiler` gives the Qiskit version and the resolved options of a transpiled copy, or `None`.
 
-Nonempty `transpile_options` compiles one separate copy and counts that. The original circuit and readout stay unchanged. Simulator saves are removed from the copy before compiling, so its counts have no save entries. These observed counts are distinct from the formulas of the estimate, from representative samples and from physical models.
+Nonempty `transpile_options` compiles one separate copy and counts that. The original circuit and readout stay unchanged. Simulator saves are removed from the copy before compiling, so its counts have no save entries. The observed counts of inspection are distinct from the formulas of the estimate, from representative samples and from physical models.
 
-`prepared.circuits` creates independent copies of every circuit, and `prepared.circuit(index)` copies one. Use the indexed inspection above to count without those copies.
+`prepared.circuits` creates independent copies of every circuit, and `prepared.circuit(index)` copies one. Use indexed `inspect_resources` calls to count without those copies.
 
 `max_bytes` bounds the known bytes of the options, the operation counts and the circuit copy, and its default `None` uses the physical memory of the computer. Options must be finite scalars, lists or dictionaries without cycles, nested at most 64 deep. This limit does not bound the compiler workspace, the data Qiskit already holds or the process memory, which stay unknown.
 
@@ -215,7 +284,7 @@ Nonempty `transpile_options` compiles one separate copy and counts that. The ori
 <a id="fold-a-selected-construction"></a>
 <a id="composition-stored-structure-and-lifetimes"></a>
 
-How the estimator matches declared costs to a block and its resource context, how it combines sequences, parallel steps, repetitions and register lifetimes, how it sets aside readout bytes and how it limits its own work is described in [Resource estimate bookkeeping](development/execution.md#resource-estimate-bookkeeping).
+[Resource estimate bookkeeping](development/execution.md#resource-estimate-bookkeeping) describes how the estimator matches declared costs to a block and its resource context, how it combines sequences, parallel steps, repetitions and register lifetimes, how it sets aside readout bytes and how it limits its own work.
 
 ## Source map
 
@@ -223,12 +292,27 @@ NWQLib's own counting rules (how counts combine, how unknowns propagate, readout
 
 | Relation | Source | Location | Code |
 | --- | --- | --- | --- |
-| A uniformly controlled rotation with k >= 1 controls uses 2^k CX and the k = 0 rotation uses none, so a direct preparation tree uses 2^n-2 CX | Mottonen et al., quant-ph/0407010v1 | Sec. II, p. 2, and Sec. III, Eq. (7), p. 3 | `_preparation_laws.direct_preparation_cx_bound` |
-| A diagonal on m qubits uses 2^m-2 CX and 2^m-1 Rz rotations | Shende, Bullock and Markov, quant-ph/0406176v5 | Theorems 7 and 8, pp. 10-11 | `_preparation_laws.direct_preparation_cx_bound`, `blocks.selection.signed_pauli_cx_bound` |
-| One added control costs at most 2 CX per one-qubit gate | Shende, Bullock and Markov, quant-ph/0406176v5 | Sec. 3.1, p. 9 | `_preparation_laws.direct_preparation_controlled_cx_bound`, `blocks.selection.signed_pauli_cx_bound` |
-| One added control turns a CX into a Toffoli, which costs 6 CX and one-qubit gates. No circuit of CX and one-qubit gates implements the Toffoli with fewer CX, even with ancillas | Shende and Markov, arXiv:0803.2316v1, reproducing the textbook circuit of Nielsen and Chuang (2000, ISBN 978-0-521-63503-5) | Fig. 1 and Theorem 1, p. 3 | Same code |
-| A uniformly controlled one-qubit gate with a controls and its completion diagonal use 3(2^a-1) CX. The core of 2^a one-qubit gates is exact up to a diagonal and uses 2^a-1 CX, and that diagonal on a+1 qubits uses 2^(a+1)-2 | Bergholm, Vartiainen, Mottonen and Salomaa, quant-ph/0410066v2, for the core, and the diagonal row above. Qiskit `UCGate` with `up_to_diagonal=False` implements both and gives exactly this count in Qiskit 2.6.0 for a = 1 to 4 | Sec. III, pp. 3-4, and Fig. 6(a), p. 5 | `blocks.selection.signed_pauli_cx_bound` |
+| A uniformly controlled rotation with k >= 1 controls uses 2^k CX and the k = 0 rotation uses none, so a direct preparation tree uses 2^n-2 CX | [Möttönen et al. (2005)](https://arxiv.org/abs/quant-ph/0407010v1) | Sec. II, p. 2, and Sec. III, Eq. (7), p. 3 | `_preparation_laws.direct_preparation_cx_bound` |
+| A diagonal on m qubits uses 2^m-2 CX and 2^m-1 Rz rotations | [Shende et al. (2006)](https://arxiv.org/abs/quant-ph/0406176v5) | Theorems 7 and 8, pp. 10-11 | `_preparation_laws.direct_preparation_cx_bound`, `blocks.selection.signed_pauli_cx_bound` |
+| One added control costs at most 2 CX per one-qubit gate | [Shende et al. (2006)](https://arxiv.org/abs/quant-ph/0406176v5) | Sec. 3.1, p. 9 | `_preparation_laws.direct_preparation_controlled_cx_bound`, `blocks.selection.signed_pauli_cx_bound` |
+| One added control turns a CX into a Toffoli, which costs 6 CX and one-qubit gates. No circuit of CX and one-qubit gates implements the Toffoli with fewer CX, even with ancillas | [Shende and Markov (2009)](https://arxiv.org/abs/0803.2316v1), reproducing the textbook circuit of [Nielsen and Chuang (2000)](https://assets.cambridge.org/97805216/35035/frontmatter/9780521635035_frontmatter.pdf) | [Shende and Markov (2009)](https://arxiv.org/abs/0803.2316v1), Fig. 1 and Theorem 1, p. 3 | Same code |
+| A uniformly controlled one-qubit gate with a controls and its completion diagonal use 3(2^a-1) CX. The core of 2^a one-qubit gates is exact up to a diagonal and uses 2^a-1 CX, and that diagonal on a+1 qubits uses 2^(a+1)-2 | [Bergholm et al. (2005)](https://arxiv.org/abs/quant-ph/0410066v2) for the core, and the diagonal row of this table. Qiskit `UCGate` with `up_to_diagonal=False` implements both and gives exactly this count in Qiskit 2.6.0 for a = 1 to 4 | Sec. III, pp. 3-4, and Fig. 6(a), p. 5 | `blocks.selection.signed_pauli_cx_bound` |
 | Signed Pauli SELECT uses at most 3q(L-1)+max(0,L-2) CX, with L = 2^a labels | NWQLib derivation from the rows above | Docstring of the code | `blocks.selection.signed_pauli_cx_bound` |
 | Pauli readout basis uses the SELECT bound without the sign diagonal | NWQLib derivation | Docstring of the code | `blocks.selection.pauli_readout_cx_bound` |
 | Controlled direct PREP bound | NWQLib derivation | ENGINEERING_CONSTANTS.md, "Controlled direct PREP slot bound" | `_preparation_laws.direct_preparation_controlled_cx_bound` |
-| Gate positions of the uniform superposition over M contiguous basis states. For M that is not a power of two, M = sum of 2^(l_j) over j = 0..k with l_0 < ... < l_k and k >= 1, and the preparation uses one RY, k X, l_0 H, l_k-l_0 open controlled H and k-1 open controlled RY, where a controlled H needs one CX and a controlled RY two. For M = 2^r, the preparation uses r H gates | Shukla and Vedula, arXiv:2306.11747v2, which Qiskit `UniformSuperpositionGate` implements. The per-gate expansions (two H and four phase gates around the CX of a controlled H, two RY with the two CX of a controlled RY, two X per open control) are Qiskit 2.6.0's gate definitions | Algorithm 1 (p. 4), gate counts in Sec. 2.5 (p. 14) and CX constructions in Fig. 6 (pp. 15-16) | `_preparation_laws._uniform_superposition_gate_slots` |
+| Gate positions of the uniform superposition over M contiguous basis states. Details in the note below the table | [Shukla and Vedula (2024)](https://arxiv.org/abs/2306.11747v2), which Qiskit `UniformSuperpositionGate` implements, and Qiskit 2.6.0's gate definitions | Algorithm 1 (p. 4), gate counts in Sec. 2.5 (p. 14) and CX constructions in Fig. 6 (pp. 15-16) | `_preparation_laws._uniform_superposition_gate_slots` |
+
+**Uniform superposition.** Relation: For M that is not a power of two, M = sum of 2^(l_j) over j = 0..k with l_0 < ... < l_k and k >= 1. The preparation then uses one RY, k X, l_0 H, l_k-l_0 open controlled H and k-1 open controlled RY, where a controlled H needs one CX and a controlled RY two. For M = 2^r, the preparation uses r H gates.
+
+Source: The per-gate expansions (two H and four phase gates around the CX of a controlled H, two RY with the two CX of a controlled RY, two X per open control) are Qiskit 2.6.0's gate definitions.
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- Bergholm, V., Vartiainen, J. J., Möttönen, M., & Salomaa, M. M. (2005). Quantum circuits with uniformly controlled one-qubit gates. Physical Review A, 71, 052330. [arXiv:quant-ph/0410066v2](https://arxiv.org/abs/quant-ph/0410066v2)
+- Möttönen, M., Vartiainen, J. J., Bergholm, V., & Salomaa, M. M. (2005). Transformation of quantum states using uniformly controlled rotations. Quantum Information and Computation, 5, 467. [arXiv:quant-ph/0407010v1](https://arxiv.org/abs/quant-ph/0407010v1)
+- Nielsen, M. A., & Chuang, I. L. (2000). Quantum computation and quantum information. Cambridge University Press. [ISBN 978-0-521-63503-5](https://assets.cambridge.org/97805216/35035/frontmatter/9780521635035_frontmatter.pdf).
+- Shende, V. V., & Markov, I. L. (2009). On the CNOT-cost of TOFFOLI gates. Quantum Information and Computation, 9, 461–486. [arXiv:0803.2316v1](https://arxiv.org/abs/0803.2316v1)
+- Shende, V. V., Bullock, S. S., & Markov, I. L. (2006). Synthesis of quantum-logic circuits. IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems, 25, 1000–1010. [arXiv:quant-ph/0406176v5](https://arxiv.org/abs/quant-ph/0406176v5) [doi:10.1109/TCAD.2005.855930](https://doi.org/10.1109/TCAD.2005.855930)
+- Shukla, A., & Vedula, P. (2024). An efficient quantum algorithm for preparation of uniform quantum superposition states. Quantum Information Processing, 23, 38. [arXiv:2306.11747v2](https://arxiv.org/abs/2306.11747v2) [doi:10.1007/s11128-024-04258-4](https://doi.org/10.1007/s11128-024-04258-4)

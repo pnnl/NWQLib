@@ -27,25 +27,28 @@ def parse_xacc(text: str, *, num_modes: int, coefficient_cutoff: float = 0.0) ->
     Each nonblank line is ``(real,imag) p^ q ... +``, and the trailing ``+``
     is optional. Operators multiply in their literal written order, ``^``
     denotes creation, and a line without operators is a scalar. Decimal and
-    scientific notation are supported. At most four ladder operators per term
-    are supported, keeping normal ordering and Jordan-Wigner (JW) expansion
-    bounded per term.
+    scientific notation are supported. UTF-8 text may have an initial
+    byte-order mark. At most four ladder operators per term are supported,
+    keeping normal ordering and Jordan-Wigner (JW) expansion bounded per term.
 
     Coefficients already include all prefactors. No symmetry completion,
-    Hermitian projection, spin reordering, or extra factors are applied.
+    Hermitian projection, spin reordering, or extra factors are applied. The
+    identity includes all mapped contributions, not only the file scalar.
+
+    Only exactly zero accumulated coefficients are removed by default. An
+    explicit nonnegative ``coefficient_cutoff`` removes final Pauli
+    coefficients of magnitude at most that absolute cutoff, after stable
+    merging. It never prunes individual input or normal-order terms.
+
     Cross-input sums use real/imaginary ``math.fsum`` at both normal-order and
-    Pauli merging stages. Only exactly zero accumulated coefficients are
-    removed by default. An explicit nonnegative ``coefficient_cutoff`` removes
-    final Pauli coefficients of magnitude at most that absolute cutoff, after
-    stable merging, and it never prunes individual input or normal-order terms.
-    Individual coefficients and bounded products use float64 arithmetic.
-    The identity includes all mapped contributions, not only the file scalar.
+    Pauli merging stages. Individual coefficients and bounded products use
+    float64 arithmetic.
 
     Mode ``j`` maps to qubit ``j`` (rightmost Pauli character for mode zero).
     The required positive ``num_modes`` bounds every written index before JW
     expansion and supplies padding. The caller supplies it as a bound on the
-    input, and it is not a local-simulation limit. UTF-8 text may have an
-    initial byte-order mark.
+    input. It is not a local-simulation limit.
+
     The caller supplies the electron count, spin ordering and reference
     occupations separately, because none of them can be inferred from this
     syntax.

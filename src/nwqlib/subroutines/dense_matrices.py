@@ -1,4 +1,12 @@
-"""Dense matrices of the QLS shortcut (projector complement, Dalzell augmentation), without circuit imports."""
+"""Dense matrices of the QLS shortcut (projector complement, Dalzell augmentation), without circuit imports.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Dalzell, A. M. (2024). A shortcut to an optimal quantum linear system solver.
+    arXiv:2406.12086v2
+"""
 
 from typing import Any
 import numpy as np
@@ -7,9 +15,9 @@ import numpy as np
 def projector_complement_matrix(state: Any, *, dimension: int | None = None) -> np.ndarray:
     """Return the projector `I - |state><state|` onto the complement of a state, as a dense matrix.
 
-    The QLS shortcut forms `G_t = Q_{b'} A_t` with `Q_b = I - b b^dagger`
-    (Dalzell, arXiv:2406.12086v2, Eqs. (2) and (11)). The input is
-    normalized here, and a larger `dimension` zero-pads it.
+    The Dalzell kernel shortcut forms `G_t = Q_{b'} A_t` with
+    `Q_b = I - b b^dagger` (Dalzell (2024), Eqs. (2) and (11)). This function
+    normalizes the input, and a larger `dimension` zero-pads it.
 
     Args:
         state (array_like): Nonzero state vector.

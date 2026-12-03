@@ -442,6 +442,97 @@ def test_parameter_calls_keep_distinct_action_and_only_recent_native_specializat
     assert _held_bytes(run) == 0
 
 
+def test_a_composite_counts_as_held_only_the_child_gates_of_its_own_previous_call(monkeypatch):
+    """Two composites call one rotation at angles .25 and 1.0, so they need two gate definitions.
+
+    The memory check of each circuit must charge the definitions that lowering
+    then builds, which the rotation's constructor counts. Integer Program
+    parameters choose the composites through Repeat counts of zero or one: the
+    left one, the right one twice, then both.
+    """
+    from qiskit import QuantumCircuit
+    import nwqlib
+    from nwqlib import _prepared_execution as execution
+    from nwqlib.algorithms.expectation import ExpectationMethod
+    from nwqlib.blocks import BlockSemantics, SelectedDefinition, StructuredCall
+    from nwqlib.blocks.selection import SelectedBlock
+    from nwqlib.core import Basis, Source
+    from nwqlib.core.planning import Experiment, ObservationSpec, RuntimeOptions
+    from nwqlib.ir import BlockSignature, QuantumPort
+    from nwqlib._prepared_execution import Run, prepare_experiment
+
+    source = Source(name="test.rz", version="1", domain="one-qubit rotation", reference="Rz(theta)")
+    rotation = SelectedDefinition(signature=BlockSignature(name="rotation", target=source,
+        quantum=(QuantumPort(name="q", width=1),), parameters=(Parameter(name="theta", domain="real"),)),
+        semantics=BlockSemantics(kind="unknown", input=None,
+            basis=Basis(identity="computational", dimension=2, ordering="q0 rightmost"),
+            relation="Rz(theta)", input_projector="identity", output_projector="identity",
+            success="deterministic", workspace=0, restoration="none", epsilon=None,
+            approximation_metric="operator norm", approximation_evidence="native roundoff unknown",
+            inverse_legal=False, control_legal=False, phase="Qiskit Rz phase kept"),
+        implementation=source, choice="Rz", decomposition=None, cost_law=None,
+        cost_context="one rotation", construction_work=1)
+    built = []
+
+    def build(selected, arguments, method_context):
+        built.append(dict(arguments)["theta"])
+        circuit = QuantumCircuit(1)
+        circuit.rz(dict(arguments)["theta"], 0)
+        return circuit
+
+    child = SelectedBlock.bind(rotation, constructor=build, native_bytes=500, definition_bytes=1000)
+
+    def composite(name, angle):
+        def calls(block, arguments, method_context):
+            yield 0, (("theta", angle),), (0,)
+        record = rotation.revise(signature=rotation.signature.revise(name=name, parameters=()), choice=name,
+                                 calls=(StructuredCall(definition=rotation, count=1),))
+        return SelectedBlock.bind(record, constructor=calls, calls=(child,))
+
+    blocks = composite("left", .25), composite("right", 1.0)
+    definitions = (Definition(id="allocate", node=Allocate(wire="q")),)
+    for block in blocks:
+        name = block.record.signature.name
+        definitions += (Definition(id=f"call_{name}", node=BlockCall(signature=name,
+                                                                     ports=(PortMap(port="q", wire="q"),))),
+                        Definition(id=f"repeat_{name}", node=Repeat(body=f"call_{name}",
+                                                                    count=ExprRef(expression=name))))
+    definitions += (Definition(id="root", node=Sequence(children=("allocate", "repeat_left", "repeat_right"))),)
+    program = Program(root="root", definitions=definitions, registers=(Register(name="q", width=1),),
+        signatures=tuple(block.record.signature for block in blocks),
+        parameters=tuple(Parameter(name=name, domain="integer", lower=0) for name in ("left", "right")),
+        expressions=tuple(Expression(id=name, value=ParameterRef(parameter=name)) for name in ("left", "right")))
+    selected = SelectedConstruction(program=program, selections=tuple(block.record for block in blocks))
+    base = nwqlib.plan(nwqlib.Expectation(
+        state=[2.0, 2.0], observable=ingest_pauli((("I", 1.0), ("Z", 1.0)), num_qubits=1)),
+        method=ExpectationMethod(), seed=7)
+    plan = base.revise(construction=selected,
+        experiments=(Experiment(name="rotations", setting="rotations",
+                                observation=ObservationSpec(kind="pauli_expectation", labels=("Z",))),),
+        error_model=base.error_model.revise(construction_id=selected.content_id))._bind(blocks=blocks)
+    charges, admit = [], execution._admit_circuit_memory
+
+    def recorded(run, memory, stage, **kwargs):
+        if stage == "preparing this circuit":
+            charges.append(memory.temporary - memory.logical)
+        return admit(run, memory, stage, **kwargs)
+
+    monkeypatch.setattr(execution, "_admit_circuit_memory", recorded)
+    run, new = Run(plan), []
+    for left, right in ((1, 0), (0, 1), (0, 1), (1, 1)):
+        before = len(built)
+        prepare_experiment(plan.resolve("rotations", bindings=(Binding(parameter="left", value=left),
+                                                               Binding(parameter="right", value=right))),
+                           run=run, runtime=RuntimeOptions(seed=7))
+        new.append(len(built) - before)
+    run.close()
+    # The right composite's first circuit builds its own angle although the
+    # frontier holds the left one's, and its repeat builds nothing. With both,
+    # only the right one's angle is in the frontier.
+    assert new == [1, 1, 0, 1]
+    assert charges == [1000 * count for count in new]
+
+
 def test_controlled_negative_x_and_complex_preparation_inverse_order():
     negative = select_signed_pauli("minus_x", ingest_pauli([("X", -2)], num_qubits=1))
     ctrl = transform_block("controlled", negative, control=True)

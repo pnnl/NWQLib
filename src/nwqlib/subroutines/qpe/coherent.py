@@ -4,6 +4,14 @@ The construction is the QFT-based phase estimation of Cleve, Ekert,
 Macchiavello and Mosca, arXiv:quant-ph/9708016v1, Sec. 5. The builder
 docstring gives the equation numbers of that arXiv version and the
 bit-order convention.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Cleve, R., Ekert, A., Macchiavello, C., & Mosca, M. (1998). Quantum algorithms
+    revisited. Proceedings of the Royal Society of London A, 454, 339–354.
+    arXiv:quant-ph/9708016v1 doi:10.1098/rspa.1998.0164
 """
 
 from __future__ import annotations
@@ -41,8 +49,8 @@ class CoherentQPECircuit:
         powers: Exponents `2**q` of the controlled powers `U^(2**q)`, in
             phase-qubit order `q = 0, ..., m - 1`.
         bit_order: Integer convention for the phase register,
-            `"little_endian_phase_integer"`: phase qubit 0 holds the least
-            significant bit.
+            `"little_endian_phase_integer"`, in which phase qubit 0 holds the
+            least significant bit.
     """
 
     circuit: QuantumCircuit
@@ -76,62 +84,70 @@ def build_coherent_qpe_circuit(
 ) -> CoherentQPECircuit:
     """Build the coherent phase-estimation circuit of a dense unitary, without measurement.
 
-    The circuit is the QFT-based phase estimation of Cleve, Ekert,
-    Macchiavello and Mosca, "Quantum algorithms revisited", Proc. R. Soc.
-    Lond. A 454, 339 (1998), arXiv:quant-ph/9708016v1, Sec. 5. Section,
-    figure, equation and page numbers below refer to that arXiv version.
-    Hadamards on the phase
-    register and the controlled powers of Fig. 6 (p. 10) are followed by the
-    inverse of the QFT of Eq. (4.1) (p. 8). The circuit has no measurement,
-    and its register order is ``phase`` followed by ``system``.
+    The circuit is the QFT-based phase estimation of Cleve et al. (1998),
+    Sec. 5. Section, figure, equation and page numbers below refer to its
+    arXiv version. Hadamards on the phase register and the controlled powers
+    of Fig. 6 (p. 10) are followed by the inverse of the QFT of Eq. (4.1)
+    (p. 8). The circuit has no measurement. Its register order is ``phase``
+    followed by ``system``.
 
-    Let m = num_phase_qubits. Phase qubit q controls ``U^(2**q)``. For an
+    Let m = `num_phase_qubits`. Phase qubit q controls ``U^(2**q)``. For an
     eigenvector with ``U v = exp(2*pi*i*theta) v``, the phase register after the
     controlled powers is ``2**(-m/2) * sum_k exp(2*pi*i*theta*k) |k>``, with k
     read little-endian. This is Eq. (5.1), whose phase phi is theta here,
-    with the factor ``2**(-m/2)`` included. Qiskit's QFTGate maps |j> to
+    with the factor ``2**(-m/2)`` included.
+
+    Qiskit's QFTGate maps |j> to
     ``2**(-m/2) * sum_k exp(2*pi*i*j*k/2**m) |k>``, which is the normalized
     Eq. (4.1), so its inverse returns |j> exactly when ``theta = j/2**m``
     modulo 1. For any other theta, a measurement of the register gives an
     integer nearest to ``2**m*theta`` (modulo ``2**m``) with probability at least
     ``4/pi**2``, Eqs. (5.2)-(5.4) (p. 11).
 
-    Conventions relative to the paper. The eigenvalue ``exp(2*pi*i*theta)``
-    has the same sign. The paper takes 0 <= phi < 1. Here theta may be any
-    real number, and theta + 1 gives the same eigenvalue and the same
-    register state, so the register integer estimates ``2**m*theta`` modulo
-    ``2**m``. The paper writes y = y_1...y_m with the most significant bit y_1
-    on its top qubit, which controls ``U^(2**(m-1))`` (Fig. 6 labels it U^(2^j)
-    with j = m - 1). Qiskit puts the least
-    significant bit on phase qubit 0. Both registers hold the same integer,
-    so the state is the same vector. The paper's QFT network of Fig. 5
-    leaves its output qubits in reverse order, while QFTGate is the whole
-    map of Eq. (4.1) with that reversal included. As in the paper, the
-    inverse QFT acts after all controlled powers.
+    **Conventions relative to Cleve et al. (1998).** The eigenvalue
+    ``exp(2*pi*i*theta)`` has the same sign. The paper takes `0 <= phi < 1`.
+    Here theta may be any real number, and theta + 1 gives the same
+    eigenvalue and the same register state, so the register integer
+    estimates ``2**m*theta`` modulo ``2**m``.
 
-    Powers are formed by repeated squaring of the dense matrix, m - 1
-    products in total. The 1e-8 unitarity check is an absolute input
-    tolerance, not an accuracy statement. Each squaring can double
-    the unitarity defect, so the powers skip Qiskit's own constructor check
-    of ``U^dagger U`` (``numpy.allclose`` with the identity, atol 1e-8 and
-    rtol 1e-5), which would reject high powers of an accepted input.
+    Cleve et al. (1998) write `y = y_1...y_m` with the most significant bit
+    `y_1` on their top qubit, which controls ``U^(2**(m-1))`` (Fig. 6 labels
+    it `U^(2^j)` with `j = m - 1`). Qiskit puts the least significant bit on
+    phase qubit 0. Both registers hold the same integer, so the state is the
+    same vector.
+
+    The QFT network of Fig. 5 of Cleve et al. (1998) leaves its output
+    qubits in reverse order, while QFTGate is the whole map of Eq. (4.1)
+    with that reversal included. As in the paper, the inverse QFT acts after
+    all controlled powers.
+
+    **Accuracy and cost.** Powers are formed by repeated squaring of the
+    dense matrix, m - 1 products in total. The 1e-8 unitarity check is an
+    absolute input tolerance, not an accuracy statement. Each squaring can
+    double the unitarity defect, so the powers skip Qiskit's own constructor
+    check of ``U^dagger U`` (``numpy.allclose`` with the identity, atol 1e-8
+    and rtol 1e-5), which would reject high powers of an accepted input.
+
     The unitary polar factor of each controlled power is synthesized to
     binary64 rounding from its controlled matrix on n + 1 qubits, for n
     system qubits (see
     [Controlled dense unitaries](../../development/dense_synthesis.md#controlled-dense-unitaries)),
     so the power that the synthesized circuit implements differs from the
-    computed one by the order of its unitarity defect. Synthesizing one
-    controlled power takes at most
+    computed one by the order of its unitarity defect.
+
+    Synthesizing one controlled power takes at most
     ``(25/96) 4**(n+1) - 2**(n+1) + 4/3`` CX for ``n >= 2`` and order
     ``8**(n+1)`` classical arithmetic per power.
 
-    Before the unitarity check, the work of the check and the m - 1
-    squarings, ``D**3`` units each for dimension D, plus m times the work of
-    one exact controlled synthesis on n + 1 qubits is compared with
-    `max_work`. The bytes of six D-square complex128 arrays, as for the
-    dense powers of the QPE Methods, plus the working bytes of one
-    synthesis and the circuit definitions kept from all m controlled power
-    syntheses are compared with `max_bytes`.
+    Two totals are compared with the limits:
+
+    - `max_work`, before the unitarity check: the work of the check and the
+      m - 1 squarings, ``D**3`` units each for dimension D, plus m times the
+      work of one exact controlled synthesis on n + 1 qubits.
+    - `max_bytes`: the bytes of six D-square complex128 arrays, as for the
+      dense powers of the QPE (quantum phase estimation) Methods, plus the
+      working bytes of one synthesis and the circuit definitions kept from
+      all m controlled power syntheses.
 
     Args:
         unitary (array_like): Dense unitary matrix of power-of-two

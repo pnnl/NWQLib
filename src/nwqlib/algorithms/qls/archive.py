@@ -188,13 +188,14 @@ def save(method, plan, files):
     factors that its inverse or linear norm model reuses, and the encoding
     data only when the Method itself carries a supplied encoding. The
     chosen encoding's alpha, family, ancilla count and error bound are saved
-    in the Plan's reconstruction, and so are the QSP phases. Nothing is
+    in the Plan's reconstruction, and so is the phase recipe. The phases
+    belong to the Run that synthesizes them, not to the Plan. Nothing is
     recomputed to fill the archive.
     """
     validate_selection(plan)
     native = plan._native
     data = dict(
-        format="qls/9",
+        format="qls/10",
         plan=plan.to_record(),
         problem=files.write_problem(plan.problem),
         output=files.write_output(plan.output),
@@ -216,15 +217,16 @@ def save(method, plan, files):
 def load(saved, files):
     """Restore the QLS inputs and bind the saved Qiskit circuits and encoding data.
 
-    The quantum blocks are rebuilt from the saved phases and queries. The
-    saved Program and experiments remain the description of the execution.
-    Loading performs no QSP phase solve, decomposition, polynomial fit or
-    reference solve.
+    The quantum blocks are rebuilt from the saved phase recipe and queries.
+    The saved Program and experiments remain the description of the
+    execution. Loading performs no QSP phase solve, decomposition,
+    polynomial fit or reference solve.
     """
     from .quantum import BaseEncoding, _program
 
-    if saved["format"] != "qls/9":
-        raise ValueError("unsupported QLS archive")
+    if saved["format"] != "qls/10":
+        raise ValueError(f"unsupported QLS archive format {saved['format']!r}; this NWQLib reads qls/10. Read an "
+                         "older archive with the NWQLib version that wrote it, or plan again with this version")
     problem = files.read_problem(saved["problem"])
     quantum = "encoded_operator" in saved
     encoded = files.read_operator(saved["encoded_operator"]) if quantum else problem.A

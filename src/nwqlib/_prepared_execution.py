@@ -120,6 +120,13 @@ state what a stop before or after them leaves.
    The static workflow collects each synchronous outcome as it completes, so
    its ordinals commit with commit 6 (``submit_experiment(collect=True)``).
 
+An acquisition that the caller prepares and submits directly
+(``prepare_experiment`` with ``submit_experiment`` or ``submit_detached``) makes
+commits 2 to 6 without a workflow row. ``execute_static`` joins it to the point
+it realizes before any new work, in one transaction of workflow rows
+(``_adopt_manual_attempts``). A stop before that transaction leaves the attempt
+without an owner, and the next call joins it again.
+
 A refresh of a detached job (``refresh_submissions``) splits commit 6 in two. It
 first commits the provider status and item associations, which must survive a
 later decoding error. The observations commit in a second transaction, which also
@@ -287,18 +294,20 @@ class Run:
     [`load_run`][nwqlib.scientist.load_run] reopens a saved one. `wait()`
     returns the Result, and `resume()` continues the Run once without
     waiting. Close a Run when done, for example with
-    `with prepared.run as run:`. Closing cancels no job.
+    `with prepared.run as run:`. Closing does not cancel any job.
 
     The Run submits the work, saves its outcomes and counts the work against
-    the limits. The limits apply to totals
-    over the Run's whole life, failed and uncertain attempts included, so
-    raising the limits or reopening the Run never gives back work already
-    counted. A Run with a folder records every step in `run.sqlite` there
-    and holds an exclusive lock on the folder until it is closed. A Run
-    without a folder keeps the same counts in memory and can be saved later
-    with `save`. [Run on a backend](../prepared_execution.md) and [Continue
-    an interrupted run](../run_archives.md) describe both. The fields below
-    are read-only.
+    the limits. The limits apply to totals over the Run's whole life,
+    including failed and [uncertain](../glossary.md#uncertain) attempts, so
+    increasing the limits or reopening the Run never gives back work already
+    counted.
+
+    A Run with a folder records every step in `run.sqlite` there and holds
+    an exclusive lock on the folder until it is closed. A Run without a
+    folder keeps the same counts in memory and can be saved later with
+    `save`. [Run on a backend](../prepared_execution.md) and [Continue an
+    interrupted run](../run_archives.md) describe both. The fields below are
+    read-only.
 
     Attributes:
         plan: The Plan being executed. Continuing the Run never replaces it.
@@ -441,7 +450,14 @@ class Run:
           ``_held_bytes`` adds the definitions and frontiers, which it reads from
           the live caches.
         - ``static_workload_admitted`` records that this Run object has checked
-          the known work of its remaining static points (``_admit_static_workload``).
+          the known work of its remaining static points (``_admit_static_workload``)
+          since its last preparation or submission that no workflow row owns.
+        - ``static_adopted`` is the number of attempts that this Run object has
+          traced to static points, ``static_collected`` the number of collected
+          chunks it has checked against their points' owners, and
+          ``static_blocked`` maps each point that stops static continuation to
+          its reason (``_adopt_manual_attempts``). None is saved, so a reopened
+          Run traces its attempts and collected chunks again.
         """
         for name, value in (("plan", plan), ("backend", backend), ("run_id", identity), ("_lock", RLock()),
                             ("forecast", forecast), ("allocation", allocation)):
@@ -459,13 +475,13 @@ class Run:
             counts_sources=None, counts_source_failure=None,
             preparation_charges={}, checkpoint_preparations={}, checkpoint_attempts={},
             checkpoint_fields=None, checkpoint_sequence=0,
-            remote_preparations={}, definitions=({}, {}), specializations={}, backend_context={},
+            remote_preparations={}, definitions=({}, {}), specializations=_Frontier(), backend_context={},
             method_context=None, workflow_items={}, workflow_current=None, pending_output={},
             data_sizes={}, data_bytes=0, array_bytes=0, payload_sizes={}, payload_bytes=0, external_bytes=0,
             artifacts=None, publication_batch=None,
             artifact_payloads={}, journal=None, directory=None, started=False, result=None,
             cancel_requested=None, termination_reason=None, native_held=0, template_circuits={},
-            static_workload_admitted=False,
+            static_workload_admitted=False, static_adopted=0, static_collected=0, static_blocked={},
             progress=_notebook_progress() if progress is None else progress, warnings=[]))
         from nwqlib._run_archive import bind_caches
         bind_caches(self)
@@ -477,10 +493,10 @@ class Run:
 
     @property
     def limit_amendments(self):
-        """Every raise of the Run's limits so far, in order.
+        """Every increase of the Run's limits so far, in order.
 
         Each is a [`LimitAmendment`][nwqlib.execution.LimitAmendment] with
-        the old and new limits and the Run's counts just before the raise.
+        the old and new limits and the Run's counts just before the increase.
         """
         return tuple(self._state["limit_amendments"])
 
@@ -721,6 +737,25 @@ class Run:
                 self._state["cache_method_dirty"] = True
             return self._state["method_context"]
 
+    def _committed_method_data(self):
+        """The Method context row, its files and the preparation evidence as the run log last committed them.
+
+        Returns ``(saved, files, evidence)`` for ``_ConstructorContext.committed``:
+        the ``save_run_context`` output of the last committed method row and
+        the archive files it names, both None without a folder or before that
+        row exists, and the evidence identities of the committed preparation
+        records, saved remote preparations included, since those are saved
+        before any provider call.
+        """
+        with self._lock:
+            state = self._state
+            row, files = state["cache_rows"].get("method"), state.get("archive_files")
+            saved = None if row is None or files is None else row["method_context"]
+            evidence = frozenset(identity for record in (*state["prepared_artifacts"].values(),
+                                                         *state["remote_preparations"].values())
+                                 if record.logical is not None for identity in record.logical.evidence)
+            return saved, None if saved is None else files, evidence
+
     def _backend_notice(self):
         """Warn once per Run about the backend's qualification scope.
 
@@ -840,17 +875,19 @@ class Run:
         return result
 
     def extend_limits(self, **changes):
-        """Raise one or more limits of this Run, keeping everything it has counted.
+        """Increase one or more limits of this Run, keeping everything it has counted.
 
         `run.extend_limits(max_total_shots=128)` sets the Run's total shot
         limit to 128. It does not add 128 shots, reset any count or change a
-        scientific setting, so raising a limit gives back no work already
-        counted. Limits can only be kept or raised. A call that raises a limit
-        records a [`LimitAmendment`][nwqlib.execution.LimitAmendment] in
-        `limit_amendments`. The new limits and that record are saved
-        together, so a process that stops before the save reopens with the
-        old limits, and one that stops after it reopens with the new limits
-        and their record. A call that raises nothing records nothing.
+        scientific setting, so increasing a limit gives back no work already
+        counted. Limits can only be kept or increased.
+
+        A call that increases a limit records a
+        [`LimitAmendment`][nwqlib.execution.LimitAmendment] in
+        `limit_amendments`. A call that increases nothing records nothing. The
+        new limits and that record are saved together, so a process that stops
+        before the save reopens with the old limits, and one that stops after
+        it reopens with the new limits and their record.
 
         Args:
             **changes (int): New values of
@@ -1027,10 +1064,24 @@ class Run:
         return tuple(self._state["prepared_artifacts"].values())
 
     def completed_observation(self, attempt):
-        """The saved chunk of ``attempt``, whether or not the Method has collected it.
+        """Return the saved data of a completed measurement by its attempt identifier.
 
-        For a trajectory acquisition it is the tuple of its point chunks in
-        schedule order.
+        The data are returned whether or not the Method has collected them,
+        also after `resume` or `refresh_submissions` has read the job, when a
+        later refresh returns nothing new. The attempt identifiers are in
+        `run.trace.events`.
+
+        Args:
+            attempt (str): The measurement's attempt identifier.
+
+        Returns:
+            observation (ObservationChunk | tuple[ObservationChunk, ...]): The
+                measurement's data, or for a trajectory measurement the tuple
+                of its point data in schedule order.
+
+        Raises:
+            ValueError: If the attempt has no completed measurement in this
+                Run, for example while its job is still pending.
         """
         try:
             return self._state["by_attempt"][attempt]
@@ -1041,7 +1092,7 @@ class Run:
     def observations(self):
         """The observations that the Method has collected so far, in the order it collected them.
 
-        An `ObservationView`. Its `chunks` are the
+        It is an `ObservationView`. Its `chunks` are the
         [`ObservationChunk`][nwqlib.execution.ObservationChunk] records, each
         holding one recorded batch of outputs or the outputs of one
         trajectory point. Outputs that are saved but that the Method has not
@@ -1055,15 +1106,34 @@ class Run:
         return cached[2]
 
     def collect(self, chunk):
-        """Mark one completed observation as collected by the Method, once.
+        """Pass the data of one completed measurement to the Method, once.
 
-        Completion and collection are separate events. The run log gives each
-        collected chunk the next positive ordinal, and ``observations`` lists
-        chunks in that order. A reopened Run therefore shows the Method its
-        observations in the order it collected them, even when they completed in
-        another order. This is commit 7 of the module docstring. Returns False,
-        and writes nothing, for a repeated call.
+        `observations` lists the collected data in the order of collection,
+        and a reopened Run keeps that order even when the measurements
+        completed in another order. `resume` and `wait` collect the data of
+        the settings they measure. The Method analyzes every collected
+        observation, so data collected here before `resume` reach the
+        Result too. When they are a further measurement of a setting, a
+        Method that analyzes one measurement per setting, such as QSCI, LCHS
+        or QLS, stops `resume` before new work ([Settings submitted
+        directly](../run_archives.md#settings-submitted-directly)).
+
+        Args:
+            chunk (ObservationChunk): Data of this Run, as returned by
+                `refresh_submissions` or `completed_observation`, one point's
+                data at a time for a trajectory measurement.
+
+        Returns:
+            collected (bool): `True` when the data are collected by this call,
+                and `False`, with nothing written, when they were already
+                collected.
+
+        Raises:
+            ValueError: If the data are not those of a completed measurement
+                of this Run.
         """
+        # Collection is commit 7 of the module docstring. The run log gives
+        # each collected chunk the next positive ordinal.
         with self._lock:
             self._ensure_open()
             actual = self._state["receipts"].get(chunk.acquisition_key)
@@ -1143,7 +1213,7 @@ class Run:
                 if require_all:
                     raise ValueError("sampling accuracy requires actual raw-count preparations")
                 continue
-            sources.admit_preparation(handle.record.content_id)
+            sources.admit_preparation(handle.record.content_id, provider=self.backend.kind)
             source = sources._preparation(handle.record.content_id)
             if source.kind == "fixed_seed":
                 if source.stream in streams:
@@ -1220,6 +1290,11 @@ class Run:
         # The caller may contact the backend only after this transition succeeds.
         self._write(tuple(records), reserve_output=sum(event.data_bytes_reserved for event in events))
         state["workflow_items"].update(changed)
+        if not keys:
+            # A submission that no static row owns reserves work that an earlier
+            # static admission did not count, so the next static execution
+            # checks the remaining points again (_admit_static_workload).
+            state["static_workload_admitted"] = False
         state["submissions"][submission.submission_id] = submission
         state["pending_submissions"][submission.submission_id] = None
         for event, receipt, item in zip(events, prepared, submission.items, strict=True):
@@ -1348,7 +1423,8 @@ class Run:
     def trace(self):
         """The Run's attempts and counted work as they stand, as an [`ExecutionTrace`][nwqlib.execution.ExecutionTrace].
 
-        It includes failed, uncertain and unused work, so a Result built from
+        It includes failed, [uncertain](../glossary.md#uncertain) and unused
+        work, so a Result built from
         it accounts for all the work of the Run rather than only the
         measurements it uses. The same `ExecutionTrace` object is returned
         until an attempt, submission, count or limit changes.
@@ -1406,15 +1482,21 @@ class Run:
     def exposure(self):
         """The work submitted so far, by outcome: completed, reserved, uncertain and failed.
 
-        A dictionary with the keys `"completed"`, `"reserved"`, `"uncertain"`
-        and `"failed"`, each mapping `jobs`, `circuits`, `shots` and
-        `provider_managed_sampling` to a count. `provider_managed_sampling`
-        counts attempts that return a provider estimate whose sampling the
-        provider chooses. Their sampling is unknown and is not in `shots`.
-        Jobs are counted per submission. Submissions not yet acknowledged by the backend, or
-        acknowledged and not finished, are reserved. Failed, cancelled and
-        uncertain submissions are all counted as uncertain jobs, because a
-        provider's final status does not state how much work it consumed.
+        It is a dictionary with the keys `"completed"`, `"reserved"`,
+        `"uncertain"` and `"failed"`, each mapping `jobs`, `circuits`, `shots`
+        and `provider_managed_sampling` to a count (see
+        [exposure](../glossary.md#exposure) in the glossary).
+
+        `provider_managed_sampling` counts attempts that return a provider
+        estimate for which the provider chooses the sampling. The sampling of
+        these attempts is unknown and is not in `shots`.
+
+        Jobs are counted per submission. Submissions not yet acknowledged by
+        the backend, or acknowledged and not finished, are reserved. Failed,
+        cancelled and [uncertain](../glossary.md#uncertain) submissions are
+        all counted as uncertain jobs, because a provider's final status does
+        not state how much work it consumed.
+
         Circuits, shots and provider-managed sampling are counted per attempt,
         by the attempt's status. Only classical computations that the Method
         runs on this computer can fail, so the failed category never contains
@@ -1438,15 +1520,22 @@ class Run:
         contacting the provider still rejects new preparations and
         measurements. Pending remote preparations and submissions are then
         refreshed, which sends each job at most one cancellation request and
-        then reads that job. A request does not prove that a job was cancelled,
-        and only a status returned by the provider does. All counted work stays
-        counted. A backend without a cancellation operation, such as local
-        NWQ-Sim, receives no request, and neither does a job already recorded
-        as ended, with or without a result. A request that fails is recorded as
-        not sent, so calling `cancel` again sends it until the job is recorded
-        as ended. It does not keep the other jobs from receiving theirs or keep
-        its own job from being read, so the result of a job that had already
-        ended is saved. The first such error is raised after all of them.
+        then reads that job.
+
+        Only a status returned by the provider proves that a job was
+        cancelled. A request does not prove it. All counted work stays
+        counted.
+
+        A backend without a cancellation operation, such as local NWQ-Sim,
+        receives no request, and neither does a job already recorded as
+        ended, with or without a result.
+
+        A request that fails is recorded as not sent, so calling `cancel`
+        again sends it until the job is recorded as ended. A failed request
+        does not keep the other jobs from receiving their requests, and it
+        does not keep its own job from being read, so the result of a job that
+        had already ended is saved. The first such error is raised after all
+        the jobs.
 
         Args:
             reason (str): Reason recorded with the request. Default
@@ -1505,8 +1594,31 @@ class Run:
         still `None`, and a later `resume` or `wait` continues. A complete
         Run returns at once. Work done before an error, such as a computed
         circuit or numerical intermediate, is kept for the next `resume`. A
-        Result always accounts for every attempt of the Run, failed and
-        uncertain ones included.
+        Result always accounts for every attempt of the Run, including failed
+        and [uncertain](../glossary.md#uncertain) ones.
+
+        In a `Plan` with fixed settings, a setting measured directly, with
+        `prepare_experiment` and `submit_detached` or `submit_experiment` of
+        `nwqlib.execution`, is the Run's measurement of that setting. `resume`
+        reads its job and passes its data to the Method, and it prepares and
+        submits only the settings without a measurement ([Settings submitted
+        directly](../run_archives.md#settings-submitted-directly)).
+
+        `rebuild_preparations`. A rebuilt setting keeps its realization (its
+        concrete parameter values), bindings and runtime seed. The earlier
+        attempt stays counted, and each new circuit preparation counts against
+        `max_total_circuits`. A compiled template that is already saved is
+        reused without compiling it again. No submitted job is sent again, and
+        an attempt whose outcome is uncertain keeps its identity.
+
+        The request covers this call only, so a preparation that fails again
+        needs another call with `True`, and `wait` never rebuilds. When there
+        is nothing to rebuild, `rebuild_preparations=True` changes nothing, and
+        the call continues as usual. This is the case for an adaptive Method,
+        whose later settings depend on earlier outcomes, and for a cancelled
+        Run. The guide [Continue an interrupted
+        run](../run_archives.md#rebuild-an-interrupted-preparation) describes
+        the rebuild.
 
         Args:
             reanalyze (bool): Default `False`. `True` retries an interrupted
@@ -1514,43 +1626,40 @@ class Run:
                 before continuing. A completed Run is analyzed again with
                 `result.analyze(...)` instead.
             rebuild_preparations (bool): Default `False`. `True` asks for new
-                counted work: each setting of a `Plan` with fixed settings
+                counted work. Each setting of a `Plan` with fixed settings
                 whose local preparation failed or was interrupted after it was
                 counted, and which has no preparation record, is prepared once
-                more in this call, before anything new is submitted. It keeps
-                its realization, bindings and runtime seed. The earlier attempt
-                stays counted and each new circuit preparation counts against
-                `max_total_circuits`. A compiled template that is already saved
-                is reused without compiling it again. No submitted job is sent
-                again, and an attempt whose outcome is uncertain keeps its
-                identity. The request covers this call only, so a preparation
-                that fails again needs another call with `True`, and `wait`
-                never rebuilds. With nothing to rebuild, including an adaptive
-                Method, whose later settings depend on earlier outcomes, or a
-                cancelled Run, it changes nothing and the call continues as
-                usual. [Continue an interrupted
-                run](../run_archives.md#rebuild-an-interrupted-preparation)
-                describes it.
+                more in this call, before anything new is submitted. See
+                `rebuild_preparations` above.
 
         Returns:
             run (Run): This Run.
 
         Raises:
             RunFailed: If no Result is available and an uncertain attempt
-                cannot be retrieved by any route (stage `"recovery"`).
+                cannot be retrieved in any way (stage `"recovery"`).
             RuntimeError: If a setting of a `Plan` with fixed settings has a
                 counted preparation without a record and `rebuild_preparations`
-                is `False` (`PreparationNotRebuilt`). Nothing further is
-                submitted.
+                is `False`. The error is the subclass `PreparationNotRebuilt`.
+                Nothing further is submitted. A `RuntimeError` is also raised,
+                before anything is prepared or submitted, when a setting has
+                two or more measurements submitted directly before `resume`
+                took one of them, or one whose preparation or seed differs
+                from the setting's saved preparation. It is raised in the same
+                way when a Method that analyzes one measurement per setting,
+                such as QSCI, LCHS or QLS, has a further measurement of a setting
+                collected. Each measurement stays readable with
+                `completed_observation`.
             ValueError: If `reanalyze=True` is given for a Run that already
-                has its Result, or if a limit refuses a preparation that
-                `rebuild_preparations=True` needs. `Run.extend_limits` raises
-                the limit.
+                has its Result, or if a preparation that
+                `rebuild_preparations=True` needs would exceed a limit.
+                `Run.extend_limits` increases the limit.
             Exception: A provider's retrieval or cancellation error, in the
-                type the provider raises. A failed read propagates with the
-                job's locator saved. After `cancel`, the error of a failed
-                cancellation request propagates after that job has been read
-                and what the read found has been saved.
+                type the provider raises. A failed read propagates, and the
+                job's locator (the provider's identifier of the job) stays
+                saved. After `cancel`, the error of a failed cancellation
+                request propagates after that job has been read and what the
+                read found has been saved.
 
         Examples:
             A local Aer run completes in its first pass:
@@ -1687,12 +1796,14 @@ class Run:
         Each pass calls `resume`, which reads every pending provider job once,
         and then sleeps `poll_interval` seconds. A Method may return a valid
         partial Result from the data it has before a failed job is reported.
-        A retrieval error propagates and keeps the job's locator (a
+
+        A retrieval error propagates and keeps the job's locator, a
         `JobLocator` with the provider, the job identifier and the account
-        context, without credentials), so a later `resume` or `wait` can read
-        the same job, and an uncertain submission is never resubmitted. After
-        `cancel`, the error of a cancellation request that fails propagates
-        the same way, after its job has been read.
+        context, without credentials. A later `resume` or `wait` can then read
+        the same job, and an [uncertain](../glossary.md#uncertain) submission
+        is never resubmitted. After `cancel`, the error of a cancellation
+        request that fails propagates the same way, after its job has been
+        read.
 
         Args:
             timeout (float | None): Seconds to wait before raising
@@ -1709,17 +1820,20 @@ class Run:
         Raises:
             RunFailed: If a preparation, classical computation or submission
                 ended in failure or cancellation, an uncertain attempt cannot
-                be recovered, or the provider or local system has confirmed that a
-                job ended without a result. A result that arrives later can still
-                be collected with `resume`.
+                be recovered, or the provider or local system has confirmed
+                that a job ended without a result. A result that arrives later
+                can still be collected with `resume`.
             TimeoutError: If the Run is still pending after `timeout`. The
                 same Run can be continued later.
             RuntimeError: If `cancel` was called on this Run before it
                 completed and no failed or cancelled work is confirmed yet. Its
-                pending work is saved in its folder. Also `PreparationNotRebuilt`,
-                if a setting of a `Plan` with fixed settings has a counted
-                preparation without a record. Nothing further is submitted, and
+                pending work is saved in its folder. The subclass
+                `PreparationNotRebuilt` is raised if a setting of a `Plan` with
+                fixed settings has a counted preparation without a record.
+                Nothing further is submitted, and
                 `run.resume(rebuild_preparations=True)` prepares it again.
+                `RuntimeError` is also raised for the measurements submitted
+                directly or collected that `resume` describes.
 
         Examples:
             See [`submit`][nwqlib.scientist.submit].
@@ -1780,7 +1894,8 @@ class Run:
     def artifacts(self):
         """The store of the arrays this Run has saved, created on first use.
 
-        Get the handle of one array with `run.artifacts.get(manifest)`, which
+        Get the [`ArtifactHandle`][nwqlib.artifacts.ArtifactHandle] of one
+        array with `run.artifacts.get(manifest)`, which
         needs the full `ArtifactManifest`, or take the handles from
         `run.data.artifacts`. Read the values with `handle.array`.
         """
@@ -2244,14 +2359,16 @@ class Run:
     def save(self, path):
         """Copy the Run's current state to a new folder. The open Run continues unchanged.
 
-        Call it while the Run is open, after a Run call has returned. The copy
-        holds the Plan, the limits and counts, the random state, the
-        preparations, the attempts and the locators of pending jobs, the
-        observations, the arrays and any Result. A Run without a folder gets
-        one this way. `load_run` reopens the copy. The copy and the original
-        name the same provider jobs, so continue only one of them. The copied
-        files count against `max_data_bytes`, and a failed copy leaves no new
-        folder.
+        Call it while the Run is open, after a Run call has returned. A Run
+        without a folder gets one this way. `load_run` reopens the copy.
+
+        The copy and the original name the same provider jobs, so continue
+        only one of them.
+
+        The copy holds the Plan, the limits and counts, the random state, the
+        preparations, the attempts and the job locators of pending jobs, the
+        observations, the arrays and any Result. The copied files count
+        against `max_data_bytes`, and a failed copy leaves no new folder.
 
         Args:
             path (str | os.PathLike): New folder to create.
@@ -2263,25 +2380,32 @@ class Run:
             ValueError: If the Run is in the middle of a step, for example
                 while an outcome is being saved, or if its counted data
                 exceed `max_data_bytes`. Records of work that had already
-                started can raise the total above the limit. Raise it with
-                `run.extend_limits(max_data_bytes=...)` and save again.
+                started can bring the total above the limit. Increase the
+                limit with `run.extend_limits(max_data_bytes=...)` and save
+                again.
         """
         from nwqlib._run_archive import save
         return save(self, path=path)
 
     def release_native(self):
-        """Release the in-memory Qiskit circuits whose results the Method has all collected, that are not in use and that are saved as QPY.
+        """Free the in-memory Qiskit circuits that a Run no longer needs and has saved as QPY.
 
         For a long Run with a folder, this frees the Qiskit circuits that are
-        no longer needed. The preparation records and the order of the
-        prepared circuits stay. Inspecting a released circuit reads its saved
-        QPY file (Qiskit's binary circuit format) once, and nothing is built,
-        transpiled or submitted again.
+        no longer needed. A circuit is released when all of these hold:
+
+        - The Method has collected all its results.
+        - It is not in use.
+        - It is saved as QPY (Qiskit's binary circuit format).
+        - It was prepared for Aer, the backend whose circuits are released.
+
         Circuits of other backends, unsaved circuits and circuits still in use
-        are kept. Aer is the backend whose circuits are released. A circuit that
-        the experiments of one template share stays in memory until the last of
-        them is released. The counts describe released circuits, not measured
-        memory.
+        are kept. A circuit that the experiments of one template share stays in
+        memory until the last of them is released. The preparation records and
+        the order of the prepared circuits stay.
+
+        Inspecting a released circuit reads its saved QPY file once, and
+        nothing is built, transpiled or submitted again. The counts describe
+        released circuits, not measured memory.
 
         Returns:
             released (dict): `released`, the content hashes of the released
@@ -2296,10 +2420,10 @@ class Run:
     def close(self):
         """Close the Run's folder, release its lock and free its working caches. Closing twice is harmless.
 
-        Closing cancels no job. The saved files, the Result, the preparation
-        records, the arrays and every count stay, so a later `load_run` or
-        inspection sees the same work. `with prepared.run as run:` closes the
-        Run at the end of the block.
+        Closing does not cancel any job. The saved files, the Result, the
+        preparation records, the arrays and every count stay, so a later
+        `load_run` or inspection sees the same work.
+        `with prepared.run as run:` closes the Run at the end of the block.
         """
         with self._lock:
             if not self._state["closed"]:
@@ -2317,7 +2441,7 @@ class Run:
                     definitions=({}, {}),
                     counts_sources=None, counts_source_failure=None, synthesis_cache={}, synthesis_cache_kept=0,
                     template_bases={}, template_payloads={}, ibm_templates={}, ibm_observable=None,
-                    specializations={}, receipt_commits={}, backend_context={}, archive_files=None, progress=None,
+                    specializations=_Frontier(), receipt_commits={}, backend_context={}, archive_files=None, progress=None,
                     cache_changes={}, cache_rows={}, cache_keys={}, cache_file_refs={}, cache_row_refs={})
 
     def __enter__(self):
@@ -2335,9 +2459,9 @@ class PreparedHandle:
     Submission uses exactly this circuit, so the circuit that executes is the
     one the preparation record describes. After `Run.release_native` the
     circuit is dropped from memory and read back from the Run's saved QPY
-    file (Qiskit's binary circuit format) when needed, without building or transpiling it again. Method authors
-    receive handles from the Run's preparation calls. The fields below are
-    read-only.
+    file (Qiskit's binary circuit format) when needed, without building or
+    transpiling it again. Method authors receive handles from the Run's
+    preparation calls. The fields below are read-only.
 
     Attributes:
         record: The preparation record
@@ -2435,24 +2559,25 @@ class PreparedHandle:
         """Count the operations of the prepared circuit, without changing or running it.
 
         Each top-level instruction of the circuit counts once under its
-        operation name, measurements, barriers, simulator saves, `Clifford`
-        objects and user-defined gates included, and names are reported as
-        they are. Gate definitions and control-flow bodies are not expanded.
+        operation name, including measurements, barriers, simulator saves,
+        `Clifford` objects and user-defined gates. Names are reported as they
+        are. Gate definitions and control-flow bodies are not expanded.
+
         With nonempty `transpile_options`, a transpiled copy is counted
-        instead, with the simulator saves removed first. A state that Aer
-        sets directly in place of a direct state preparation
-        (`PreparedArtifact.initial_state_error`) is compiled in that copy as
-        the preparation's own circuit, built from the prepared vector, the
-        same circuit as without direct setting. The circuit that executes is
-        never changed or run.
+        instead, with the simulator saves removed first. When Aer sets a state
+        directly in place of a direct state preparation
+        (`PreparedArtifact.initial_state_error`), the state is compiled in
+        that copy as the preparation's own circuit, built from the prepared
+        vector. This is the same circuit as without direct setting. The
+        circuit that executes is never changed or run.
 
         Args:
             transpile_options (dict | None): Options for Qiskit's `transpile`.
-                `None` or `{}`, the default `None` included, counts the
-                prepared circuit as it is.
-            max_bytes (int | None): Default `None`, the physical memory of this computer.
-                Largest size of the known inspection data and options. It
-                does not bound the compiler's own memory.
+                `None` (the default) or `{}` counts the prepared circuit as it
+                is.
+            max_bytes (int | None): Default `None`, the physical memory of
+                this computer. Largest size of the known inspection data and
+                options. It does not bound the compiler's own memory.
 
         Returns:
             inventory (dict): `circuit` (a text description of the counted
@@ -2561,14 +2686,16 @@ class Prepared:
         """The Plan experiment of each prepared circuit, in the index order of `circuits`.
 
         Entry i is the name (`Experiment.name` in `plan.experiments`) of the
-        experiment that circuit i implements. After
-        `prepare(plan, settings="all")` the names of fixed experiments are
-        those of the Plan's circuit experiments, in Plan order, with an
-        experiment whose batch has range axes repeated once per axis point,
-        in increasing axis order. The default
-        `settings="first"` prepares only the setting that the Method submits
-        first, and an adaptive Method can prepare one experiment several
-        times with different parameter values.
+        experiment that circuit i implements. A
+        [setting](../glossary.md#setting) is one Plan experiment with the
+        parameter values it is prepared with.
+
+        After `prepare(plan, settings="all")`, the names of fixed experiments
+        are those of the Plan's circuit experiments, in Plan order. An
+        experiment whose batch has range axes is repeated once per axis point,
+        in increasing axis order. The default `settings="first"` prepares only
+        the setting that the Method submits first. An adaptive Method can
+        prepare one experiment several times with different parameter values.
         """
         return tuple(handle.realization.experiment for handle in self._circuit_handles())
 
@@ -2576,23 +2703,24 @@ class Prepared:
         """Count the operations of one prepared circuit, without changing or running it.
 
         Each top-level instruction of the circuit counts once under its
-        operation name, measurements, barriers, simulator saves, `Clifford`
-        objects and user-defined gates included, and names are reported as
-        they are. Gate definitions and control-flow bodies are not expanded.
-        With `transpile_options`, a transpiled copy is counted instead, with
-        the simulator saves removed first. A state that Aer sets directly in
+        operation name, including measurements, barriers, simulator saves,
+        `Clifford` objects and user-defined gates. Names are reported as they
+        are. Gate definitions and control-flow bodies are not expanded.
+
+        With nonempty `transpile_options`, a transpiled copy is counted, with
+        the simulator saves removed first. When Aer sets a state directly in
         place of a direct state preparation
-        (`PreparedArtifact.initial_state_error`) is compiled in that copy as
-        the preparation's circuit. The circuit that executes is never changed
-        or run.
+        (`PreparedArtifact.initial_state_error`), the state is compiled in
+        that copy as the preparation's circuit. The circuit that executes is
+        never changed or run.
 
         Args:
             index (int): Default `0`. Position of the circuit in `circuits`.
             transpile_options (dict | None): Options for Qiskit's `transpile`.
-                `None`, the default, counts the prepared circuit as it is.
-            max_bytes (int | None): Default `None`, the physical memory of this computer.
-                Largest size of the known inspection data and options. It
-                does not bound the compiler's own memory.
+                `None` (the default) or an empty dict counts the circuit as prepared.
+            max_bytes (int | None): Default `None`, the physical memory of
+                this computer. Largest size of the known inspection data and
+                options. It does not bound the compiler's own memory.
 
         Returns:
             inventory (dict): `circuit` (a text description of the counted
@@ -2740,6 +2868,11 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
         raise
     if item is not None:
         state["workflow_items"][current] = item
+    else:
+        # A preparation that no static row owns adds work that an earlier
+        # static admission did not count, so the next static execution checks
+        # the remaining points again (_admit_static_workload).
+        state["static_workload_admitted"] = False
     state["preparations"] += 1
     state["host_preparations"] += int(host)
     state["preparation_charges"][identity] = charge
@@ -2749,7 +2882,9 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
     if host:
         return _prepare_host(point, construction, observation, runtime, charge, run, items, setting)
     from nwqlib.blocks.lowering import _lower_qiskit
-    specializations = {}
+    # Lowering expands every composite call that the counting passes reached.
+    specializations = _Frontier(composites=(block.record.content_id for count in counted.values()
+                                            for block, _ in count.selected.values() if block._calls))
     selected = {record.content_id for record in construction.selections}
     blocks = tuple(block for block in plan.blocks if block.record.content_id in selected)
     # Lower only the selected reachable blocks, reusing this run's definition
@@ -2764,8 +2899,8 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
     try:
         logical = _lower_qiskit(construction, blocks=blocks, definition_cache=state["definitions"],
             specialization_cache=(state["specializations"], specializations), method_context=run._method_context,
-            receipt_commits=commits, record_synthesis=run._record_synthesis, admission=admission,
-            counted=counted[None])
+            receipt_commits=commits, committed=run._committed_method_data, record_synthesis=run._record_synthesis,
+            admission=admission, counted=counted[None])
         owned = logical.circuit
         # The bound logical body is the lowered logical circuit, one operation
         # per bound call, before native lowering expands any of them. A
@@ -2791,8 +2926,8 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
                             definition_cache=state["definitions"],
                             specialization_cache=(state["specializations"], specializations),
                             method_context=run._method_context, receipt_commits=commits,
-                            record_synthesis=run._record_synthesis, admission=admission,
-                            counted=counted[definition])
+                            committed=run._committed_method_data, record_synthesis=run._record_synthesis,
+                            admission=admission, counted=counted[definition])
                         views[definition] = lowered.circuit
                         tails.append(lowered)
                     if (definition, scheduled.view.wires) not in checked:
@@ -2831,7 +2966,8 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
         logical=LogicalPreparationReceipt(dynamic_visits=logical.dynamic_visits + sum(item.dynamic_visits for item in tails),
             reserved_work=known_sum(logical.construction_work, *(item.construction_work for item in tails)),
             defined_selections=tuple(dict.fromkeys(logical.defined_selections
-                                                   + tuple(s for item in tails for s in item.defined_selections)))))
+                                                   + tuple(s for item in tails for s in item.defined_selections))),
+            evidence=tuple(dict.fromkeys(logical.evidence + tuple(e for item in tails for e in item.evidence)))))
     if observation.kind == "trajectory":
         fields.update(body_length=body_length, boundaries=position)
     try:
@@ -2852,6 +2988,24 @@ def prepare_experiment(point, *, run, runtime=None, held=None):
         if identity not in state["remote_preparations"]:
             _withdraw_preparation(state, identity, specializations, commits)
         raise
+
+
+class _Frontier(dict):
+    """The gates with parameters that one preparation built or reused, keyed as lowering caches them.
+
+    ``composites`` holds the content hashes of the composite blocks whose calls
+    that preparation lowered. Their children's gates are among the entries, and
+    within a Run a composite returns the same child calls each time
+    (``SelectedBlock.bind``), so its next call finds them here
+    (``_circuit_memory``). The set belongs to these entries and moves with them
+    when they are published, held by a remote preparation, restored or saved.
+    """
+
+    __slots__ = ("composites",)
+
+    def __init__(self, entries=(), composites=()):
+        super().__init__(entries)
+        self.composites = frozenset(composites)
 
 
 def _publish_specializations(state, specializations):
@@ -3103,15 +3257,32 @@ def _circuit_memory(run, counted, trees):
     Definitions are found by the keys of lowering's own caches
     (``lowering._definition_closure``): a static one is new when the Run has not
     built it, and one with parameters when the current frontier does not hold
-    it, the only frontier that lowering reuses.
+    it, the only frontier that lowering reuses. A composite call counts its
+    children's definitions (``lowering._composite_parts``).
+
+    A child whose argument circuit building fixes call by call, such as a QLS
+    phase rotation, has one placeholder per call, which names its composite and
+    which no frontier key matches. Within a Run a composite returns the same
+    child calls each time (``SelectedBlock.bind``), as every circuit of a QLS
+    Run takes its angles from one phase record. When the preparation that built
+    the current frontier lowered the same composite (``_Frontier.composites``),
+    the frontier therefore holds every gate of its placeholders, which
+    ``_held_bytes`` already counts, and they count nothing here. The
+    placeholders of any other composite count in full, even where its angles
+    equal angles in the frontier, an upper bound. So do all placeholders
+    without a current frontier, as for a Run's first circuit or one whose
+    remote preparation still holds its definitions.
     """
-    from nwqlib.blocks.lowering import INSTRUCTION_BYTES, _definition_closure
+    from nwqlib.blocks.lowering import INSTRUCTION_BYTES, _composite_parts, _definition_closure
     from nwqlib.blocks.selection import direct_preparation
     state = run._state
     gates, frontier = state["definitions"][0], state["specializations"]
     logical = temporary = INSTRUCTION_BYTES * sum(count.instructions for count in counted.values())
     static, definitions = {}, 0
-    for key, block in _definition_closure(pair for count in counted.values() for pair in count.selected.values()).items():
+    closure = _definition_closure(pair for count in counted.values() for pair in count.selected.values())
+    for key, block in closure.items():
+        if key[1] and key[1][0][0] == "composite call" and key[1][0][1][0] in frontier.composites:
+            continue
         if key in frontier if key[1] else key[0] in gates:
             continue
         # The tree bytes of a direct preparation are its estimate (``trees``).
@@ -3122,8 +3293,9 @@ def _circuit_memory(run, counted, trees):
             static[key[0]] = block
     calls = sum(count.native_unknown for count in counted.values())
     first = next((count.first_unknown for count in counted.values() if count.first_unknown is not None), None)
-    frontier_bytes = sum(block._definition_bytes or 0 for count in counted.values()
-                         for block, arguments in count.selected.values() if arguments)
+    frontier_bytes = sum(part._definition_bytes or 0 for count in counted.values()
+                         for block, arguments in count.selected.values()
+                         for part, values in _composite_parts(block, arguments) if values)
     return _CircuitMemory(sum(count.native_bytes for count in counted.values()) + trees, temporary, static,
                           calls, first, definitions, frontier_bytes, logical)
 
@@ -3164,7 +3336,7 @@ def _held_bytes(run):
     from nwqlib.blocks.lowering import _definition_closure
     from nwqlib.blocks.selection import SelectedBlock
     state = run._state
-    # ponytail: restored records of backends other than Aer are not counted; add them only once a
+    # shortcut: restored records of backends other than Aer are not counted; add them only once a
     # memory law for those backends is calibrated or an over-admission is measured.
     # A bound kernel runs on the host and enters no gate cache.
     closure = _definition_closure((block, ()) for block in run.plan.blocks if isinstance(block, SelectedBlock))
@@ -3192,7 +3364,8 @@ def _admit_circuit_memory(run, memory, stage, *, whole=False):
     changes. The check runs before the charge of a point, or before the first
     new work of a static Run, so a refusal counts nothing.
 
-    The native positions behind the estimate are counted and calibrated on Aer.
+    The native positions and definition sizes behind the estimate are counted
+    and calibrated on Aer, such as the definition size of each QLS phase index.
     Other backends have no calibration of their own and use the same count, and
     the refusal says so. ``Run.release_native`` frees circuits on Aer only, so a
     refusal of one circuit offers it for Aer. On another backend it keeps every
@@ -3653,7 +3826,7 @@ def _bind_template_rows(plan, run, template, circuit, missing, copies):
                        classical_layout=tuple(RegisterMap(name=reg.name, bits=tuple(owned.find_bit(bit).index for bit in reg))
                                               for reg in owned.cregs))
         receipt = LogicalPreparationReceipt(dynamic_visits=logical.dynamic_visits, reserved_work=logical.construction_work,
-                                            defined_selections=logical.defined_selections)
+                                            defined_selections=logical.defined_selections, evidence=logical.evidence)
         folded = run.backend.fold_template(native, rows)
     else:
         shared = {name: getattr(source, name) for name in _NATIVE_FIELDS}
@@ -3677,7 +3850,7 @@ def _bind_template_rows(plan, run, template, circuit, missing, copies):
             folded = run.backend.fold_template(native, rows)
     # A bound record repeats the template's lowering counts but reserves no work.
     bound = LogicalPreparationReceipt(dynamic_visits=receipt.dynamic_visits, reserved_work=0,
-                                      defined_selections=receipt.defined_selections)
+                                      defined_selections=receipt.defined_selections, evidence=receipt.evidence)
     # Each template circuit that runs, by correction class: its native
     # object, parameter names in binding-column order and record fields. A
     # backend that records native depths (IBM, template_depth) gives each new
@@ -3803,8 +3976,8 @@ def _compile_template(plan, run, template, circuit, construction, observation, r
     state["synthesis_preparation"], state["workflow_current"], state["synthesis_pending"] = identity, name, 0
     try:
         logical = _lower_qiskit(construction, blocks=blocks, definition_cache=state["definitions"],
-            method_context=run._method_context, receipt_commits=copies, record_synthesis=run._record_synthesis,
-            templates={template.block_id: circuit})
+            method_context=run._method_context, receipt_commits=copies, committed=run._committed_method_data,
+            record_synthesis=run._record_synthesis, templates={template.block_id: circuit})
         owned = logical.circuit
         position = len(owned.data) if observation.position is None else observation.position
         if position > len(owned.data):
@@ -4095,7 +4268,8 @@ def _selected_body_issues(construction, admission, observation, widths):
     This is the selected-IR side of ``admit_pure_trajectory``, run before
     lowering. It walks the bound Program from its root in the order in
     which logical lowering emits the body (``blocks.lowering._lower_qiskit``):
-    a ``BlockCall`` is one operation, a ``Measure`` or ``Reset`` one
+    a ``BlockCall`` is one operation, or one per child call of a composite
+    block (``SelectedDefinition.calls``), a ``Measure`` or ``Reset`` one
     operation per qubit of its register, ``Allocate`` and ``Release`` none,
     and a ``Repeat`` its body's operations times its bound count. The
     returned length is therefore the bound body length against which the
@@ -4123,6 +4297,7 @@ def _selected_body_issues(construction, admission, observation, widths):
     if isinstance(root, MeasurementBatch) and len(root.settings) == 1:
         binding.update(admission.binding_map(root.settings[0].bindings))
     context = admission.expressions(binding)
+    selections = {item.signature.name: item for item in construction.selections}
     memo = {}
 
     def summary(name):
@@ -4141,7 +4316,8 @@ def _selected_body_issues(construction, admission, observation, widths):
             size, found = summary(node.body)
             length, issue = times * size, found if times else None
         elif isinstance(node, BlockCall):
-            length = 1
+            # A composite block emits one operation per call of a child.
+            length = sum(call.count for call in selections[node.signature].calls) or 1
         elif isinstance(node, (Measure, Reset)):
             length = widths.get(node.wire, 0)
             if length:
@@ -5030,6 +5206,10 @@ def _rebuild_static_preparations(run):
                          and item.attempt is None and item.realization.content_id not in attached)
     if not eligible:
         return
+    # Directly submitted acquisitions join their points, or a point without a
+    # single one stops the rebuild, before any admission or new charge.
+    # A join never makes a row eligible, since its realization has an event.
+    _adopt_manual_attempts(plan, run)
     _admit_static_workload(plan, run)
     points = tuple(point for point in plan._static_points() if point.key in eligible)
     templates = _row_templates(plan, run, points) if _groups_points(plan, run) else None
@@ -5127,7 +5307,7 @@ def _fixes_footprint(plan, experiment):
 
 
 def _static_points_workload(plan, run, fixed, *, whole):
-    """Check the readouts of a static Plan against the backend and return ``(circuits, shots, held, workload)``.
+    """Check the readouts of a static Plan against the backend and return ``(circuits, shots, owned, held, workload)``.
 
     ``fixed`` pairs each experiment with its ``Plan._point_shots``. A counts,
     Pauli or probability batch whose Program fixes the shots gives every point
@@ -5139,8 +5319,10 @@ def _static_points_workload(plan, run, fixed, *, whole):
     readout fields that a target reads, such as an estimate's coefficients or a
     trajectory's positions, can differ between points.
 
-    ``circuits`` and ``shots`` count the whole Plan and ``held`` is the first
-    point's ``(Experiment, SelectedConstruction)``, kept for its preparation.
+    ``circuits`` and ``shots`` count the whole Plan, ``owned`` is the part of
+    ``shots`` that the points whose workflow rows hold an attempt request, and
+    ``held`` is the first point's ``(Experiment, SelectedConstruction)``, kept
+    for its preparation.
     With ``whole``, ``workload`` is the ``_CircuitMemory`` of every point that is
     not yet prepared: the native circuits of all of them, which their handles keep,
     the new static definitions of all of them once each, and the largest temporary.
@@ -5170,9 +5352,10 @@ def _static_points_workload(plan, run, fixed, *, whole):
     from nwqlib.blocks.selection import SelectedBlock, direct_preparation
     items = run._state["workflow_items"]
     prepared = Counter(item.realization.experiment for item in items.values() if item.prepared_id is not None)
+    owners = Counter(item.realization.experiment for item in items.values() if item.attempt is not None)
     templated = whole and _groups_points(plan, run)
     template_kinds = getattr(run.backend, "template_readouts", None)
-    circuits = shots = kept = temporary = calls = definitions = previous_frontier = 0
+    circuits = shots = owned = kept = temporary = calls = definitions = previous_frontier = 0
     held, first_call, static, bound_experiments = None, None, {}, set()
     direct = any(isinstance(block, SelectedBlock) and direct_preparation(block) is not None for block in plan.blocks)
     already = _held_bytes(run) if whole else 0
@@ -5212,6 +5395,8 @@ def _static_points_workload(plan, run, fixed, *, whole):
             count = plan._point_count((experiment,)) if uniform else 1
             circuits += count
             shots += count * spec.shots
+            owned += spec.shots * (owners[experiment.name] if uniform else
+                                   int(getattr(items.get(point.key), "attempt", None) is not None))
             remaining = (count - prepared[experiment.name] if uniform else
                          int(getattr(items.get(point.key), "prepared_id", None) is None))
             if direct or (whole and remaining):
@@ -5245,8 +5430,9 @@ def _static_points_workload(plan, run, fixed, *, whole):
                     first_call = first_call or memory.first_call
                     definitions = max(definitions, memory.definitions)
                     if exceeds(already + kept, limit):
-                        return circuits, shots, held, _CircuitMemory(kept, temporary, static, calls, first_call, definitions)
-    return circuits, shots, held, _CircuitMemory(kept, temporary, static, calls, first_call, definitions)
+                        return circuits, shots, owned, held, _CircuitMemory(kept, temporary, static, calls,
+                                                                            first_call, definitions)
+    return circuits, shots, owned, held, _CircuitMemory(kept, temporary, static, calls, first_call, definitions)
 
 
 def _admit_static_workload(plan, run):
@@ -5255,44 +5441,60 @@ def _admit_static_workload(plan, run):
     Paid work is counted when each attempt reserves it, so without this check a
     Run reached without ``prepare_static``, or a Plan whose later points do not
     fit, would spend its budget on the first points before a refusal. Each check
-    uses the same readout walk as ``prepare_static``. Without any attempt yet,
-    the circuits and shots of the whole Plan go against the cumulative limits.
-    Each point acquires its circuit once, so attempts need no further count.
-    Preparations do, whether or not attempts exist, because a charge without a
-    record stays counted and its row needs another: the circuit preparations counted
-    so far plus one for each circuit point without a record or remote preparation go
-    against ``max_total_circuits``, which caps preparations and execution attempts
-    independently, not their sum, and leaves host kernels out of both. Without a
-    charge left over that total is the
+    uses the same readout walk as ``prepare_static``. Each point acquires its
+    circuit once, and the attempt that its workflow row holds has already
+    reserved that circuit and its shots. The circuit attempts and raw shots that
+    the Run has reserved so far, whatever those attempts returned, plus the
+    circuits and planned shots of the circuit points whose rows hold no attempt,
+    therefore go against ``max_total_circuits`` and ``max_total_shots``. A
+    further attempt of a point, or an attempt of no point, stays in the reserved
+    counts and takes nothing off the request. Without any attempt the request is
+    the whole Plan. Attempts submitted directly never passed this check, so it
+    counts them when it runs next. Preparations count whether or not
+    attempts exist, because a charge without a record stays counted and its row
+    needs another: the circuit preparations counted so far plus one for each
+    circuit point without a record or remote preparation go against
+    ``max_total_circuits``, which caps preparations and execution attempts
+    independently, not their sum, and leaves host kernels out of both. A record
+    that another Run of the Plan prepared needs no preparation here, and this Run
+    counts none for it. Without a charge left over that total is the
     Plan's own count, so this refuses only a Run that an explicit rebuild would
     otherwise take through paid jobs to a refusal at its last point. Data limits
     stay incremental: what results will
     save is not known in advance, and adding their upper bounds would refuse Plans
     that fit. The memory of the points not yet prepared goes against the Method's
-    limit whether or not attempts exist. The check runs once per open Run object
-    unless it refuses, so a retry after ``Run.extend_limits`` checks again, and
+    limit whether or not attempts exist, before the walk's totals, because the
+    walk stops early only when memory refuses and its totals are then partial.
+    A check that passes holds for the open Run object until a preparation or
+    submission that no workflow row owns, such as a direct one, adds work after
+    it (``prepare_experiment``, ``Run._begin_submission``). A refused check holds
+    nothing, so a retry after ``Run.extend_limits`` checks again, and
     ``_rebuild_static_preparations`` runs it again for the limits and preparations
-    of its call. The
-    counts that the axis bounds give go first, because the walk of a point-dependent
+    of its call. The counts that the axis bounds give go first, without the
+    points whose rows hold an attempt, because the walk of a point-dependent
     experiment (``_static_points_workload``) costs a pass per point.
     """
-    fixed = [(experiment, plan._point_shots(experiment)) for experiment in plan.experiments]
-    if not run._state["events"]:
-        run.check_capacity(circuits=plan._point_count(tuple(experiment for experiment, _ in fixed
-                                                            if experiment.batch is not None)),
-                           shots=sum(plan._point_count((experiment,)) * shots for experiment, shots in fixed
-                                     if shots is not None))
-    circuits, shots, _, workload = _static_points_workload(plan, run, fixed, whole=True)
-    if not run._state["events"]:
-        run.check_capacity(circuits=circuits, shots=shots)
-    _admit_circuit_memory(run, workload, "running the remaining circuits of this Plan", whole=True)
-    # The walk above returned early only for the memory refusal, so circuits is complete here.
     state = run._state
-    charges, remote = state["preparation_charges"], state["remote_preparations"]
-    saved = sum(1 for item in state["workflow_items"].values()
-                if (item.prepared_id is not None or item.preparation_id in remote)
-                and charges[item.preparation_id].execution == "quantum_circuit")
-    run.check_capacity(preparations=circuits - saved)
+    fixed = [(experiment, plan._point_shots(experiment)) for experiment in plan.experiments]
+    owners = Counter(item.realization.experiment for item in state["workflow_items"].values()
+                     if item.attempt is not None)
+    run.check_capacity(circuits=sum(plan._point_count((experiment,)) - owners[experiment.name]
+                                    for experiment, _ in fixed if experiment.batch is not None),
+                       shots=sum((plan._point_count((experiment,)) - owners[experiment.name]) * shots
+                                 for experiment, shots in fixed if shots is not None))
+    circuits, shots, owned, _, workload = _static_points_workload(plan, run, fixed, whole=True)
+    _admit_circuit_memory(run, workload, "running the remaining circuits of this Plan", whole=True)
+    # The walk above returned early only for the memory refusal, so its totals are complete here.
+    charges, remote, records = state["preparation_charges"], state["remote_preparations"], state["prepared_artifacts"]
+    saved = attempted = 0
+    for item in state["workflow_items"].values():
+        # A record prepared in another Run of the Plan has no charge here.
+        source = (records[item.prepared_id] if item.prepared_id is not None
+                  else charges[item.preparation_id] if item.preparation_id in remote else None)
+        if source is not None and source.execution == "quantum_circuit":
+            saved += 1
+            attempted += item.attempt is not None
+    run.check_capacity(preparations=circuits - saved, circuits=circuits - attempted, shots=shots - owned)
     state["static_workload_admitted"] = True
 
 
@@ -5383,7 +5585,7 @@ def prepare_static(plan, *, run, settings="first"):
     if exceeds(state["shots"] + known, limits.max_total_shots):
         raise _cumulative_limit_error("max_total_shots", limits.max_total_shots, "raw shots", state["shots"], known,
                                       at_least=any(shots is None for _, shots in fixed))
-    circuits, shots, held, workload = _static_points_workload(plan, run, fixed, whole=settings == "all")
+    circuits, shots, _, held, workload = _static_points_workload(plan, run, fixed, whole=settings == "all")
     # The capacity check and the first preparation follow the whole loop.
     run.check_capacity(preparations=circuits, circuits=circuits, shots=shots)
     if settings == "all":
@@ -5400,6 +5602,119 @@ def prepare_static(plan, *, run, settings="first"):
             prepare_template_rows(plan, run=run, points=selected, templates=templates)
     for index, point in enumerate(selected):
         _prepare_static_item(plan, run, point, held=held if index == 0 else None)
+
+
+def _adopt_manual_attempts(plan, run):
+    """Join each acquisition made directly through `prepare_experiment` and a submit call to the static point it realizes, or stop before new work.
+
+    A direct preparation and submission (``prepare_experiment`` with
+    ``submit_experiment`` or ``submit_detached``) saves its preparation record,
+    attempt and job, but no workflow row owns the attempt, so ``execute_static``
+    would prepare and submit its point again. Each new quantum attempt that no
+    row owns is traced from its preparation record to the static point of the
+    same realization (``Plan._static_point``, then ``Plan._point_realization``
+    for the full bindings). An attempt of no point of this Plan stays
+    independent. A point whose row already holds an attempt keeps that owner,
+    and a later direct attempt of it stays an independent acquisition.
+
+    A point without an attempt takes its only unowned attempt when the point
+    has no row, when its row holds that attempt's preparation record, or when
+    its row holds no preparation and the same runtime seed. A new row takes
+    the record's realization, seed, preparation and attempt. A record that
+    another Run of the Plan prepared has no local charge, so its row has no
+    ``preparation_id`` and this Run counts no preparation for it. The joins of
+    one call commit in one transaction, so a restart reads all of them or none.
+    The joined attempt then serves its point in its current state: pending
+    work stays pending, a completed observation is collected and analyzed,
+    and a failed, cancelled or uncertain attempt keeps its identity, as an
+    attempt the Run submitted itself would. A point that two or more unowned
+    attempts realize, or whose row holds another preparation or seed, has no
+    unambiguous owner. No winner is chosen: every attempt and its data stay
+    in the Run, and ``RuntimeError`` names the point and its attempts before
+    any preparation, admission or submission.
+
+    Every collected chunk reaches the Method's analysis, so a further
+    acquisition of an owned point that the caller collects joins that analysis.
+    A Method that pools acquisitions of one point uses it. For a Method that
+    declares ``_one_acquisition_per_point``, a collected chunk whose attempt
+    is not its point's owner, collected before this Run was reopened or at any
+    time since, leaves no Result possible, so ``RuntimeError`` names the point
+    and both attempts before any further work. The comparison is by attempt,
+    so the several chunks of one trajectory attempt are one acquisition.
+    Uncollected acquisitions never stop the Run.
+
+    Each Run object reads its attempts and collected chunks once, then only
+    those saved or collected since its previous call, so a pass with nothing
+    new reads nothing. The joins reuse the existing workflow row record, with
+    no new field.
+    """
+    state = run._state
+    events, start = state["events"], state["static_adopted"]
+    if start < len(events):
+        items, records = state["workflow_items"], state["prepared_artifacts"]
+        found = {}
+        for event in events[start:]:
+            if event.execution != "quantum_circuit":
+                continue
+            record = records[event.prepared_id]
+            realization = record.realization
+            point = plan._static_point(realization.experiment,
+                                       {binding.parameter: binding.value for binding in realization.bindings})
+            if point is None:
+                continue
+            item = items.get(point.key)
+            if item is not None and item.attempt is not None:
+                continue
+            if plan._point_realization(point.experiment.name, point.bindings) == realization:
+                found.setdefault(point.key, []).append((event, record, item))
+        joins = {}
+        if found:
+            charges = {charge.prepared_id: identity for identity, charge in state["preparation_charges"].items()
+                       if charge.prepared_id is not None}
+        for key, candidates in found.items():
+            (event, record, item), *others = candidates
+            if others:
+                attempts = ", ".join(candidate[0].attempt for candidate in candidates)
+                state["static_blocked"][key] = (f"setting {key!r} has {len(candidates)} measurements submitted "
+                                                f"directly ({attempts}), and the Run cannot tell which one is its "
+                                                "measurement")
+            elif item is None:
+                joins[key] = WorkflowItem(realization=record.realization, runtime=record.runtime,
+                                          preparation_id=charges.get(record.content_id),
+                                          prepared_id=record.content_id, attempt=event.attempt)
+            elif item.prepared_id == record.content_id:
+                joins[key] = item.revise(attempt=event.attempt)
+            elif item.prepared_id is None and item.preparation_id is None and item.runtime == record.runtime:
+                joins[key] = item.revise(preparation_id=charges.get(record.content_id),
+                                         prepared_id=record.content_id, attempt=event.attempt)
+            else:
+                state["static_blocked"][key] = (f"setting {key!r} has a measurement submitted directly "
+                                                f"({event.attempt}) whose preparation or seed differs from the "
+                                                "setting's saved preparation")
+        if joins:
+            run._write(tuple(("workflow_item", key, item) for key, item in joins.items()))
+            items.update(joins)
+        state["static_adopted"] = len(events)
+    chunks, checked = state["chunks"], state["static_collected"]
+    if getattr(type(plan.method), "_one_acquisition_per_point", False) and checked < len(chunks):
+        items, name = state["workflow_items"], type(plan.method).__name__
+        # Collection only appends, so the newest chunks are the unchecked ones.
+        for chunk in islice(reversed(chunks.values()), len(chunks) - checked):
+            point = plan._static_point(chunk.experiment, {binding.parameter: binding.value
+                                                          for binding in chunk.bindings})
+            owner = None if point is None or point.key not in items else items[point.key].attempt
+            if point is not None and owner != chunk.attempt:
+                state["static_blocked"].setdefault(point.key, (
+                    f"setting {point.key!r} has the collected measurement {chunk.attempt} besides its own "
+                    f"measurement {owner}" if owner is not None else
+                    f"setting {point.key!r} has the collected measurement {chunk.attempt}, which the Run cannot "
+                    "use as that setting's measurement") + f", and {name} analyzes one measurement per setting")
+        state["static_collected"] = len(chunks)
+    if state["static_blocked"]:
+        reason = next(iter(state["static_blocked"].values()))
+        raise RuntimeError(f"{reason}, so this Run prepares and submits nothing more. Every measurement keeps its "
+                           "job and data. refresh_submissions(run=run) reads pending jobs, and "
+                           "run.completed_observation(attempt) returns the data of a completed one")
 
 
 def execute_static(plan, *, run):
@@ -5440,9 +5755,16 @@ def execute_static(plan, *, run):
     on their own. Points with attempts are never part of it. The
     remaining points are held together once, at the first point
     without an attempt, and the Method is asked once per call.
+
+    Before anything else, acquisitions that the caller prepared and submitted
+    directly join the points they realize (``_adopt_manual_attempts``), so
+    such a point is collected rather than submitted again. A point without an
+    unambiguous owner stops the loop before new work, and so does a collected
+    further acquisition of a point when the Method analyzes one per point.
     """
     if run.plan is not plan:
         raise ValueError("static execution requires the same live Plan")
+    _adopt_manual_attempts(plan, run)
     unbuilt = next((key for key, item in run._state["workflow_items"].items() if _unbuilt(run, item)), None)
     points = plan._static_points()
     group = _groups_points(plan, run)
@@ -5769,29 +6091,45 @@ def submit_detached(prepared, *, run, checkpoint_sequences=None):
 
     [`submit`][nwqlib.scientist.submit] and `Run.resume` call it for such a
     backend, so most code never does. The [IonQ guide](../ionq.md) calls it
-    directly to submit several circuits with equal shots as one job. The
-    backend checks the whole batch, the submission is saved in the Run's
-    folder, the backend then starts the job, and the job's locator (a
-    `JobLocator`, the provider's identifier of the job) is saved when the
-    backend returns it. If the process ends between the start and
-    the saved locator, the reopened Run has an uncertain submission without
-    a locator, and only the backend's own lookup by the original submission
-    can find the job. An error while starting the job marks the submission
-    and its attempts uncertain, with their work still counted, because the
-    provider may have accepted the request before the error reached this
-    process. A request that the backend can refuse from its saved bytes and
-    configuration is refused before the submission is saved, with nothing
-    counted, so `Run.extend_limits` can lead past it. Each circuit is one
-    attempt with its own shots, also when the
-    backend sends several circuits as rows of one parameterized unit, and
-    the submission records each circuit's position in the job before it
-    starts. The job is never resubmitted or replaced. Read its results with
-    `run.resume()`, `run.wait()` or `refresh_submissions`.
+    directly to submit several circuits with equal shots as one job. Read
+    the job's results with `run.resume()`, `run.wait()` or
+    `refresh_submissions`. In a `Plan` with fixed settings, `resume` and
+    `wait` take each circuit of the job as the measurement of its setting
+    and submit only the settings that have none ([Settings submitted
+    directly](../run_archives.md#settings-submitted-directly)).
+
+    The submission proceeds in this order:
+
+    1. The backend checks the whole batch.
+    2. The submission is saved in the Run's folder. It records each
+       circuit's position in the job.
+    3. The backend starts the job.
+    4. The job's locator (a `JobLocator`, the provider's identifier of the
+       job) is saved when the backend returns it.
+
+    Each circuit is one attempt with its own shots, also when the backend
+    sends several circuits as rows of one parameterized unit. The job is
+    never resubmitted or replaced.
+
+    Failures are handled as follows:
+
+    - If the process ends between the start and the saved locator, the
+      reopened Run has an [uncertain](../glossary.md#uncertain) submission
+      without a locator. Only the backend's own lookup by the original
+      submission can then find the job.
+    - An error while starting the job marks the submission and its attempts
+      uncertain, with their work still counted, because the provider may
+      have accepted the request before the error reached this process.
+    - A request that the backend can reject from its saved bytes and
+      configuration is rejected before the submission is saved, with nothing
+      counted. After `Run.extend_limits` increases a limit, the request can
+      be submitted again.
 
     Args:
-        prepared (tuple[PreparedHandle, ...]): The prepared circuits of this
-            Run and backend, at least one.
-        run (Run): The Run that holds them. It needs a folder.
+        prepared (tuple[PreparedHandle, ...]): One or more circuits prepared
+            in this Run or in another Run with the same Plan and backend
+            configuration.
+        run (Run): The Run that records the submission. It needs a folder.
         checkpoint_sequences (tuple | None): For an adaptive Method, the
             iteration checkpoint of each circuit, in order, or `None`.
 
@@ -5912,32 +6250,45 @@ def _merged_associations(submission, reported, *, run):
 def refresh_submissions(*, run: Run):
     """Read each pending job of a Run once and save the new results, without submitting anything.
 
-    `Run.resume` and `Run.wait` call it, so most code never does. Each new
-    result is saved with its attempt in one step and can be collected once.
-    A job read twice still saves each result once, because results that are
-    already saved are skipped. A submission whose locator was lost is read
-    only through the backend's own lookup by the original submission. Items
-    of a job keep their original positions and result keys, and a provider
-    may add a child job or result identifier to an item but cannot replace
-    one. When a provider reports failure, cancellation or
-    an uncertain state, the remaining attempts become uncertain and stay
-    counted. If reading a job fails, the failure is recorded on its
-    submission and the original exception propagates, with the job's
-    locator, counted work and earlier results kept, so a later call can read
-    the same job again. After `Run.cancel`, each job is sent its cancellation
-    before it is read, and an error from either step does not keep the other
-    jobs from theirs. A failed request does not stop the read of its own job, so
-    what the read finds is saved first, including the result of a job that
-    had already ended. The first error is raised after all the jobs. When the
-    request and the read of one job both fail, the request's error is raised
-    and names the read's failure, and the submission records both.
+    `Run.resume` and `Run.wait` call it, so most code never does.
+
+    Each new result is saved with its attempt in one step and can be
+    collected once. A job read twice still saves each result once, because
+    results that are already saved are skipped. Items of a job keep their
+    original positions and result keys. A provider may add a child job or
+    result identifier to an item, but it cannot replace such an identifier.
+
+    A submission whose job locator (the provider's identifier of the job)
+    was lost is read only through the backend's own lookup by the original
+    submission.
+
+    Failures are handled as follows:
+
+    - When a provider reports failure, cancellation or an uncertain state,
+      the remaining attempts become [uncertain](../glossary.md#uncertain)
+      and stay counted.
+    - If reading a job fails, the failure is recorded on its submission and
+      the original exception propagates. The job's locator, counted work and
+      earlier results are kept, so a later call can read the same job again.
+    - After `Run.cancel`, each job is sent its cancellation request before it
+      is read. An error from either step does not keep the other jobs from
+      their requests and reads. A failed request does not stop the read of
+      its own job, so what the read finds is saved first, including the
+      result of a job that had already ended.
+    - When the request and the read of one job both fail, the request's
+      error is raised and names the read's failure, and the submission
+      records both.
+
+    The first error is raised after all the jobs.
 
     Args:
         run (Run): The Run whose pending jobs are read.
 
     Returns:
         observations (tuple[ObservationChunk, ...]): The newly saved
-            observations.
+            observations. An observation saved by an earlier call, including
+            the one inside `Run.resume`, is not returned again, and
+            `Run.completed_observation` returns it by its attempt.
     """
     # Each refresh splits commit 6 of the module docstring into two
     # transactions, provider status first (``_commit_refresh_status``) and

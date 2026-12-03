@@ -33,13 +33,33 @@ class AdaptVerificationOptions(Record):
     Build it with keyword arguments, for example
     `AdaptVerificationOptions(name="adapt", comparisons=("residual", "sector"))`,
     and pass it to `result.verify(checks=...)`. `name` and `comparisons` are
-    required. `"residual"` and `"sector"` rebuild the Ritz state of the
-    processed Hamiltonian, and `"supplied_reference_energy"` compares two
-    recorded numbers. No reference eigensolve runs. A zero residual can
-    belong to an excited eigenstate, sector expectations do not prove sector
-    membership, and the signed spin contamination keeps its sign. The
-    [GCiM guide](../../algorithms/gcim.md) gives the work limits of these
+    required.
+
+    The comparisons work as follows, and no reference eigensolve runs:
+
+    - `"residual"` and `"sector"` rebuild the Ritz state of the processed
+      Hamiltonian, the operator after `ADAPT.pauli_cutoff`.
+    - `"supplied_reference_energy"` compares two recorded numbers.
+
+    The checks have these limits:
+
+    - A zero residual can belong to an excited eigenstate.
+    - Sector expectations do not prove sector membership.
+    - The signed spin contamination keeps its sign.
+
+    The [GCiM guide](../../algorithms/gcim.md) gives the work limits of these
     checks.
+
+    `residual_tolerance`. For a result without shot sampling, the residual
+    check always reports the residual norm and its interval. It reports the
+    flags `residual_threshold_met`, `pool_limited` and `stalled` only with
+    this tolerance, and otherwise reports them as unavailable with a reason
+    that names this option. Sampled results leave the three flags
+    unavailable in either case.
+
+    `pool_limited` and `stalled` are labels derived from the recorded stop
+    reason when the tolerance is not met, and do not show that the pool
+    cannot improve the answer.
 
     Attributes:
         name: Required. Prefix for the check names of these options.
@@ -47,14 +67,7 @@ class AdaptVerificationOptions(Record):
             `"sector"` and `"supplied_reference_energy"`.
         residual_tolerance: Default `None`. Positive absolute tolerance on the
             residual norm, in the problem's energy unit, so convert it when you
-            change the unit. A non-sampled residual check always reports the
-            residual norm and its interval. It reports the flags
-            `residual_threshold_met`, `pool_limited` and `stalled` only with
-            this tolerance, and otherwise reports them as unavailable with a
-            reason that names this option. Sampled results leave the three
-            flags unavailable in either case. `pool_limited` and `stalled` are
-            labels derived from the recorded stop reason when the tolerance is
-            not met, and do not show that the pool cannot improve the answer.
+            change the unit. See `residual_tolerance` above.
         reference_spin: Default `0.0`. Spin quantum number s, a nonnegative
             integer or half-integer, whose `s(s+1)` defines the spin
             contamination.
@@ -64,7 +77,7 @@ class AdaptVerificationOptions(Record):
             with empty `bindings`, that is, not restricted to particular
             parameter values.
         reference_tolerance: Default `None`. Positive absolute comparison
-            threshold for that energy, required by
+            threshold for the supplied reference energy, required by
             `"supplied_reference_energy"`.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the known bytes of the verification workspace.
@@ -73,12 +86,16 @@ class AdaptVerificationOptions(Record):
             synthesis of the dense unitaries in a supplied reference circuit.
 
     Raises:
-        ValueError: If `comparisons` is empty or repeats a check, if
-            `reference_spin` is not an integer or half-integer, or if
-            `"supplied_reference_energy"` lacks `reference_energy` or
-            `reference_tolerance`, or has them without that comparison. Also
-            if `reference_energy` is not a concrete real scalar with a source
-            and empty `bindings`.
+        ValueError: If one of these holds:
+
+            - `comparisons` is empty or repeats a check
+            - `reference_spin` is not an integer or half-integer
+            - `"supplied_reference_energy"` lacks `reference_energy` or
+              `reference_tolerance`
+            - `reference_energy` or `reference_tolerance` is given without
+              that comparison
+            - `reference_energy` is not a concrete real scalar with a source
+              and empty `bindings`
     """
 
     name: Text

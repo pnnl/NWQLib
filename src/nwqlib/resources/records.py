@@ -1,6 +1,14 @@
 """Records of resource counts and of the cost declarations of circuit blocks.
 
 They hold no quantum SDK object and no executable formula.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Ross, N. J., & Selinger, P. (2016). Optimal ancilla-free Clifford+T approximation of
+    z-rotations. Quantum Information and Computation, 16(11–12), 901–953.
+    arXiv:1403.2975v3
 """
 
 import math
@@ -120,8 +128,16 @@ class ResourceContext(Record):
     Build it with keyword arguments, for example `ResourceContext(basis="cx")`,
     and pass it as `context=` to [`nwqlib.estimate`][nwqlib.scientist.estimate]
     or [`estimate`][nwqlib.resources.fold.estimate]. Every argument is
-    optional, and `ResourceContext()` counts in the `"selected_logical"`
-    basis.
+    optional. `ResourceContext()` counts in the `"selected_logical"` basis.
+
+    `synthesis`. With `basis="clifford_t"`, `TYPICAL_ROTATION_SYNTHESIS`
+    gives each arbitrary single-qubit phase of a block's gate list, such as
+    the global phase of a controlled block, `ceil(3*log2(1/precision))` T
+    gates. This T count is the leading term of the typical count of
+    Ross and Selinger (2016) for an ancilla-free Z rotation to operator
+    error `precision`. It is an `estimate`, not an upper bound, and the block's
+    other gate counts are unavailable ([Estimate fault-tolerant
+    resources](../fault-tolerant-resources.md#project-a-resource-estimate-without-compiling)).
 
     Attributes:
         basis: Default `"selected_logical"`, which counts the planned
@@ -132,19 +148,11 @@ class ResourceContext(Record):
         precision: Default `None`. Positive rotation synthesis precision, in
             the sense that `synthesis` defines, as a `Float64`. An arbitrary
             rotation gets a T count only when the precision and the synthesis
-            are known, and a block's `ResourceLaw` applies only when its
+            are known. A block's `ResourceLaw` applies only when its
             `precision` equals this value.
         synthesis: Default `None`. Source naming the synthesis method. A
             block's [`ResourceLaw`][nwqlib.resources.records.ResourceLaw]
-            applies only under the same choice. With `basis="clifford_t"`,
-            `TYPICAL_ROTATION_SYNTHESIS` gives each arbitrary single-qubit
-            phase of a block's gate list, such as the global phase of a
-            controlled block, `ceil(3*log2(1/precision))` T gates, the leading
-            term of the typical Ross and Selinger count for an ancilla-free Z
-            rotation to operator error `precision` (arXiv:1403.2975v3). That T
-            count is an `estimate`, not an upper bound, and the block's other
-            gate counts are unavailable ([Estimate fault-tolerant
-            resources](../fault-tolerant-resources.md#project-a-resource-estimate-without-compiling)).
+            applies only under the same choice. See `synthesis` above.
         resident: Default `()`. [`Workspace`][nwqlib.resources.records.Workspace]
             entries that stay in memory for the whole workload and are added
             to every memory peak.
@@ -179,15 +187,21 @@ class ResourceContext(Record):
 class ResourceLaw(Record):
     """The cost of one call of a circuit block in one metric, as the block declares it.
 
-    A circuit block of a Plan can declare cost rules for its metrics. The
-    estimate uses a rule only for a call whose control and adjoint flags, cost
-    parameters and call arguments, basis, precision and synthesis all match.
+    A circuit block of a [Plan](../glossary.md#plan) can declare cost rules
+    for its metrics. Build it with keyword arguments when you write a block
+    (see [Compose blocks](../blocks.md)). `metric`, `basis`, `value`,
+    `interpretation` and `evidence` are required.
+
+    The estimate uses a rule only for a call that matches all of these:
+
+    - the control and adjoint flags
+    - the cost parameters and call arguments
+    - the basis, precision and synthesis
+
     The value is a number per call, not a formula, so the estimate can check
     it against the block's known gate decomposition and keep its source
-    without running caller code. Rules in different bases are alternatives, not additions.
-    Build it with keyword arguments when you write a block (see [Compose
-    blocks](../blocks.md)). `metric`, `basis`, `value`, `interpretation` and
-    `evidence` are required.
+    without running caller code. Rules in different bases are alternatives,
+    not additions.
 
     Attributes:
         metric: Required. The count metric the rule supplies.
@@ -252,7 +266,7 @@ class Workspace(Record):
 
     A block's workspace lasts for each call. Entries in
     `ResourceContext.resident` last for the whole workload. Sizes are
-    declarations, not observed allocations, and quantum widths are counted
+    declarations, not observed allocations. Quantum widths are counted
     separately. Build it with keyword arguments. All four fields are
     required.
 
@@ -284,10 +298,12 @@ class ResourceQuantity(Record):
     returns it. The value is `fact.value`, an exact `Rational` (read
     `numerator` and `denominator`) or a `Float64`, in the unit `fact.unit`:
     `count`, or `byte` for byte metrics. A symbolic value is
-    `fact.symbol`, and an unavailable one has `fact.reason` and no value.
+    `fact.symbol`. An unavailable one has `fact.reason` and no value.
     `interpretation` says how to read the value (see [Read a
-    quantity](resources.md#read-a-quantity)). `print(quantity)` shows the value, label
-    and conditions. The fields below are read-only.
+    quantity](resources.md#read-a-quantity)).
+
+    `print(quantity)` shows the value, the label (`interpretation`) and the
+    conditions (`fact.assumptions`). The fields below are read-only.
 
     Attributes:
         metric: Name of the quantity, such as `cx`, `shots` or
@@ -297,9 +313,10 @@ class ResourceQuantity(Record):
             kind among the sources that determined it.
         population: What is counted, for example `"dynamic workload"` for a
             total over the circuits and stages the Program declares or
-            `"simultaneous live footprint"` for a peak. `adaptive_rounds` and
-            `classical_work` name the declared Program nodes they count. A
-            Method's controller and analysis outside the Program are not counted.
+            `"simultaneous live footprint"` for a peak. The metrics
+            `adaptive_rounds` and `classical_work` name the declared Program
+            nodes they count. A Method's iteration code and analysis outside
+            the Program are not counted.
         lifecycle: Workflow stage of the quantity: `"planned"`,
             `"prepared"`, `"submitted"` or `"observed"`. A planning estimate
             gives only `"planned"`.
@@ -314,9 +331,8 @@ class ResourceQuantity(Record):
             value, a subset of `sources`.
         required_schedule: `"serial_acquisitions"` when this peak holds only
             if the circuit executions of each measurement batch run one after
-            another, otherwise
-            `None`. Follow it before comparing the peak with a device
-            capacity.
+            another, otherwise `None`. Follow it before comparing the peak
+            with a device capacity.
         schema_version: Format version of the record, 2.
 
     Raises:
@@ -410,12 +426,16 @@ class WorkloadEstimate(Record):
 
     [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] returns it when no
     device profile is given, and so does [`estimate`][nwqlib.resources.fold.estimate].
+    The estimate is of the logical circuit description, before compilation,
+    routing or error correction.
+
     Read one metric with `quantity(metric)`, or a width or byte peak with
-    `quantity(metric, location=...)`, and list everything with `quantities`
-    or `print(workload)`. A metric whose value cannot be determined, such as
-    a gate count that no exact gate list, registered CX bound or cost rule
-    gives, is present and labeled `unavailable`, never zero. The estimate is of the logical
-    circuit description, before compilation, routing or error correction.
+    `quantity(metric, location=...)`. List everything with `quantities` or
+    `print(workload)`.
+
+    A metric whose value cannot be determined is present and labeled
+    `unavailable`, never zero. An example is a gate count that no exact gate
+    list, registered CX bound or cost rule gives.
 
     `exact_evaluations` counts grouped exact-statistic requests, not returned
     labels, bins or simulator trajectories. A circuit with no terminal
@@ -432,7 +452,8 @@ class WorkloadEstimate(Record):
             per (metric, location), including unavailable ones.
         expressions: Symbolic cost expressions that symbolic quantities
             name. Repeats and shared parts are not expanded.
-        parameters: Circuit parameters those expressions may use.
+        parameters: Circuit parameters that the symbolic cost expressions
+            in `expressions` may use.
         sources: The original evidence records of the cost rules. The
             arithmetic of the estimate does not make them verified.
         defined_selections: Content hashes of the circuit blocks and classical

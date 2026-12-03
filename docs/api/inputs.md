@@ -1,6 +1,6 @@
 # Inputs and input types
 
-Build the matrix, operator and state arguments of a Problem, and look up the types that Problem and record fields accept. The [Supply inputs](../inputs.md) guide says which Method accepts which representation, and [Choose a problem and output](../problems.md) lists the Problems.
+Build the matrix, operator and state arguments of a [Problem](../glossary.md#problem), and look up the types that Problem and record fields accept. The [Supply inputs](../inputs.md) guide says which [Method](../glossary.md#method) accepts which representation, and [Choose a problem and output](../problems.md) lists the Problems.
 
 ```python
 from nwqlib.operators import operator_input, ingest_pauli, PeriodicStencil
@@ -47,8 +47,8 @@ The Pauli operator stays a sum of two terms on 2 qubits, the dense matrix maps `
 | Pauli labels and coefficients | `ingest_pauli(terms, num_qubits=q)` | `OperatorInput`, Pauli terms |
 | Packed Pauli masks | `ingest_pauli_masks(x, z, coefficients, num_qubits=q)` | `OperatorInput`, Pauli terms |
 | A periodic grid operator with mass, diffusion and potential | `PeriodicStencil(q, mass, diffusion, potential)` | Parameters, accepted as a Problem's matrix |
-| A periodic band operator `sum_b beta_b S^b` of cyclic shifts | `ingest_band(offsets, coefficients, num_qubits=q)` | `OperatorInput`, band coefficients |
-| The Hermitian parts L and H of `A = L + iH`, given separately, with an optional lower bound of L that you know | `ingest_cartesian(L, H, dissipative_lower_bound=None)` | `OperatorInput`, the two parts |
+| A periodic band operator $\sum_b \beta_b S^b$ of cyclic shifts | `ingest_band(offsets, coefficients, num_qubits=q)` | `OperatorInput`, band coefficients |
+| The Hermitian parts $L$ and $H$ of $A = L + iH$, given separately, with an optional lower bound of $L$ that you know | `ingest_cartesian(L, H, dissipative_lower_bound=None)` | `OperatorInput`, the two parts |
 | A block-encoding circuit of an operator, with its normalization and error bound | `ingest_block_encoding(encoding, reference=..., hermitian=...)` | `OperatorInput`, the circuit with its stated properties |
 | Fermionic ladder-operator strings | `ingest_fermion(terms, num_modes=q)`, then `.fermion_terms().to_pauli(mapping="jw")` | `OperatorInput`, fermionic, then Pauli |
 | A double-factorized electronic Hamiltonian | `ingest_df(T, factors, ...)`, then `.to_pauli()` | `FactorizedHamiltonian`, then `DFConversion` |
@@ -60,7 +60,9 @@ The Pauli operator stays a sum of two terms on 2 qubits, the dense matrix maps `
 | A computational basis state | `ingest_occupation(bits, num_qubits=q)` | `StateInput`, at most q X gates |
 | Norm and spectral bounds of an operator | `refine_operator_facts(A, unit=..., scope=..., refinements=(...))` | `OperatorFactReport` |
 
-Every function checks the bytes it will keep against `max_bytes` before it copies data. The default `None` uses the physical memory of the computer. To check whether a large input fits under `max_bytes` before you build it, use the size formula for its representation in [Input cost controls](../development/input_contracts.md). Coordinates follow Qiskit, with qubit 0 the rightmost tensor factor and the rightmost character of a Pauli label.
+Coordinates follow Qiskit, with qubit 0 the rightmost tensor factor and the rightmost character of a Pauli label.
+
+Every function checks the bytes it will keep against `max_bytes` before it copies data. The default `None` uses the physical memory of the computer. To check whether a large input fits under `max_bytes` before you build it, use the size formula for its representation in [Input cost controls](../development/input_contracts.md).
 
 ## Operators
 
@@ -125,6 +127,39 @@ Every function checks the bytes it will keep against `max_bytes` before it copie
     options:
       heading_level: 3
       show_signature: false
+
+## Oscillator networks
+
+Define the masses and connections of a passive network, then build a `LinearDynamics` problem and select a physical energy in joules. The [oscillator guide](../oscillators.md) works through a release from a viscoelastic mount using the energy coordinates of [Schade et al. (2026)](https://arxiv.org/pdf/2609.20721v2#page=6).
+
+::: nwqlib.problems.oscillators
+    options:
+      heading_level: 3
+      members: false
+
+::: nwqlib.problems.oscillators.OscillatorNetwork
+    options:
+      heading_level: 3
+      members:
+        - release_forces
+        - dynamics
+        - energy
+        - coordinates
+        - bodies
+
+::: nwqlib.problems.oscillators.Connector
+    options:
+      heading_level: 3
+
+::: nwqlib.problems.oscillators.Spring
+    options:
+      heading_level: 3
+
+::: nwqlib.problems.oscillators.MaxwellArm
+    options:
+      heading_level: 3
+      members:
+        - relaxation_rate
 
 ## Fermionic and factorized operators
 
@@ -254,9 +289,15 @@ Problem and record fields use these types. A field typed `OperatorData` or `Stat
 | `Count` | An `int` that is 0 or larger |
 | `Text` | A string that is not empty after surrounding whitespace is removed |
 | `ContentID` | A string identifying record content. NWQLib generates `"sha256:"` followed by 64 lowercase hexadecimal digits |
-| `Unit`, `Scope`, `Source`, `Basis` | Records that label a value's unit, its scope, its source and a coordinate basis |
-| `Float64`, `Complex128`, `Rational` | Scalar records: a finite binary64 value, a complex pair of them, an exact integer ratio in lowest terms |
-| `Symbol`, `Limit` | A named mathematical symbol, and a limit on one resource in one workflow stage |
+| `Unit` | A record that labels a value's unit |
+| `Scope` | A record that labels a value's scope |
+| `Source` | A record that labels a value's source |
+| `Basis` | A record that labels a coordinate basis |
+| `Float64` | A scalar record of a finite binary64 value |
+| `Complex128` | A scalar record of a complex pair of finite binary64 values |
+| `Rational` | A scalar record of an exact integer ratio in lowest terms |
+| `Symbol` | A named mathematical symbol |
+| `Limit` | A limit on one resource in one workflow stage |
 
 None of these types accepts a `bool` where a number is expected.
 
@@ -335,3 +376,10 @@ None of these types accepts a `bool` where a number is expected.
 ::: nwqlib.core.records.Limit
     options:
       heading_level: 3
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN 978-1-611973-35-8. [doi:10.1137/1.9781611973365](https://doi.org/10.1137/1.9781611973365)
+- Schade, Malte, Sophia Simon, Nathan Wiebe, Scott Keating, Cyrill Bösch, and Andreas Fichtner (2026). *Quantum Simulation of Dissipative Non-Markovian Coupled Classical Oscillators*. [arXiv:2609.20721v2](https://arxiv.org/abs/2609.20721v2).

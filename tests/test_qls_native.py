@@ -1,7 +1,8 @@
 """Actual native QLS selection, canonical phase synthesis and acquisitions, Q<=8.
 
-Planning runs the closed-form polynomial selection and the canonical Wx
-phase synthesis. The 2e-10 comparison floor is numerical headroom, not a
+Planning runs the closed-form polynomial selection, and the first circuit
+preparation the canonical Wx phase synthesis, whose residual the Result
+reports. The 2e-10 comparison floor is numerical headroom, not a
 vendor certificate. These tests compare actual circuits with independent
 polynomial recurrences on the recorded coefficients.
 """
@@ -117,7 +118,7 @@ def test_native_inverse_polynomial_action_and_physical_recovery(case):
     if embedded:
         selected = selected[2:]
     scale = np.linalg.norm(rhs) * kappa * rec.polynomial.rescale / alpha
-    delta = rec.phase_error
+    delta = result.phase_error
     assert np.linalg.norm(actual - scale * selected) <= scale * delta + NUMERICAL_FLOOR
     assert (
         abs(result.algorithm_success_mass - np.linalg.norm(selected) ** 2)
@@ -132,7 +133,7 @@ def test_native_inverse_polynomial_action_and_physical_recovery(case):
     assert chosen.reconstruction.width == (5 if embedded else 4)
 
 
-def test_phase_residual_reaches_the_executed_inverse_through_k_s_and_the_solution_norm():
+def test_phase_residual_reaches_the_executed_inverse_through_k_s_and_the_solution_norm(tmp_path, monkeypatch):
     """A phase residual far above rounding enters the physical output as ``k s delta/||y||``.
 
     For ``A = diag(1, .1)``, alpha = 1 and k = 10, the eigenvector b's give ``||y||`` of 1 and 10. Recovery multiplies the
@@ -141,6 +142,8 @@ def test_phase_residual_reaches_the_executed_inverse_through_k_s_and_the_solutio
     its worst case ``e + k s delta`` exceeds ``epsilon_inv`` while the computation is valid: the summary must show that
     value, and it must not read as a passed accuracy check. The executed action differs from the exact polynomial by
     more than rounding and at most ``||b|| k s delta/alpha``, which shows delta in the frame the relation claims.
+    A saved Result keeps the residual of its phases, so loaded alone it verifies with the same allowance and
+    computes no phases.
     """
     from nwqlib.algorithms.qls.verification import QLSVerification
 
@@ -153,7 +156,7 @@ def test_phase_residual_reaches_the_executed_inverse_through_k_s_and_the_solutio
         actual = result.value
         rec = chosen.reconstruction
         e, k, s, delta = (rec.polynomial.residual_check_value, rec.polynomial_kappa, rec.polynomial.rescale,
-                          rec.phase_error)
+                          result.phase_error)
         assert 1e-5 < delta <= 1e-3 and k == 10.0 and s > 1
         expected = np.linalg.solve(matrix, rhs)
         assert np.linalg.norm(expected) == pytest.approx(norm, rel=1e-15, abs=0)
@@ -170,8 +173,18 @@ def test_phase_residual_reaches_the_executed_inverse_through_k_s_and_the_solutio
         worst = e + k * s * delta
         text = str(result)
         assert worst > chosen.method.epsilon_inv and f"{worst:.3g}" in text
-        assert f"{delta:.3g}" in text and f"{rec.phase_tolerance:.3g}" in text
+        assert f"{delta:.3g}" in text and f"{rec.phase_recipe.tolerance:.3g}" in text
         assert text.endswith("accuracy not assessed") and "PASS" not in text
+    result.save(tmp_path / "result")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("a saved Result computed phases")
+
+    monkeypatch.setattr("nwqlib.subroutines.qsp.phases.solve_wx_qsp_phases", forbidden)
+    loaded = nwqlib.load_result(tmp_path / "result")
+    receipt = loaded.verify(checks=QLSVerification(comparisons=("inverse_relative_error",)))[0]
+    assert loaded.phase_error == delta
+    assert {f.fact.quantity: f.fact.value.value for f in receipt.applications[0].facts} == facts
 
 
 def test_classical_summary_gives_the_polynomial_check_without_a_phase_component():
@@ -180,8 +193,10 @@ def test_classical_summary_gives_the_polynomial_check_without_a_phase_component(
     baseline = nwqlib.plan(problem, method=QLS(), execution="classical", seed=7)
     chosen = nwqlib.plan(problem, method=QLS(phase_tol=1e-3), execution="classical", seed=7)
     assert chosen.reconstruction.polynomial == baseline.reconstruction.polynomial
-    assert chosen.reconstruction.phase_tolerance is None and chosen.reconstruction.phase_error is None
-    text = str(nwqlib.solve(chosen))
+    assert chosen.reconstruction.phase_recipe is None
+    result = nwqlib.solve(chosen)
+    assert result.phase_record is None and result.phase_error is None
+    text = str(result)
     assert f"{chosen.reconstruction.polynomial.residual_check_value:.3g}" in text and "not applicable" in text
 
 
@@ -203,7 +218,7 @@ def test_native_shortcut_pair_preserves_right_singular_unit_action():
         if method == "shortcut_native_svp":
             _, singular, right = np.linalg.svd(
                 g
-            )  # One D4 independent reference, no full circuit operator.
+            )  # One independent reference, no full circuit operator.
             reference = right.conj().T @ (
                 np.polynomial.chebyshev.chebval(singular, coefficients) * (right @ np.eye(4)[:, 2])
             )
@@ -215,7 +230,7 @@ def test_native_shortcut_pair_preserves_right_singular_unit_action():
         expected = selected / norm
         overlap = np.vdot(expected, actual)
         aligned = actual * np.conj(overlap) / abs(overlap)
-        delta = rec.phase_error
+        delta = result.phase_error
         tolerance = 2 * delta / norm + NUMERICAL_FLOOR
         assert np.linalg.norm(aligned - expected) <= tolerance
         # Dalzell arXiv:2406.12086v2, Appendix C, Theorem 1 over ||y|| in [1, k] gives the unrescaled
@@ -250,7 +265,7 @@ def test_native_banded_quadratic_form_preserves_physical_scale():
     scale = 4 * rec.polynomial.rescale / 3
     physical = scale * branch
     expected = float(abs(physical[0]) ** 2 - abs(physical[1]) ** 2)
-    delta = rec.phase_error
+    delta = result.phase_error
     tolerance = scale**2 * (2 * np.linalg.norm(branch) + delta) * delta + NUMERICAL_FLOOR
     assert abs(result.value - expected) <= tolerance
     assert chosen.reconstruction.width == 4

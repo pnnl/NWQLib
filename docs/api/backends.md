@@ -1,13 +1,21 @@
 # Backends, profiles and export
 
-Choose the backend that runs a Plan's circuits, forecast run time and memory on a device profile before a run, and export circuits as OpenQASM. Import the OpenQASM functions and records from `nwqlib.io`, `TimingObservation` from `nwqlib.execution`, and every other entry on this page from `nwqlib.backends`, except the forecast records `AxisAssessment`, `AssessmentDetail` and `TimePrediction`, which are defined in `nwqlib.backends.assessment`.
+Choose the backend that runs a [Plan](../glossary.md#plan)'s circuits, forecast run time and memory on a device profile before a run, and export circuits as OpenQASM.
+
+Import the entries on this page from these modules:
+
+- the OpenQASM functions and records from `nwqlib.io`
+- `TimingObservation` from `nwqlib.execution`
+- every other entry from `nwqlib.backends`, except the forecast records `AxisAssessment`, `AssessmentDetail` and `TimePrediction`, which are defined in `nwqlib.backends.assessment`
 
 ```python
 from nwqlib.backends import AerBackend, Allocation, DeviceProfile, assess
 from nwqlib.io import export_qasm, write_qasm3_file
 ```
 
-Pass a backend as `backend=` to `solve` or `prepare`. Without one, a quantum Plan runs on `AerBackend()`. The expectation of Z in the state |0> is exactly 1:
+Pass a backend as `backend=` to `solve` or `prepare`. Without one, a quantum Plan runs on `AerBackend()`.
+
+For example, the expectation of Z in the state |0> is exactly 1:
 
 ```python
 from nwqlib import Expectation, solve
@@ -22,16 +30,20 @@ print(result.value)  # 1.0
 
 ## Choose a backend
 
-| Backend and class | Readouts | Needs |
+| Backend and class | Outputs | Needs |
 | --- | --- | --- |
-| [Qiskit Aer](../aer.md), local: `AerBackend` | Counts, and exact Pauli expectations, probabilities and amplitudes | `nwqlib[aer]` |
-| [NWQ-Sim](../nwqsim.md), local: `NWQSimBackend` | Counts. CPU statevector also gives exact Pauli expectations, probabilities and amplitudes | A runner built for one backend and method |
-| [NWQ-Sim on a Slurm cluster](../slurm.md): `NWQSimSlurmBackend` with `SlurmProfile` | As NWQ-Sim | A runner built at the site and a Slurm account |
+| [Qiskit Aer](../aer.md), local: `AerBackend` | Counts, and Pauli expectations, probabilities and amplitudes by exact readout, which involves no shot sampling but is subject to numerical rounding | `nwqlib[aer]` |
+| [NWQ-Sim](../nwqsim.md), local: `NWQSimBackend` | Counts. CPU statevector also gives Pauli expectations, probabilities and amplitudes by exact readout | A runner built for one backend and method |
+| [NWQ-Sim on a Slurm cluster](../slurm.md): `NWQSimSlurmBackend` with `SlurmProfile` | The same as NWQ-Sim | A runner built at the site and a Slurm account |
 | [IBM Quantum](../ibm.md): `IBMRuntimeBackend` | Counts and provider expectation estimates | `nwqlib[ibm]` and a saved IBM account or a token in `NWQLIB_IBM_RUNTIME_TOKEN` |
-| [IonQ QPU](../ionq.md): `IonQBackend` | Raw counts | `nwqlib[ionq]` and an API key in `NWQLIB_IONQ_API_KEY` |
+| [IonQ QPU or cloud simulator with a hardware noise model](../ionq.md): `IonQBackend` | Raw counts | `nwqlib[ionq]` and an API key in `NWQLIB_IONQ_API_KEY` |
 | [Quantinuum H2 through Nexus](../nexus.md): `NexusBackend` | Counts | `nwqlib[nexus]` and an existing qnexus login |
 
-Every backend except Aer runs jobs that continue after Python exits. Save the Run to a directory and reopen it with `load_run`, as [Continue an interrupted run](../run_archives.md) describes. NWQLib has checked the cloud and Slurm backends only offline, without a live account, queue or device, and each Run on one of them issues a warning that says so once. [Choose a backend](../backends.md) compares them, and [Backend adapter contract](../development/execution.md#backend-adapter-contract) states the rules every backend implements.
+Every backend except Aer runs jobs that continue after Python exits. Save the [Run](../glossary.md#run) to a directory and reopen it with `load_run`, as [Continue an interrupted run](../run_archives.md) describes.
+
+NWQLib checks the cloud and Slurm backends offline. The backend guides describe live runs on [IBM hardware](../ibm.md#runs-on-ibm-hardware) and [NERSC Perlmutter](../slurm.md#what-has-been-checked). Each Run on one of these backends issues a warning about the scope of these checks once.
+
+[Choose a backend](../backends.md) compares the backends, and [Backend adapter contract](../development/execution.md#backend-adapter-contract) states the rules every backend implements.
 
 ::: nwqlib.backends.connection.AerBackend
     options:
@@ -72,7 +84,11 @@ Every backend except Aer runs jobs that continue after Python exits. Save the Ru
 
 ## Forecast cost and feasibility
 
-A `DeviceProfile` describes a machine and its time models, and an `Allocation` the resources granted to a workload. `nwqlib.estimate(plan, profile=profile, allocation=allocation)` forecasts every planned execution of the Plan whose parameters are already fixed and returns a `PlanEstimate`. `assess` forecasts one such execution, for example the one that `selected.resolve("expectation")` returns in the example below. Nothing runs, and the numbers below are synthetic, not measurements of a machine. The one-qubit Plan prepares `|1>` as H, Z, H and reads `<Z>` exactly, which counts one invocation, one exact evaluation and three logical operations, so the engineering model predicts 0.25 + 0.5 + 3 × 0.125 = 1.125 seconds:
+A `DeviceProfile` describes a machine and its time models, and an `Allocation` describes the resources granted to a workload.
+
+`nwqlib.estimate(plan, profile=profile, allocation=allocation)` returns a `PlanEstimate`. It forecasts each planned execution of the Plan if the parameters of that execution are already fixed. `assess` forecasts one such execution, for example the one that `selected.resolve("expectation")` returns in the example below. Nothing runs, and the numbers below are synthetic, not measurements of a machine.
+
+For example, the one-qubit Plan below prepares `|1>` as H, Z, H and reads `<Z>` by exact readout. Its execution counts one invocation, one exact evaluation and three logical operations, so the engineering model predicts 0.25 + 0.5 + 3 × 0.125 = 1.125 seconds:
 
 ```python
 from datetime import datetime, timezone
@@ -263,7 +279,7 @@ A Run carries a forecast when `prepare` receives a `ComparisonRow` whose estimat
 
 ## Export OpenQASM
 
-`export_qasm` converts any Qiskit circuit to OpenQASM 3 or 2. `write_qasm3_file` and `write_qasm3` write a Plan's circuit (`plan.construction`) as OpenQASM 3 without a quantum SDK, for the constructions listed in [Export OpenQASM](../qasm-streaming.md#writer-subset), and `materialize_qasm3_file` imports such a file back into Qiskit after checking it against its write record.
+`export_qasm` converts any Qiskit circuit to OpenQASM 3 or 2. `write_qasm3_file` and `write_qasm3` write a Plan's circuit (`plan.construction`) as OpenQASM 3 without a quantum SDK, for the constructions listed in [Export OpenQASM](../qasm-streaming.md#writer-subset). `materialize_qasm3_file` imports such a file back into Qiskit after checking it against its write record, the `QasmWriteReceipt` that `write_qasm3_file` returned.
 
 ::: nwqlib.io.qasm.export_qasm
     options:

@@ -17,7 +17,7 @@ carries its original coordinate and the UUID of its
 prepared circuit (``snapshot``) in circuit metadata, so decoding does not
 depend on the order of returned PUBs. The adapter follows the rules in
 ``nwqlib.backends.connection``. docs/ibm.md records the offline qualification
-scope.
+scope and the runs on IBM devices that were checked.
 
 Experiments whose circuits differ only in rotation angles
 (``Method.row_templates``) share one compiled parameterized template. One
@@ -43,6 +43,7 @@ from copy import copy
 from dataclasses import dataclass, replace
 from io import BytesIO
 import json
+from math import isfinite
 import os
 from typing import Annotated, ClassVar, Literal
 
@@ -77,12 +78,12 @@ def sampler_decode_bytes(widths, shots):
     return shots * (9 * sum((width + 7) // 8 for width in widths) + sum(widths) + 32)
 
 
-# The reasons that _estimate_result gives for an unavailable standard error:
-# no stds, ZNE applied, and ZNE neither shown nor excluded.
+# Reasons that _estimate_result records for an unavailable standard error.
 _ESTIMATE_REASONS = (
     "provider did not return stds",
     "ZNE was applied, so the provider's stds is kept only in provider_metadata_json",
     "NWQLib did not determine whether ZNE was applied, so the provider's stds is kept only in provider_metadata_json",
+    "provider stds is nonfinite or negative; its reported value is kept in provider_metadata_json",
 )
 
 
@@ -113,7 +114,8 @@ def _portable_metadata(value):
     and tuples in its options, which ``nwqlib._run_journal.encode`` refuses.
     Dataclasses become dictionaries of their fields, dictionary keys text,
     tuples and arrays lists, NumPy scalars Python numbers and datetimes ISO
-    8601 text. Any other object becomes its ``repr``, so a paid estimate is
+    8601 text. Nonfinite floats become the strings ``"inf"``, ``"-inf"``
+    or ``"nan"``. Any other object becomes its ``repr``, so a paid estimate is
     saved whatever objects its metadata holds.
     """
     import dataclasses
@@ -129,6 +131,8 @@ def _portable_metadata(value):
         return _portable_metadata(value.tolist())
     if isinstance(value, datetime):
         return value.isoformat()
+    if isinstance(value, float) and not isfinite(value):
+        return str(value)
     return value if value is None or type(value) in (bool, int, float, str) else repr(value)
 
 
@@ -201,73 +205,154 @@ class IBMRuntimeBackend(Record):
     """IBM Quantum Runtime connection for sampled counts and provider expectation estimates.
 
     Build it with keyword arguments, for example
-    `IBMRuntimeBackend(device="ibm_example", instance="my-instance")`,
+    `IBMRuntimeBackend(device="ibm_example", instance=instance_crn)`,
     and pass it as `backend=` to [`prepare`][nwqlib.scientist.prepare].
-    `device` and `instance` are required. It needs the `ibm`
-    extra. Counts use the client-side SamplerV2 of qiskit-ibm-runtime and a
-    provider estimate its client-side EstimatorV2, which build each job on
-    this computer and submit it to IBM's `executor` program. The Estimator's
-    values and their reported uncertainty are computed on this computer by
-    qiskit-mitigation when the job is read, and NWQLib keeps them as
-    reported without verifying their statistical interpretation.
-    Construction reads no credential and contacts no service. Preparation and
-    retrieval use the saved SDK account named by `account_name`, or otherwise the
-    token in the environment variable named by `token_env`, and no credential is
-    saved in the configuration or the Run's files.
+    `device` and `instance` are required. It needs the `ibm` extra.
 
-    Preparation compiles each circuit for the device with the Plan's runtime seed
-    and keeps the logical-to-physical layout. The preparation record also keeps
-    the native two-qubit depth of the compiled circuit
-    ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]). It
-    is qualified only for counts whose options keep the provider's dynamical
-    decoupling, gate twirling and measurement twirling off (`options_json`),
-    and it describes the compiled circuit that NWQLib submits. It is never
-    qualified for a provider estimate,
-    because the Estimator measures the observable with circuits that the
-    provider builds from the compiled one. A requested depth limit also
-    refuses a circuit when the installed nwqlib, Qiskit or qiskit-ibm-runtime
-    version differs from the one recorded at its preparation, as after a Run
-    is reopened in another environment
+    Counts use the client-side SamplerV2 of qiskit-ibm-runtime, and a provider
+    estimate uses its client-side EstimatorV2. Both build each job on this
+    computer and submit it to IBM's `executor` program. The Estimator's values
+    and their reported uncertainty are computed on this computer by
+    qiskit-mitigation when the job is read. NWQLib keeps them as reported,
+    without verifying their statistical interpretation.
+
+    Preparation and retrieval use the saved SDK account named by
+    `account_name`, or otherwise the token in the environment variable named
+    by `token_env`. Construction reads no credential and contacts no service,
+    and no credential is saved in the configuration or the Run's files.
+
+    **Compilation and native depth.** Preparation compiles each circuit for
+    the device with the Plan's runtime seed and keeps the logical-to-physical
+    layout. The preparation record also keeps the native two-qubit depth of
+    the compiled circuit
+    ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
+
+    The depth is qualified, in the sense of the
+    [IBM Runtime guide](../ibm.md#native-two-qubit-depth), only for counts
+    whose options keep the provider's dynamical decoupling, gate twirling and
+    measurement twirling off (`options_json`). It describes the compiled
+    circuit that NWQLib submits. It is never qualified for a provider
+    estimate, because the Estimator measures the observable with circuits
+    that the provider builds from the compiled one.
+
+    With a requested depth limit (`max_2q_depth`), NWQLib also rejects a
+    circuit when the installed nwqlib, Qiskit or qiskit-ibm-runtime version
+    differs from the one recorded at its preparation, as after a Run is
+    reopened in another environment
     (`nwqlib.backends.inspection.check_native_depth_cap`).
-    The Estimator's resilience level is
-    zero unless `options_json` selects another, so no error mitigation runs
-    implicitly, and the Plan sets the precision. A Run with a folder saves each
-    prepared circuit as QPY (Qiskit's binary circuit format). Before it keeps the
-    bytes, it compares their number with what is left of `max_data_bytes` and
-    twice their number with the Method's `max_bytes` or the physical memory of
-    the computer. The Run also bounds decoded arrays. SDK HTTP buffering, retries,
-    compilation memory, the SDK's own QPY serialization, the SDK's building of
-    each job and processing of its result on this computer, wall time and
-    billing are not bounded. When a later result fails to
-    decode, `Run.resume`, which `Run.wait` calls on each pass, keeps the
-    results already decoded. A resumed read fetches the whole job payload
-    again, and results already saved skip only the local decoding. NWQLib has
-    tested this backend only offline, with SDK and
-    transport checks, and has not tested live accounts, queues or devices. The
-    [IBM Runtime guide](../ibm.md) describes jobs, retrieval and cancellation.
 
-    When a Plan's experiments differ only in rotation angles, as the rows of
-    `LCHS(estimator="sampled_pairs")` do, preparation compiles one
-    circuit with those angles as parameters for each group of experiments
-    with the same gates, and one job sends all unsubmitted experiments, each
-    group as one Sampler PUB with one row of parameter values per experiment.
+    The Estimator's resilience level is zero unless `options_json` selects
+    another, so no error mitigation runs implicitly. The Plan sets the
+    precision.
+
+    **Saved data and limits.** A Run with a folder saves each prepared circuit
+    as QPY (Qiskit's binary circuit format). Before the Run keeps the QPY
+    bytes, it compares their number with what is left of `max_data_bytes`,
+    and twice their number with the Method's `max_bytes` or the physical
+    memory of the computer. The Run also bounds decoded arrays. These are not
+    bounded:
+
+    - SDK HTTP buffering
+    - retries
+    - compilation memory
+    - the SDK's own QPY serialization
+    - the SDK's building of each job and processing of its result on this
+      computer
+    - wall time
+    - billing
+
+    When a later result fails to decode, `Run.resume` keeps the results
+    already decoded, and `Run.wait` calls `Run.resume` on each pass. A resumed
+    read fetches the whole job payload again, and results already saved skip
+    only the local decoding.
+
+    NWQLib tests this backend offline, with SDK and transport checks. The
+    [IBM Runtime guide](../ibm.md#runs-on-ibm-hardware) lists the runs on IBM
+    devices that were checked and what each covered. The guide also describes
+    jobs, retrieval and cancellation.
+
+    **Experiments that differ only in angles.** When a Plan's experiments
+    differ only in rotation angles, as the rows of
+    `LCHS(estimator="sampled_pairs")` do, preparation compiles one circuit
+    with those angles as parameters for each group of experiments with the
+    same gates. One job sends all unsubmitted experiments, each group as one
+    Sampler PUB (primitive unified bloc, the unit of input of an IBM
+    primitive) with one row of parameter values per experiment.
+
     Every experiment keeps its own preparation record (with its values in
     `PreparedArtifact.template`), attempt and requested shots, which count
-    against the Run's limits as before. With `use_fractional_gates=True`, a
-    compiled circuit whose RZZ angles are parameters is instead folded for
-    each experiment (see `use_fractional_gates`), and the experiments that
-    need the same correction gates share one circuit and one PUB, so the
-    number of PUBs depends on the values. A reopened Run binds a later
-    experiment to the saved compiled circuit, or folds that circuit for it,
-    without compiling again.
+    against the Run's limits as before.
+
+    With `use_fractional_gates=True`, a compiled circuit whose RZZ angles are
+    parameters is instead folded for each experiment (see
+    `use_fractional_gates`), and the experiments that need the same correction
+    gates share one circuit and one PUB, so the number of PUBs depends on the
+    values. A reopened Run binds a later experiment to the saved compiled
+    circuit, or folds that circuit for it, without compiling again.
+
+    `options_json`. For counts, preparation sets each of
+    `dynamical_decoupling.enable`, `twirling.enable_gates` and
+    `twirling.enable_measure` that the request leaves unset to `false`, the
+    client-side Sampler's default. An option set to `true` stays on, and the
+    native depth of that preparation is then unqualified. The requested
+    options must also meet these conditions:
+
+    - With twirling on, `twirling.num_randomizations` and
+      `twirling.shots_per_randomization` must both be integers whose product
+      is the requested shots, so that the Sampler returns that number of
+      shots.
+    - Preparation rejects `environment.private=true`, whose result IBM
+      returns only once.
+    - Experimental option overrides are rejected, because they can bypass
+      the requested readout and its uncertainty.
+
+    The preparation record keeps the effective options, the requested options
+    with the defaults that preparation writes in
+    ([`PreparedArtifact.provider_options_json`][nwqlib.execution.PreparedArtifact]).
+    Every job of the preparation is sent with them, also from a reopened Run
+    with another installed SDK, whose own validation can still reject them.
+    A request that the SDK rejects while it builds a job raises only after
+    the submission is recorded. The Run then keeps that submission as
+    [uncertain](../glossary.md#uncertain), with its usage counted.
+
+    `use_fractional_gates`. Preparation rejects options that IBM documents as
+    unsupported with fractional gates:
+
+    - gate twirling
+    - probabilistic error cancellation
+    - noise amplification by probabilistic error amplification (PEA)
+
+    The rejected options include Estimator resilience level 2, which turns
+    gate twirling on.
+
+    The compiler cannot fold an RZZ angle that is a parameter of a compiled
+    template (`Method.row_templates`). Preparation therefore folds each
+    experiment's angle θ = kπ + r, with -π/2 ≤ r ≤ π/2 and integer k,
+    without compiling again. The folded form is, in this order:
+
+    1. RZZ(|r|) on the same two qubits, with an X gate on one of them before
+       and after it when r < 0
+    2. RZ(π) on each of the two qubits when k is odd
+    3. kπ/2 added to the circuit's global phase
+
+    The folded circuit has the same unitary as the compiled one, global phase
+    included.
+
+    Preparation rejects a device target without these gates on the qubits of
+    such an RZZ, or without RZZ angles 0 to π/2 there. Before a job is
+    recorded, every row of parameter values is checked with the SDK's RZZ
+    angle check (`validate_rzz_pubs`). The compiled and folded circuits are
+    saved as they were made, so a reopened Run uses the same choice.
 
     Attributes:
         kind: Fixed `"ibm"`, the backend type.
         device: Required. IBM device name.
-        instance: Required. IBM instance. `"auto"` is rejected, because retrieval
-            and job recovery compare it with the job's own instance.
+        instance: Required. Full cloud resource name (CRN) from the Instances
+            page of IBM Quantum Platform. Reading or recovering a job requires
+            this string to match the CRN that IBM records for the job.
+            `"auto"` is rejected.
         account_name: Default `None`. Name of a saved IBM SDK account. With
-            `None`, the token is read from the variable `token_env` names.
+            `None`, the token is read from the variable that `token_env` names.
         token_env: Default `"NWQLIB_IBM_RUNTIME_TOKEN"`. Environment variable that
             holds the API token, read only during preparation or retrieval.
         mode: Default `"job"`. `"batch"` or `"session"` attaches every job to the
@@ -278,25 +363,7 @@ class IBMRuntimeBackend(Record):
             SDK when the device is opened.
         options_json: Default `"{}"`. JSON object of the requested primitive
             options. It states the requested options, not the server's defaults,
-            and the configuration keeps it as given. For counts, preparation
-            sets each of `dynamical_decoupling.enable`, `twirling.enable_gates`
-            and `twirling.enable_measure` that the request leaves unset to
-            `false`, the client-side Sampler's default. With twirling on,
-            `twirling.num_randomizations` and
-            `twirling.shots_per_randomization` must both be integers whose
-            product is the requested shots, so that the Sampler returns that
-            number of shots. Preparation refuses `environment.private=true`,
-            whose result IBM returns only once. A request that the SDK
-            refuses while it builds a job raises only after the submission
-            is recorded, and the Run keeps that submission as uncertain with
-            its usage counted. The preparation record keeps these effective options
-            ([`PreparedArtifact.provider_options_json`][nwqlib.execution.PreparedArtifact]),
-            and every job of the preparation is sent with them, also from a
-            reopened Run with another installed SDK, whose own validation can
-            still reject them. An option set to `true` stays on, and the
-            native depth of that preparation is then unqualified.
-            Experimental option overrides are rejected, because they can
-            bypass the requested readout and its uncertainty.
+            and the configuration keeps it as given. See `options_json` above.
         optimization_level: Default `1`. Qiskit preset pass-manager level, 0 to 3.
             A level other than 1 adds the
             [roundoff exclusion](../glossary.md#roundoff-exclusion)
@@ -312,25 +379,8 @@ class IBMRuntimeBackend(Record):
             IBM's fractional gates, RX(θ) at any angle and RZZ(θ) with
             0 ≤ θ ≤ π/2, and compiles for that device target, whose RZZ angle
             bounds make Qiskit fold a bound RZZ angle into that range. A device
-            without them is refused when it is opened. Preparation refuses
-            options that IBM documents as
-            unsupported with fractional gates: gate twirling, probabilistic
-            error cancellation and noise amplification by probabilistic error
-            amplification (PEA), including Estimator resilience level 2, which
-            turns gate twirling on. The compiler cannot fold an RZZ angle that
-            is a parameter of a compiled template (`Method.row_templates`), so
-            preparation folds each experiment's angle θ = kπ + r, with
-            -π/2 ≤ r ≤ π/2 and integer k, without compiling again: RZZ(|r|)
-            on the same two qubits, with an X gate on one of them before and
-            after it when r < 0, then RZ(π) on each of them when k is odd,
-            and kπ/2 added to the circuit's global phase. The folded circuit
-            has the same unitary as the compiled one, global phase included.
-            Preparation refuses a device target without these gates on the
-            qubits of such an RZZ, or without RZZ angles 0 to π/2 there.
-            Before a job is recorded, every row of parameter values is
-            checked with the SDK's RZZ angle check (`validate_rzz_pubs`). The
-            compiled and folded circuits are saved as they were made, so a
-            reopened Run uses the same choice.
+            without them is rejected when it is opened. See
+            `use_fractional_gates` above.
 
     Raises:
         ValueError: If `container_id` is given in job mode or missing in batch or
@@ -339,8 +389,9 @@ class IBMRuntimeBackend(Record):
     """
 
     qualification_notice: ClassVar[str] = (
-        "IBM Runtime has offline SDK/transport qualification only; live account, queue and hardware "
-        "behavior are unqualified. Check the selected device before relying on hardware results.")
+        "IBM Runtime is checked offline (SDK, transport and result decoding) and on IBM devices only for the "
+        "small workloads listed at https://pnnl.github.io/NWQLib/ibm/#runs-on-ibm-hardware. Check the "
+        "selected device, options and workload before relying on hardware results.")
     kind: Literal["ibm"] = "ibm"
     supports_synchronous: ClassVar[bool] = False
     supports_template_pubs: ClassVar[bool] = True
@@ -1428,6 +1479,9 @@ class IBMRuntimeBackend(Record):
         if (not isinstance(value, scalar) or value.shape != () or value.dtype.kind != "f"
                 or error is not None and (not isinstance(error, scalar) or error.shape != () or error.dtype.kind != "f")):
             raise ValueError("Estimator data must match the original scalar observable and parameter coordinate")
+        point = float(value)
+        if not isfinite(point):
+            raise ValueError("provider-reported estimate must be finite")
         if ensemble is not None and (not isinstance(ensemble, scalar) or ensemble.shape != () or ensemble.dtype.kind != "f"):
             raise ValueError("Estimator ensemble uncertainty has a foreign observable/parameter shape")
         # The client-side EstimatorV2 of qiskit-ibm-runtime 0.52.0 puts target_precision in the job
@@ -1435,10 +1489,7 @@ class IBMRuntimeBackend(Record):
         target_precision = pub.metadata.get("target_precision")
         if target_precision is not None and target_precision != estimate.precision:
             raise ValueError("Estimator result has a different original target precision")
-        from math import isfinite
         raw_error, raw_ensemble = (None if error is None else float(error)), (None if ensemble is None else float(ensemble))
-        if any(item is not None and (not isfinite(item) or item < 0) for item in (raw_error, raw_ensemble)):
-            raise ValueError("provider-reported uncertainty must be finite and nonnegative")
         # stds becomes the standard error only when ZNE is known to be off,
         # and the raw provider uncertainties are kept either way.
         # The options text was admitted at preparation and reserved with the
@@ -1451,14 +1502,20 @@ class IBMRuntimeBackend(Record):
             zne = requested.get("resilience", {}).get("zne_mitigation")
         if type(zne) is not bool and requested.get("resilience_level") == 0:
             zne = False
-        no_stds, fit, unknown = _ESTIMATE_REASONS
-        reason = (no_stds if error is None else fit if zne is True else unknown if zne is not False else None)
+        no_stds, fit, unknown, invalid_stds = _ESTIMATE_REASONS
+        if raw_error is None:
+            reason = no_stds
+        elif not isfinite(raw_error) or raw_error < 0:
+            reason = invalid_stds
+        else:
+            reason = fit if zne is True else unknown if zne is not False else None
         metadata = dict(primitive=_portable_metadata(job_metadata), pub=_portable_metadata(pub.metadata),
-                        reported_data=dict(stds=raw_error, ensemble_standard_error=raw_ensemble))
+                        reported_data=dict(stds=_portable_metadata(raw_error),
+                                           ensemble_standard_error=_portable_metadata(raw_ensemble)))
         # The provider metadata of a paid job is encoded without a size limit and counted at its actual
         # size when the outcome is saved (Run._write), so a large one never needs a second fetch.
         stored = encode(metadata, None)
-        result = _estimate_value(estimate.content_id, float(value), raw_error if reason is None else None, reason,
+        result = _estimate_value(estimate.content_id, point, raw_error if reason is None else None, reason,
                                  options_text, stored)
         return BackendRunResult(execution_mode=ExecutionMode.ESTIMATED,
             backend_target=self.target_for(native.metadata["observation"]),

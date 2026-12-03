@@ -37,28 +37,30 @@ _CONSTRUCTORS = dict(preparation=native._preparation_circuit, primitives=native.
 # values for B_held,other and H_archive. Compare it with the selection
 # peak under the same accounting, counting shared operator bytes once.
 def write_blocks(blocks, files):
-    """Return the saved form of a Method's selected blocks, for its `save_archive` hook.
+    """Return the saved form of a Method's blocks, for its `save_archive` hook.
 
     Import it from `nwqlib.blocks`. Call it in
     `save_archive(plan, files)` with the archive object `files` that the hook
-    receives, and store the returned dict with the saved Plan. Each
-    block is written once, base blocks before the blocks that transform them.
-    Only the built-in preparation, Pauli SELECT and readout, reflection and
-    transformed blocks can be saved. A signed Pauli SELECT or readout saves its
-    operator and amplitude array only, because loading derives the coefficients
-    from the operator, and blocks that share an operator or amplitude array
-    write it once.
+    receives, and store the returned dict with the saved
+    [Plan](../glossary.md#plan).
 
-    The selection limit of
+    Only these built-in blocks can be saved: preparation, Pauli SELECT, Pauli
+    readout, reflection and transformed blocks. Each block is written once,
+    base blocks before the blocks that transform them. A signed Pauli SELECT
+    or readout saves its operator and amplitude array only, because loading
+    derives the coefficients from the operator. Blocks that share an operator
+    or amplitude array write it once.
+
+    This function takes no byte limit. The byte limits of the archive apply
+    to each file it writes. The `max_bytes` limit of
     [`select_signed_pauli`][nwqlib.blocks.selection.select_signed_pauli] does not
-    bound the whole archive or the live packed operator. Code that holds a
-    whole archive in memory, for example to transfer it, needs its own
-    allowance. This function takes no byte
-    limit, and the archive's byte limits apply to each file it writes.
+    bound the whole archive or the packed operator in memory. Code that holds a
+    whole archive in memory, for example to transfer it, needs its own byte
+    budget.
 
     Args:
         blocks (Iterable[SelectedBlock]): The blocks to save, usually the Plan's
-            bound blocks.
+            [bound](../glossary.md#binding) blocks.
         files (ArchiveFiles): The archive object of the hook.
 
     Returns:
@@ -115,21 +117,24 @@ def write_blocks(blocks, files):
 def read_blocks(data, records, files):
     """Restore the blocks saved by `write_blocks`, for a Method's `load_archive` hook.
 
-    Import it from `nwqlib.blocks`. A saved kind selects one
-    constructor from a fixed table of built-in block
-    kinds, so loading never imports or calls code named in the archive. A
-    preparation is bound to its restored state input, and a transformed block
-    is bound to its restored base. A signed Pauli
-    SELECT or readout derives its coefficients from the restored operator with
-    the expression selection uses, so alpha, the coefficients and the PREP
-    amplitudes equal those before saving, and a SELECT and its readout share one
-    restored operator.
+    Import it from `nwqlib.blocks`. Loading never imports or calls code named
+    in the archive, because the saved kind of a block selects one constructor
+    from a fixed table of built-in block kinds.
+
+    A preparation is bound to its restored state input, and a transformed
+    block is bound to its restored base. A signed Pauli SELECT or readout
+    derives its coefficients from the restored operator with the expression
+    that [`select_signed_pauli`][nwqlib.blocks.selection.select_signed_pauli]
+    uses. Alpha, the coefficients and the PREP amplitudes therefore equal
+    those before saving. A SELECT and its readout share one restored
+    operator.
 
     Args:
         data (dict): The saved block graph that `write_blocks` returned.
-        records (Sequence[SelectedDefinition]): The selected definitions that the
-            saved root blocks refer to by position. The reference Method passes
-            `plan.construction.selections`.
+        records (Sequence[SelectedDefinition]): The
+            [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition]
+            records that the saved root blocks refer to by position. The
+            reference Method passes `plan.construction.selections`.
         files (ArchiveFiles): The archive object of the hook.
 
     Returns:

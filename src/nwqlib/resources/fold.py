@@ -134,7 +134,10 @@ class _Fold:
       the registered CX slot bounds of the library's own blocks. A call with
       none of these has unknown gate metrics, never zero. When a gate
       decomposition and a cost rule describe the same metric, the
-      decomposition must agree with the rule.
+      decomposition must agree with the rule. A composite block
+      (``SelectedDefinition.calls``) costs the sum of its children's calls,
+      each costed by these rules and multiplied by its count, and its peaks
+      are the largest of its children's.
     - Footprints. Allocate and Release move a running quantum width per
       (role, location). Workspace declarations add bytes per location. Peaks
       are maxima over the traversal, and a batch peak that assumes one job at
@@ -543,20 +546,64 @@ class _Fold:
         interpretation they declare.
         """
         selected = self.selected[call.signature]
-        actual = {item.parameter: number(item.value) for item in selected.cost_parameters}
-        if len(actual) != len(selected.cost_parameters):
-            raise ValueError("duplicate selected cost parameter")
-        for argument in call.arguments:
-            value = self.scalar(argument.value, bindings)
-            if argument.parameter in actual and actual[argument.parameter] != value:
-                raise ValueError("call argument conflicts with selected cost parameter")
-            actual[argument.parameter] = value
+        actual = self.actual(selected, ((argument.parameter, self.scalar(argument.value, bindings))
+                                        for argument in call.arguments))
         # Operation-local context fixes basis, precision and synthesis. Selected identity
         # fixes control, adjoint, base choice, laws and workspace declarations.
         key = (self.identities[call.signature], tuple(sorted(actual.items())))
         self.admission.tick(1 + len(actual))
         if key in self.leaves:
             return self.leaves[key]
+        if selected.calls:
+            result = self.composite(selected)
+        else:
+            result = self.selection_cost(selected, actual)
+        self.leaves[key] = result
+        return result
+
+    def actual(self, selected, arguments):
+        """Return the parameter values of one call of ``selected``: its cost parameters and ``arguments``."""
+        actual = {item.parameter: number(item.value) for item in selected.cost_parameters}
+        if len(actual) != len(selected.cost_parameters):
+            raise ValueError("duplicate selected cost parameter")
+        for parameter, value in arguments:
+            if parameter in actual and actual[parameter] != value:
+                raise ValueError("call argument conflicts with selected cost parameter")
+            actual[parameter] = value
+        return actual
+
+    def composite(self, selected):
+        """Cost one call of a composite block as the sum of its children's calls (``SelectedDefinition.calls``).
+
+        Each child is costed by ``selection_cost`` with the parameter values
+        that the composite's record fixes. A parameter that it leaves open,
+        such as a rotation angle that only circuit building fixes, admits
+        only the child's cost rules that list it in ``unbound_parameters``.
+        The child's per-call cost is multiplied by its number of calls, so
+        the composite's ``calls`` count is the number of child calls, its
+        depths add serially and an unknown child cost stays unknown.
+        """
+        total = self.zero_costs
+        for call in selected.calls:
+            child = call.definition
+            actual = self.actual(child, ((item.parameter, number(item.value)) for item in call.arguments))
+            free = frozenset(parameter.name for parameter in child.signature.parameters
+                             if parameter.name not in actual)
+            key = (child.content_id, tuple(sorted(actual.items())), free)
+            self.admission.tick(1 + len(actual) + len(free))
+            if key not in self.leaves:
+                self.leaves[key] = self.selection_cost(child, actual, free)
+            total = self.merge_cost(total, self.scale_cost(self.leaves[key], call.count))
+        return total
+
+    def selection_cost(self, selected, actual, free=frozenset()):
+        """Cost one call of a block that is not composite at the parameter values ``actual``.
+
+        ``free`` names parameters without a value at this call (``composite``).
+        A cost rule applies when every parameter it does not list in
+        ``unbound_parameters`` has the value that the rule fixes, so a rule
+        that fixes a free parameter does not apply.
+        """
         summaries, conformance = {}, {}
         for law in selected.resource_laws:
             self.admission.tick(1 + len(law.bindings) + len(law.unbound_parameters) + len(actual))
@@ -565,7 +612,7 @@ class _Fold:
             if (law.basis != self.context.basis or law.controlled != selected.controlled
                     or law.adjoint != selected.adjoint or law.precision != self.context.precision
                     or law.synthesis != self.context.synthesis
-                    or not covered <= actual.keys()
+                    or not covered <= actual.keys() | free
                     or fixed != {key: value for key, value in actual.items() if key not in covered}):
                 continue
             if law.metric not in GATES and law.metric != "classical_work":
@@ -611,7 +658,6 @@ class _Fold:
                 and (self.context.precision is None or self.context.synthesis is None)):
             for metric in ("t", "t_depth"):
                 result[metric] = _unknown("arbitrary rotations require explicit precision and selected synthesis law")
-        self.leaves[key] = result
         self.admission.tick(len(result))
         return result
 
@@ -753,14 +799,20 @@ class _Fold:
             result[key] = value if _same_footprint(value, resident.get(key, _Value())) else replace(value, requires_serial=True)
         return result
 
-    def call_workspace(self, call):
-        """Return a call's declared per-invocation workspace, or one unknown entry if none is declared."""
-        selected = self.selected[call.signature]
+    def call_workspace(self, call, selected=None):
+        """Return a call's declared per-invocation workspace, or one unknown entry if none is declared.
+
+        ``selected`` is the definition called, the call's own selection by
+        default or a child of a composite block. A child without quantum
+        ports, such as a global phase, is placed like a call without ports.
+        """
+        selected = self.selected[call.signature] if selected is None else selected
         from .records import Workspace
         workspace = selected.workspace
         # Absence of a memory declaration cannot certify zero native workspace.
         if not workspace:
-            location = self.admission.registers[call.ports[0].wire].location if call.ports else "host"
+            location = (self.admission.registers[call.ports[0].wire].location
+                        if call.ports and selected.signature.quantum else "host")
             workspace = (Workspace(location=location, purpose="workspace", bytes=None, source=selected.implementation),)
         return workspace
 
@@ -843,18 +895,25 @@ class _Fold:
             live = self.update_live(live, node.wire, bindings, -1)
         elif isinstance(node, BlockCall):
             costs = self.leaf(node, bindings)
-            self.defined.add(self.identities[node.signature])
-            peaks = self.peaks(peaks, self.snapshot(live, classical, bindings, self.call_workspace(node)))
-            extra = self.selected[node.signature].semantics.workspace
-            if extra != 0:
-                location = self.admission.registers[node.ports[0].wire].location if node.ports else "logical_device"
-                value = _Value(extra) if extra is not None else _unknown("unknown extra quantum workspace")
-                for metric in ("logical_width", "clean_ancilla", "dirty_ancilla"):
-                    key_peak = (metric, location)
-                    # An unclassified known workspace cannot be called clean or dirty.
-                    if metric != "logical_width":
-                        value = _unknown("extra workspace clean/dirty role not declared")
-                    peaks[key_peak] = self.combine(peaks.get(key_peak, _Value()), value)
+            selected = self.selected[node.signature]
+            # A composite call reaches its children's definitions too.
+            self.defined.update((self.identities[node.signature], *(call.definition.content_id
+                                                                    for call in selected.calls)))
+            # A composite's children run one after another, so its peak is the
+            # largest of theirs.
+            for definition in tuple(call.definition for call in selected.calls) or (selected,):
+                call_peaks = self.snapshot(live, classical, bindings, self.call_workspace(node, definition))
+                extra = definition.semantics.workspace
+                if extra != 0:
+                    location = self.admission.registers[node.ports[0].wire].location if node.ports else "logical_device"
+                    value = _Value(extra) if extra is not None else _unknown("unknown extra quantum workspace")
+                    for metric in ("logical_width", "clean_ancilla", "dirty_ancilla"):
+                        key_peak = (metric, location)
+                        # An unclassified known workspace cannot be called clean or dirty.
+                        if metric != "logical_width":
+                            value = _unknown("extra workspace clean/dirty role not declared")
+                        call_peaks[key_peak] = self.combine(call_peaks.get(key_peak, _Value()), value)
+                peaks = self.peaks(peaks, call_peaks)
         elif isinstance(node, (Measure, Reset)):
             costs = dict(self.zero_costs)
             width = self.scalar(self.admission.registers[node.wire].width, bindings)
@@ -1203,11 +1262,18 @@ class _Fold:
         if self.catalog is not None:
             work = _unknown(self.catalog)
         else:
-            work = _Value()
+            work, counted = _Value(), set()
             for selected in self.construction.selections:
                 if self.identities[selected.signature.name] in self.defined:
-                    work = self.combine(work, _Value(selected.construction_work, "upper_bound") if selected.construction_work is not None
-                                        else _unknown("selected native definition construction work unavailable"))
+                    # A composite's children are definitions of their own, each
+                    # counted once with the construction's other definitions.
+                    for definition in (selected, *(call.definition for call in selected.calls)):
+                        if definition.content_id in counted:
+                            continue
+                        counted.add(definition.content_id)
+                        work = self.combine(work, _Value(definition.construction_work, "upper_bound")
+                                            if definition.construction_work is not None
+                                            else _unknown("selected native definition construction work unavailable"))
             for kernel in self.construction.kernels:
                 if kernel.content_id in self.defined:
                     work = self.combine(work, _Value(kernel.construction_work, "upper_bound"))
@@ -1226,26 +1292,58 @@ def estimate(construction: SelectedConstruction, *, context: ResourceContext | N
     """Estimate the resources of a planned circuit description without building or running it.
 
     Most callers use [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate],
-    which calls this function on `plan.construction`. The estimate walks the
-    circuit description once per distinct context and keeps symbolic costs
-    in a compact expression table. It reads no numerical input data,
-    synthesizes no gates and does not unroll repeated parts. Its bookkeeping
-    work is reported as `WorkloadEstimate.work_units`.
+    which calls this function on `plan.construction`.
+
+    The estimate walks the circuit description once per distinct context and
+    keeps symbolic costs in a compact expression table. It reads no
+    numerical input data, synthesizes no gates and does not unroll repeated
+    parts. Its bookkeeping work is reported in
+    [work units](../glossary.md#work-units) as `WorkloadEstimate.work_units`.
 
     The totals count what the circuit description declares. `adaptive_rounds`
-    counts the rounds of its `AdaptiveLoop` nodes, and `classical_work` its
-    classical stages and kernels. A Method's controller and analysis outside the
-    description are not counted, so a zero in either does not mean that the
-    Method uses no feedback or host computation. Quantum RWPE, for example,
-    updates its Gaussian state between circuits outside its description, so both
-    are exact zeros beside its counted circuits and shots.
+    counts the rounds of its `AdaptiveLoop` nodes. `classical_work` counts its
+    classical stages and kernels. A Method's iteration code and analysis
+    outside the description are not counted, so a zero in either does not
+    mean that the Method uses no feedback or classical computation.
+
+    For example, quantum RWPE (random-walk phase estimation) updates its
+    Gaussian state between circuits outside its description, so both
+    `adaptive_rounds` and `classical_work` are exact zeros beside its
+    counted circuits and shots.
 
     The result depends only on the construction, the context and `catalog`.
     A caller that estimates several points of one Plan can pass one `memo`
-    dictionary for the duration of its operation, and an equal construction,
+    dictionary for the duration of its operation. An equal construction,
     context and `catalog` then return the estimate already computed. The
-    `memo` dictionary belongs to that caller, and there is no process-wide
+    `memo` dictionary belongs to that caller. There is no process-wide
     cache.
+
+    `catalog`. When `catalog` is given, the counts of the templates are not
+    the totals of a Run. A count is exactly zero only when no query bound
+    from the templates can contribute to it. The conditions for a zero read
+    every definition that the Program declares, including one that the root
+    never runs, because a query can select it. A declaration that no
+    experiment selects may prevent a zero but never produces a false one.
+
+    These counts are zero:
+
+    - When no block call, measurement, reset or measurement batch is
+      declared, the gate, depth, call, measurement, reset, setting,
+      unique-setting, preparation-component, shot and exact-evaluation
+      counts are zero.
+    - `shots` is zero when the Program declares at least one terminal
+      measurement batch and all of them return exact statistics.
+    - `exact_evaluations` is zero when the Program declares at least one
+      terminal measurement batch and all of them sample counts.
+
+    Every other count and the construction work are unavailable with the
+    reason that `catalog` gives, except the setting and repetition
+    declarations of a root measurement batch, which keep their values.
+
+    Each width and byte peak keeps its value, evidence and schedule
+    condition. Its `population` and `fact.scope` name it a declared
+    footprint of the templates at their supplied or symbolic parameter
+    values, not a peak over a Run. The reason is added to `assumptions`.
 
     Args:
         construction (SelectedConstruction): The planned circuit description,
@@ -1262,43 +1360,22 @@ def estimate(construction: SelectedConstruction, *, context: ResourceContext | N
             experiments of `construction` are templates of queries whose
             parameter values a Run chooses one query at a time, as
             [`Method.query_catalog_reason`][nwqlib.algorithms.protocol.Method.query_catalog_reason]
-            returns it for `nwqlib.estimate(plan)`. The counts of the
-            templates are then not the totals of a Run, and a count is
-            exactly zero only when no query bound from the templates can
-            contribute to it. The conditions for a zero read every
-            definition that the Program declares, including one that the
-            root never runs, because a query can select it. When no block
-            call, measurement, reset or measurement batch is declared, the
-            gate, depth, call, measurement, reset, setting, unique-setting,
-            preparation-component, shot and exact-evaluation counts are
-            zero. `shots` is zero when the Program declares at least one
-            terminal measurement batch and all of them return exact
-            statistics, and `exact_evaluations` is zero when it declares at
-            least one and all of them sample counts. A declaration that no
-            experiment selects may prevent a zero but never produces a false
-            one. Every other count and the construction work are unavailable
-            with this reason, except the setting and repetition declarations
-            of a root measurement batch, which keep their values. Each width
-            and byte peak keeps its value, evidence and schedule condition,
-            and its `population` and `fact.scope` name it a declared
-            footprint of the templates at their supplied or symbolic
-            parameter values, not a peak over a Run. The reason is added to
-            `assumptions`.
+            returns it for `nwqlib.estimate(plan)`. See `catalog` above.
 
     Returns:
         workload (WorkloadEstimate): One quantity per metric and location.
             Every quantity has `lifecycle="planned"` and keeps its label,
             location and original evidence. A metric whose value cannot be
-            determined, such as a gate count that no exact gate list,
-            registered CX bound or cost rule (`ResourceLaw`) of the blocks
-            gives, is present as unavailable, not as zero.
+            determined is present as unavailable, not as zero. An example is
+            a gate count that no exact gate list, registered CX bound or cost
+            rule (`ResourceLaw`) of the blocks gives.
 
     Raises:
         ValueError: If an exact count is an integer that a saved record
-            cannot hold, outside -10**4299 < value < 10**4300, two applicable
-            cost rules of a block conflict, a block's declared cost rule
-            contradicts its exact gate list, or its bookkeeping work would
-            exceed the limit stated above.
+            cannot hold, outside `-10**4299 < value < 10**4300`, two
+            applicable cost rules of a block conflict, a block's declared
+            cost rule contradicts its exact gate list, or its bookkeeping work
+            would exceed the limit stated above.
     """
     context = ResourceContext() if context is None else context
     if memo is None:

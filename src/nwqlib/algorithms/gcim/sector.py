@@ -1,4 +1,12 @@
-"""Exact particle-number and spin expectations for checking GCiM states."""
+"""Exact particle-number and spin expectations for checking GCiM states.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Higham, N. J. (2002). Accuracy and Stability of Numerical Algorithms (2nd ed.).
+    SIAM. doi:10.1137/1.9780898718027
+"""
 
 from __future__ import annotations
 
@@ -19,32 +27,38 @@ def sector_expectations(
     max_bytes: int | None = None,
     max_products: int | None = None,
 ) -> dict[str, Any]:
-    """Return the exact particle number, spin projection and total spin of a state.
+    """Compute the particle-number, spin-projection and spin-squared expectations of a state.
 
     The returned dict holds `<N>`, `<S_z>` and `<S^2>` of the normalized
     state and the spin contamination `<S^2> - s(s+1)` for
-    `s = reference_spin`, which keeps its sign. Qubit j is spin orbital j in
-    the interleaved order of the fermionic pools: even qubits are alpha
-    (`S_z = +1/2`) and odd qubits beta. `<N>` and `<S_z>` are diagonal in the
-    occupation basis and come from bit probabilities. `<S^2>` uses a
-    matrix-free action of `S^2`. These expectations describe the state. A
-    value equal to a sector's eigenvalue does not prove membership in that
-    sector, and the result is marked `"validation_gate": False`.
+    `s = reference_spin`, which keeps its sign.
 
-    For the computed probability vector p of a q-qubit state,
-    ``m_j = sum_(x: x_j = 1) p_x`` gives ``<N> = sum_j m_j`` and
+    Qubit j is spin orbital j in the interleaved order of the fermionic
+    pools. Even qubits are alpha (`S_z = +1/2`), and odd qubits are beta.
+
+    `<N>` and `<S_z>` are diagonal in the occupation basis and come from bit
+    probabilities. `<S^2>` uses a matrix-free action of `S^2`.
+
+    These expectations describe the state. A value equal to a sector's
+    eigenvalue does not prove membership in that sector, and the result is
+    marked `"validation_gate": False`.
+
+    **Rounding error.** For the computed probability vector p of a q-qubit
+    state, ``m_j = sum_(x: x_j = 1) p_x`` gives ``<N> = sum_j m_j`` and
     ``<S_z> = (1/2) sum_j (-1)**j m_j`` by exchanging two finite sums.
     At most q marginal scalars are stored, and `fsum` then forms the two
     weighted sums. Multiplication by one half is exact when it does not
-    underflow. With ``N = 2**q`` entries in p, ``P = sum p_x``, ``M = N/2``,
+    underflow.
+
+    With ``N = 2**q`` entries in p, ``P = sum p_x``, ``M = N/2``,
     ``gamma(r) = r*u/(1 - r*u)`` and unit roundoff u, each marginal error is
     at most ``gamma(M - 1)*m_j`` for normal arithmetic. The difference from
     the occupation-diagonal dot products on the same p is
-    ``T_N <= q*P*[gamma(N) + gamma(M - 1) + u*(1 + gamma(M - 1))]`` for `<N>`
-    and ``T_{S_z} <= T_N/2`` (Higham, Accuracy and Stability of Numerical
-    Algorithms, 2nd ed., Lemma 3.1 and Chapter 3,
-    doi:10.1137/1.9780898718027). Absolute underflow terms are added if
-    reached.
+
+        T_N <= q*P*[gamma(N) + gamma(M - 1) + u*(1 + gamma(M - 1))]
+
+    for `<N>` and ``T_{S_z} <= T_N/2`` (Higham (2002), Lemma 3.1 and
+    Chapter 3). Absolute underflow terms are added if reached.
 
     Args:
         state: State vector of length `2**q`, nonzero. It is normalized

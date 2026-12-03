@@ -1,18 +1,30 @@
-"""Kernel-reflection polynomial of Dalzell's shortcut quantum linear solver.
+"""Kernel-reflection polynomial of the Dalzell kernel shortcut for quantum linear systems.
 
-Dalzell, "A shortcut to an optimal quantum linear system solver",
-arXiv:2406.12086v2. Equation and page numbers refer to that version. Algorithm 1
-(p. 5) applies kernel reflection (KR) to ``|e_n>`` through QSVT on the
-augmented matrix ``G_t`` of Eq. (11). KR uses the even degree-``2 ell``
-polynomial ``K`` of App. B.3, Eq. (62), built from the filter ``F`` of
-App. B.2, Eq. (52), with ``Delta = 1/kappa`` and ``ell`` from Eq. (6).
+The polynomial follows Dalzell (2024). Equation and page numbers refer to
+arXiv version 2 of that work. The circuit of
+[`QLS`][nwqlib.algorithms.qls.method.QLS] and its classical numerical model
+use this polynomial.
+
+Algorithm 1 (p. 5) applies kernel reflection (KR) to ``|e_n>`` through
+quantum singular value transformation (QSVT) on the augmented matrix
+``G_t`` of Eq. (11). KR uses the even degree-``2 ell`` polynomial ``K`` of
+App. B.3, Eq. (62), built from the filter ``F`` of App. B.2,
+Eq. (52), with ``Delta = 1/kappa`` and ``ell`` from Eq. (6).
+
 Lemma 3 gives ``K(0) = 1`` and ``|K| <= 1`` on ``[-1, 1]``, and p. 4
 states ``-1 <= K(x) <= -1 + 4 eta/(1 + eta)`` for ``1/kappa <= x <= 1``.
-Lemma 3, item 2, prints this upper bound for ``|K(x)|``, which cannot hold
-for ``eta < 1/3`` because the bound is then negative. The proof, through
-Eq. (63), bounds ``K(x)`` itself. That signed bound is the statement of
-p. 4 and the one behind Eqs. (5) and (17). The QLS Method's circuit and its
-classical numerical model use this polynomial.
+
+**Statement of Lemma 3.** Lemma 3, item 2, prints the upper bound of p. 4
+for ``|K(x)|``, which cannot hold for ``eta < 1/3`` because the bound is
+then negative. The proof, through Eq. (63), bounds ``K(x)`` itself. That signed
+bound is the statement of p. 4 and the one behind Eqs. (5) and (17).
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Dalzell, A. M. (2024). A shortcut to an optimal quantum linear system solver.
+    arXiv:2406.12086v2
 """
 
 from __future__ import annotations
@@ -30,23 +42,25 @@ from nwqlib.subroutines.qsp.phases import chebyshev_grid
 
 @dataclass(frozen=True, kw_only=True)
 class KernelReflectionPolynomial:
-    """Kernel-reflection polynomial `K` of Dalzell arXiv:2406.12086v2, App. B.3, Eq. (62).
+    """Kernel-reflection polynomial `K` of Dalzell (2024), App. B.3, Eq. (62).
 
     [`plan_kernel_reflection`][nwqlib.subroutines.qsp.shortcut.plan_kernel_reflection]
-    returns a coefficient-free plan, and the QLS Method's planning fills in
-    the coefficients. The domain gap is `Delta = 1/kappa_be`. The fields below are read-only.
+    returns this record without coefficients, as a sizing plan, and
+    [`QLS`][nwqlib.algorithms.qls.method.QLS] fills in the coefficients
+    when it plans. The domain gap is `Delta = 1/kappa_be`. Its fields are
+    read-only.
 
     Attributes:
         coefficients: Chebyshev coefficients of the even kernel-reflection
-            polynomial, or empty for a coefficient-free sizing plan.
-        kr_ell: Integer half-degree from Dalzell arXiv:2406.12086v2, Eq. 6.
+            polynomial, or empty for a sizing plan without coefficients.
+        kr_ell: Integer half-degree from Dalzell (2024), Eq. (6).
         kappa_be: Reciprocal of the gap `Delta = 1/kappa_be`, a lower
             bound on the nonzero singular values of the normalized input.
             It is not a matrix condition number. QLS passes its polynomial
             domain parameter, which is at least its encoded inverse-gap
-            parameter `alpha/sigma_min(A)` or the caller's bound on it (the `kappa`
-            setting of [`QLS`][nwqlib.algorithms.qls.method.QLS]). That
-            parameter can exceed `sigma_max(A)/sigma_min(A)`
+            parameter `alpha/sigma_min(A)` or the caller's bound on it (the
+            `kappa` argument of [`QLS`][nwqlib.algorithms.qls.method.QLS]).
+            That parameter can exceed `sigma_max(A)/sigma_min(A)`
             ([QLS guide](../../algorithms/qls.md#inputs-scale-and-padding)).
         kr_eta: Kernel-reflection approximation parameter in `(0, 1]`.
     """
@@ -58,21 +72,21 @@ class KernelReflectionPolynomial:
 
     @property
     def degree(self) -> int:
-        """Even KR degree, structurally ``2 * kr_ell`` (Dalzell arXiv:2406.12086v2, Eq. 6)."""
+        """Even kernel-reflection degree, always ``2 * kr_ell`` (Dalzell (2024), Eq. (6))."""
 
         return 2 * self.kr_ell
 
 
 def dalzell_eta_from_precision(epsilon_inv: float) -> float:
-    """Return the known-norm shortcut choice ``eta = eps / sqrt(2)``.
+    """Return the kernel-reflection parameter ``eta = eps / sqrt(2)`` for a norm estimate equal to the solution norm.
 
-    Dalzell (arXiv:2406.12086v2, pp. 5-6, before Eq. (22)) chooses this
-    kernel-reflection
-    parameter for the norm estimate equal to the solution norm,
-    ``t = ||x||``. Eq. (20) bounds the output trace distance by
-    ``eta / cos(theta_t)``, and ``cos(theta_t) = 1/sqrt(2)`` at that ``t``,
-    so the bound equals ``eps``. The shortcut solvers use this ``eta`` for
-    every numeric ``t``. For ``t != ||x||`` the same bound is
+    Dalzell (2024), pp. 5-6, before Eq. (22), chooses this kernel-reflection
+    parameter for the norm estimate ``t = ||x||``. Eq. (20) bounds the
+    output trace distance by ``eta / cos(theta_t)``, and
+    ``cos(theta_t) = 1/sqrt(2)`` at that ``t``, so the bound equals ``eps``.
+
+    The solvers of the Dalzell kernel shortcut use this ``eta`` for every
+    numeric ``t``. For ``t != ||x||`` the same bound is
     ``eta / cos(theta_t)`` with ``theta_t = arctan(||x||/t)`` (Eq. (7)).
     """
 
@@ -83,13 +97,12 @@ def dalzell_eta_from_precision(epsilon_inv: float) -> float:
 
 
 def plan_kernel_reflection(kappa_be: float, eta: float) -> KernelReflectionPolynomial:
-    """Return the coefficient-free sizing plan with the half-degree of Dalzell arXiv:2406.12086v2, Eq. 6.
+    """Return a sizing plan without coefficients, with the half-degree of Dalzell (2024), Eq. (6).
 
-    ``kr_ell = ceil(kappa_be * ln(2 / eta) / 2)``. This is the upper bound
-    in Dalzell arXiv:2406.12086v2, Eq. (51), with ``Delta = 1/kappa_be``, so
-    it satisfies the
-    degree condition under which Lemma 3 holds with the filter value
-    ``F(Delta) <= eta``.
+    The half-degree is ``kr_ell = ceil(kappa_be * ln(2 / eta) / 2)``. This
+    is the upper bound in Dalzell (2024), Eq. (51), with
+    ``Delta = 1/kappa_be``, so it satisfies the degree condition under which
+    Lemma 3 holds with the filter value ``F(Delta) <= eta``.
 
     Args:
         kappa_be (float): Reciprocal of the gap `Delta`, greater than 1.

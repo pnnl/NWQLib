@@ -227,15 +227,16 @@ def print_qls():
     print("  alpha", rec.alpha, "kappa_be", rec.kappa_be, "polynomial_kappa", rec.polynomial_kappa)
     print("  epsilon_inv", result.plan.method.epsilon_inv, "rescale s", rec.polynomial.rescale)
     print("  residual check value of the polynomial", repr(rec.polynomial.residual_check_value))
-    print("  phase-fit residual bound delta", repr(rec.phase_error))
+    print("  phase-fit residual bound delta", repr(result.phase_error))
     print("  phase term kappa_poly s delta / ||y_ref||",
-          f"{rec.polynomial_kappa * rec.polynomial.rescale * rec.phase_error / norm:.3g}")
+          f"{rec.polynomial_kappa * rec.polynomial.rescale * result.phase_error / norm:.3g}")
     for item in application.facts:
         print("  fact", item.fact.quantity, repr(item.fact.value.value))
     exact = np.array([25 / 28, 5 / 28])
     print("  relative error against (25/28, 5/28)",
           repr(float(np.linalg.norm(result.x - exact) / np.linalg.norm(exact))))
-    print("QLS compact ring: q, epsilon_inv, degree, residual check value, delta, qubits, CX")
+    # Planning fixes the phase target; the residual exists only after a Run's first preparation.
+    print("QLS compact ring: q, epsilon_inv, degree, residual check value, phase target, qubits, CX")
     for q in QLS_SIZES:
         for tolerance in QLS_TOLERANCES:
             selected = plan(qls_problem(q), method=QLS(epsilon_inv=tolerance), seed=SEED)
@@ -243,7 +244,7 @@ def print_qls():
             rec = selected.reconstruction
             cx = workload.quantity("cx")
             print("  ", q, tolerance, rec.degree, f"{rec.polynomial.residual_check_value:.6g}",
-                  f"{rec.phase_error:.2g}",
+                  f"{rec.phase_recipe.tolerance:.2g}",
                   workload.quantity("logical_width", location="logical_device").fact.value.numerator,
                   f"{number(cx.fact.value):,.0f}", cx.interpretation)
     print(f"QLS SDKs: Qiskit {qiskit.__version__}, Aer {qiskit_aer.__version__}")

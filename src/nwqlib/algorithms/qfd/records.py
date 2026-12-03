@@ -24,19 +24,33 @@ from nwqlib.operators.access import Count
 
 
 class QFDReconstruction(Record):
-    """The fixed step V and the Pauli tables that turn the observations of a QFD Plan back into ``H`` and ``S``.
+    """The fixed step V of a QFD Plan and the Pauli tables needed to compute ``H`` and ``S`` from its observations.
 
     `plan.reconstruction` of a [`QFD`][nwqlib.algorithms.qfd.method.QFD]
-    Plan holds it. V applies, for each of its r substeps, the rotations
+    [Plan](../../glossary.md#plan) holds it. V applies, for each of its r
+    substeps (`QFD.steps_per_time_step`), the rotations
     ``R_P(theta) = exp(-i theta P/2)`` of the rows `step_rows` of
     `evolution_rows` with the angles `step_angles`, in this order. Basis
     state j is V repeated ``powers[j]`` times, or its adjoint repeated
-    ``-powers[j]`` times, applied to the reference. With
-    `QFD.evolution="pauli_terms"` the rotations come from the Pauli table
-    of the target in `pencil`. With `"fermionic_blocks"` they come from the
-    generator B of `QFD.evolution_terms`, whose table is `evolution`, and
-    `step_blocks` marks its complete blocks. H and S always belong to the
-    target in `pencil`.
+    ``-powers[j]`` times, applied to the reference.
+
+    The rotations come from one of two Pauli tables, chosen by
+    `QFD.evolution`:
+
+    - With `"pauli_terms"`, they come from the Pauli table of the target in
+      `pencil`.
+    - With `"fermionic_blocks"`, they come from the generator B of
+      `QFD.evolution_terms`, whose table is `evolution`, and `step_blocks`
+      marks its complete blocks.
+
+    H and S always belong to the target in `pencil`.
+
+    `evolution`. With `"fermionic_blocks"`, the Pauli table of B has one row
+    for each distinct word that a factor of V uses, with the coefficient of
+    B summed over its blocks and rounded once, and the identity row, whose
+    coefficient is c_B. A word whose coefficients cancel keeps its row with
+    coefficient 0. The coefficients describe B. V uses only the words and
+    `step_angles`.
 
     Attributes:
         schema_version: Record layout version.
@@ -44,26 +58,29 @@ class QFDReconstruction(Record):
             measurement choices shared with FixedGCIM
             (`FixedGCIMReconstruction`). Its `acquisition.pairs` records the
             construction of every off-diagonal pair.
-        substep: The emitted binary64 substep ``time_step/steps_per_time_step``
-            in inverse energy units.
+        substep: The binary64 value of the substep
+            ``time_step/steps_per_time_step``, in inverse energy units.
         step_rows: int64 array of the positions in `evolution_rows` of the
             factors of one substep, in execution order. Empty when the
             generator of V is a multiple of the identity, which makes V the
             identity.
-        step_angles: float64 array of the emitted angle theta of each factor.
+        step_angles: float64 array of the rotation angle theta of each
+            factor.
         reference_index: Basis index of the power 0, the reference state.
-        evolution: None for `"pauli_terms"`. For `"fermionic_blocks"`, the
-            Pauli table of B (`PauliArrays`): one row for each distinct word
-            that a factor of V uses, with the coefficient of B summed over
-            its blocks and rounded once, and the identity row, whose
-            coefficient is c_B. A word whose coefficients cancel keeps its
-            row with coefficient 0. The coefficients describe B. V uses only
-            the words and `step_angles`.
-        step_blocks: None for `"pauli_terms"`. For `"fermionic_blocks"`, the
-            int64 positions in `step_rows` where each complete block of one
-            substep starts, strictly increasing from 0, and empty when V has
-            no factors. A block runs to the next start or to the end of the
-            substep.
+        evolution: The Pauli table of the generator B, or None. It depends
+            on `QFD.evolution`:
+
+            - None for `"pauli_terms"`.
+            - For `"fermionic_blocks"`, the Pauli table of B (`PauliArrays`).
+              See `evolution` above.
+        step_blocks: The starts of the complete blocks of one substep, or
+            None. It depends on `QFD.evolution`:
+
+            - None for `"pauli_terms"`.
+            - For `"fermionic_blocks"`, the int64 positions in `step_rows`
+              where each complete block of one substep starts, strictly
+              increasing from 0, and empty when V has no factors. A block
+              runs to the next start or to the end of the substep.
     """
 
     schema_version: Literal[1] = 1
@@ -77,7 +94,7 @@ class QFDReconstruction(Record):
 
     @property
     def evolution_rows(self):
-        """The nonidentity ``(label, coefficient)`` rows that `step_rows` index: those of `pencil`, or of `evolution` when it is set."""
+        """The nonidentity ``(label, coefficient)`` rows that `step_rows` index, from `pencil` or, when it is set, from `evolution`."""
         if self.evolution is None:
             return self.pencil.nonidentity_terms
         return tuple(row for row in self.evolution.rows() if row[0].count("I") < len(row[0]))
@@ -105,38 +122,48 @@ class QFDReconstruction(Record):
 
 
 class QFDEvolutionDiagnostics(_ConstructorDisplay, Record):
-    """How `chemistry_evolution_terms` derived a fermionic evolution generator B from the integrals of chemistry data.
+    """Record of how `chemistry_evolution_terms` derived a fermionic evolution generator B from the integrals of chemistry data.
 
     [`chemistry_evolution_terms`][nwqlib.algorithms.qfd.chemistry.chemistry_evolution_terms]
-    returns it with B. Pass both to `QFD`, as
+    returns it with B. Pass both to `QFD` as in
     `QFD(..., evolution="fermionic_blocks", evolution_terms=terms,
-    evolution_diagnostics=diagnostics)`, and the record is saved with the
-    Method, the Plan and the Result, where `result.plan.method.evolution_diagnostics`
-    reads it. `QFD` requires `evolution_input` to equal the content hash of
-    its `evolution_terms`.
+    evolution_diagnostics=diagnostics)`. The record is then saved with the
+    [Method](../../glossary.md#method), the [Plan](../../glossary.md#plan)
+    and the [Result](../../glossary.md#result), and
+    `result.plan.method.evolution_diagnostics` returns it. `QFD` requires
+    `evolution_input` to equal the content hash of its `evolution_terms`.
+    Its fields are read-only.
 
     The helper builds the table C_raw of the integrals, with one coefficient
     g_T per normal-ordered ladder monomial T, and returns
     ``B = sum_T b^gamma_T T`` after one Hermitian projection and a cutoff
-    gamma. C_raw is the operator of that table, formed from the binary64
-    integrals with the factor 1/2 of the two-body terms and the summation
-    of equal monomials, and may be non-Hermitian. With q the unrounded
-    Hermitian table, b the projected table before the cutoff and b^gamma
-    the returned table, summed over every monomial, the two sides of a pair
+    gamma. C_raw is the operator of that table. It is formed from the
+    binary64 integrals with the factor 1/2 of the two-body terms and the
+    summation of equal monomials, and it may be non-Hermitian.
+
+    **Bounds.** Write q for the unrounded Hermitian table, b for the
+    projected table before the cutoff and b^gamma for the returned table.
+    With every sum taken over all monomials, and the two sides of a pair
     counted separately,
 
         ||B - C_raw|| <= sum_T |b^gamma_T - g_T| <= Delta_sym + Delta_round + Delta_drop,
 
-    since every nonzero normal-ordered monomial has norm at most 1, with
-    ``Delta_sym = sum_T |q_T - g_T|``, ``Delta_round = sum_T |b_T - q_T|``
-    and ``Delta_drop`` the sum of ``|b_T|`` over the dropped monomials.
-    Every bound below is computed in exact rationals from the binary64
-    values and rounded up once, and it is None when it overflows binary64.
+    since every nonzero normal-ordered monomial has norm at most 1. The
+    three terms are:
+
+    - ``Delta_sym = sum_T |q_T - g_T|``
+    - ``Delta_round = sum_T |b_T - q_T|``
+    - ``Delta_drop``, the sum of ``|b_T|`` over the dropped monomials
+
+    Every bound field of this record is computed in exact rationals from the
+    binary64 values and rounded up once. A bound field is None when its
+    value overflows binary64.
+
     These bounds compare B with the table C_raw of the integrals. They do
-    not bound the evolution, since C_raw need not be Hermitian, and neither
-    they nor the one-body correction measures the accuracy of a molecular
-    energy. Upper bounds on the distance between the target A and B are
-    stated in the Plan's `assumptions`. The fields below are read-only.
+    not bound the evolution, since C_raw need not be Hermitian. Neither they
+    nor the one-body correction measures the accuracy of a molecular energy.
+    The Plan's `assumptions` state upper bounds on the distance between the
+    target A and B.
 
     Attributes:
         schema_version: Record layout version.
@@ -144,8 +171,8 @@ class QFDEvolutionDiagnostics(_ConstructorDisplay, Record):
             the helper returned.
         source_name: The `"name"` entry of the chemistry data's `metadata`,
             or None when it has none.
-        integral_convention: The `"integral_convention"` entry of that
-            `metadata`, or None.
+        integral_convention: The `"integral_convention"` entry of the
+            chemistry data's `metadata`, or None.
         one_body_shape: Shape of the spatial-orbital one-body array.
         two_body_shape: Shape of the spatial-orbital two-body array.
         transformation: Fixed name of the projection and cutoff.
@@ -166,16 +193,18 @@ class QFDEvolutionDiagnostics(_ConstructorDisplay, Record):
             ``dh = h_B - h`` and h_B the spatial one-body coefficients of the
             returned B.
         one_body_correction_bound: Upper bound on ``2 sum_pq |dh_pq|``, which
-            bounds the norm of the one-body correction ``sum_pq,sigma dh_pq
-            a_{p sigma}^dagger a_{q sigma}`` on the Fock space, the factor 2
-            for the two spin blocks.
+            bounds the norm of the one-body correction
+            ``sum_pq,sigma dh_pq a_{p sigma}^dagger a_{q sigma}`` on the Fock
+            space, with the factor 2 for the two spin blocks.
         generator_shift: The identity coefficient c_B of the Jordan-Wigner
             image of B, rounded once. It is not added to any energy.
         spin_statement: How many pairs of adjoint monomials and self-adjoint
             monomials of B conserve the alpha and beta electron numbers, and
             so Sz, under the mode order 2p + sigma, with the particle number
             and Sz of the reference occupations.
-        scope: Fixed statement of what the bounds above compare.
+        scope: Fixed statement that the bound fields of this record compare
+            B with the table C_raw of the integrals, do not bound the
+            evolution and do not measure the accuracy of a molecular energy.
     """
 
     schema_version: Literal[1] = 1
@@ -215,23 +244,32 @@ class QFDResult(Result):
 
     [`solve`][nwqlib.scientist.solve] returns it for a
     [`QFD`][nwqlib.algorithms.qfd.method.QFD] method, and `load_result`
-    reopens a saved one. `eigenvalue` is the lowest kept Ritz value of the
-    projected pencil `H f = E S f` of the basis `V**p_j |psi>`, in the unit
-    of the `Eigenproblem`. `reference_energy` is `H[i0, i0] = <psi|A|psi>`
-    of the reference, at the basis index i0 of the power 0, which need not
-    be the first index. `lowering` is `reference_energy - eigenvalue`,
-    negative values included. With exact, consistent H and S the Ritz value
-    is at most the reference energy when no overlap direction is cut, and
-    at least the smallest eigenvalue of A, but sampled matrices carry
-    neither guarantee. The value is a projected estimate in the chosen
-    trial space, not a certified ground energy, and a lowering is not a
-    recovered fraction of a correlation energy. `pencil` holds H, S and the
-    solve diagnostics: kept rank, the complete overlap spectrum and the
-    condition number of the kept directions. `print(result)` shows the
-    values, the basis schedule and the scope, and
-    `result.analyze(overlap_cutoff=...)` solves the same matrix elements at
-    another cutoff without new measurement. The fields of
-    [`Result`][nwqlib.core.analysis.Result] are present too.
+    reopens a saved one. The fields of
+    [`Result`][nwqlib.core.analysis.Result] are present too. The main fields
+    are:
+
+    - `eigenvalue` is the lowest kept Ritz value of the projected pencil
+      `H f = E S f` of the basis `V**p_j |psi>`, in the unit of the
+      `Eigenproblem`.
+    - `reference_energy` is `H[i0, i0] = <psi|A|psi>` of the reference, at
+      the basis index i0 of the power 0, which need not be the first index.
+    - `lowering` is `reference_energy - eigenvalue`, including negative
+      values.
+    - `pencil` holds H, S and the solve diagnostics: kept rank, the complete
+      overlap spectrum and the condition number of the kept directions.
+
+    With exact, consistent H and S, the Ritz value is:
+
+    - at most the reference energy when no overlap direction is cut
+    - at least the smallest eigenvalue of A
+
+    Sampled matrices carry neither guarantee. The value is a projected
+    estimate in the chosen trial space, not a certified ground energy. A
+    lowering is not a recovered fraction of a correlation energy.
+
+    `print(result)` shows the values, the powers and step that define the
+    basis, and the scope. `result.analyze(overlap_cutoff=...)` solves the
+    same matrix elements at another cutoff without new measurement.
 
     Attributes:
         eigenvalue: Lowest kept Ritz value in the problem's energy unit, or
@@ -244,15 +282,16 @@ class QFDResult(Result):
             None. It is not clipped at zero.
         missing: Names of planned measurements with no returned data. A
             nonempty tuple means no pencil was solved.
-        pairs: Exact pair measurements: pooled `H0_ij` and `S_ij` with their
-            reductions and entry error bounds. Empty for sampled Plans.
+        pairs: Pair entries from exact readout, the pooled `H0_ij` and
+            `S_ij` with their reductions and entry error bounds. Empty for
+            sampled [Plans](../../glossary.md#plan).
         estimates: For a sampled Plan, the pooled weighted group means
             ([`ScalarEstimate`][nwqlib.algorithms.gcim.fixed_basis.ScalarEstimate]).
         group_moments: For a sampled Plan, the moments of every count
             measurement, in measurement order.
         sampled_pair_variances: For a complete sampled pencil, the pooled
             sample-mean variances and overlap–H0 covariance of each pair.
-            `overlap_noise` summarizes the overlap part as an
+            The property `overlap_noise` summarizes the overlap part as an
             [`OverlapNoiseEstimate`][nwqlib.algorithms.gcim.fixed_basis.OverlapNoiseEstimate].
         pencil: The [`ProjectedPencil`][nwqlib.algorithms.gcim.fixed_basis.ProjectedPencil]
             in basis order, or None for partial data or when the operator is
@@ -263,12 +302,13 @@ class QFDResult(Result):
         target_identification: Fixed statement of what the value does not establish.
         shot_allocation: Under `PencilSampling`, the pilot decision
             ([`ShotAllocation`][nwqlib.algorithms.gcim.fixed_basis.ShotAllocation])
-            as it was decided, or None before it. Then `estimates`,
+            as it was decided, or None before it. None without
+            `PencilSampling`. Under `PencilSampling`, `estimates`,
             `group_moments`, `sampled_pair_variances`, `pencil`, `missing` and
             `contribution_ids` concern the main stage only, and a Result from
             before the decision lists every setting in `missing`. The pilot
-            measurements stay in the Run's observations. None without
-            `PencilSampling`.
+            measurements stay in the observations of the
+            [Run](../../glossary.md#run).
     """
 
     schema_version: Literal[1] = 1

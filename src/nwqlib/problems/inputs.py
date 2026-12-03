@@ -21,13 +21,18 @@ class PhysicalScale(Record):
     """A nonnegative norm stored as `mantissa * 2**exponent`, so that it can lie outside the float64 range.
 
     It holds the norm itself, not its square. Input states keep their norm
-    in `StateInput.preparation.physical_scale`, and Method records keep
-    scale factors in it. A product of factors stays representable even when
-    its float64 value would overflow or underflow.
-    Each scale has one representation. A nonzero scale has
-    `0.5 <= mantissa < 1`, as `math.frexp` returns, zero is `(0, 0)`, and the
-    unit norm is `(0.5, 1)`. The values are floating-point results, not
-    certified exact arithmetic. The fields below are read-only.
+    in `StateInput.preparation.physical_scale`, and
+    [Method](../glossary.md#method) records keep scale factors in it. A
+    product of factors stays representable even when its float64 value
+    would overflow or underflow. The fields below are read-only.
+
+    Each scale has one representation:
+
+    - a nonzero scale has `0.5 <= mantissa < 1`, as `math.frexp` returns
+    - zero is `(0, 0)`
+    - the unit norm is `(0.5, 1)`
+
+    The values are floating-point results, not certified exact arithmetic.
 
     Attributes:
         mantissa: Binary mantissa, 0 or in `[0.5, 1)`.
@@ -212,7 +217,8 @@ class StatePreparationSpec(Record):
 
     Attributes:
         input: Reference of the state input.
-        basis: Its computational basis and coordinate order.
+        basis: The computational basis and coordinate order of the state
+            input.
         physical_scale: Norm of the input as a
             [`PhysicalScale`][nwqlib.problems.inputs.PhysicalScale], or `None`
             when unknown.
@@ -231,8 +237,9 @@ class StatePreparationSpec(Record):
         approximation: Statement of the algorithmic approximation, or `None`
             (the default) when unknown. The preparations of vector, product
             and occupation inputs make none and do not bound their
-            floating-point synthesis error. A `"qiskit.mps_circuit"` preparation is an approximation
-            whose circuit fidelity is not evaluated.
+            floating-point synthesis error. A `"qiskit.mps_circuit"`
+            preparation is an approximation whose circuit fidelity is not
+            evaluated.
         work_law: Text form of the construction's cost.
         items: Stored items the construction reads: amplitudes, qubit
             factors, occupation bits or circuit instructions.
@@ -283,12 +290,13 @@ class StateInput:
     """A state ready to use in a Problem: its physical data, norm and preparation.
 
     [`state_input`][nwqlib.problems.inputs.state_input] and the `ingest_*`
-    functions of `nwqlib.problems` return it. Constructing it directly
-    raises `TypeError`, and its fields cannot be replaced. It keeps the
-    physical amplitudes, unnormalized, or a compact form (product factors,
-    occupation bits or a supplied circuit), together with the normalized
-    direction that a preparation uses. Pass it wherever a state is accepted,
-    for example `LinearSystem(b=state)`.
+    functions of `nwqlib.problems` return it. Pass it wherever a state is
+    accepted, for example `LinearSystem(b=state)`.
+
+    It keeps the physical amplitudes, unnormalized, or a compact form
+    (product factors, occupation bits or a supplied circuit), together with
+    the normalized direction that a preparation uses. Constructing it
+    directly raises `TypeError`, and its fields cannot be replaced.
 
     The data methods raise `ValueError` for an object rebuilt by
     `from_record`, which holds metadata only. The fields below are
@@ -346,8 +354,8 @@ class StateInput:
         """Rebuild, from a `to_record()` description, an input object that holds metadata only.
 
         Its data methods raise `ValueError`, and no circuit can be prepared
-        from it. Saved Results and Runs restore their numerical inputs
-        separately.
+        from it. Saved [Results](../glossary.md#result) and
+        [Runs](../glossary.md#run) restore their numerical inputs separately.
 
         Args:
             record (dict): A description returned by `to_record()`.
@@ -377,7 +385,8 @@ class StateInput:
         """Return one physical amplitude of a vector input.
 
         Args:
-            index (int): Coordinate index, `0 <= index < D`.
+            index (int): Coordinate index, `0 <= index < D`, where D is the
+                state dimension.
 
         Returns:
             amplitude (complex): The stored, unnormalized amplitude.
@@ -431,11 +440,14 @@ def ingest_vector(vector, *, max_bytes=None) -> StateInput:
     Integer and real data become float64 and complex data complex128. A
     nonzero vector is normalized once, by a numerically stable BLAS norm, and
     both the physical amplitudes and the normalized direction are kept
-    (O(D) storage). The norm is `preparation.physical_scale`. A zero vector
-    is accepted but has no quantum preparation. A quantum preparation needs
-    a power-of-two dimension of at least 2. A vector of another length keeps
-    its length, and a Method that supports it handles any padding. Saving
-    the metadata and preparing a circuit normalize nothing again.
+    (O(D) storage for a vector of length D). The norm is
+    `preparation.physical_scale`. Saving the metadata and preparing a
+    circuit normalize nothing again.
+
+    A zero vector is accepted but has no quantum preparation. A quantum
+    preparation needs a power-of-two dimension of at least 2. A vector of
+    another length keeps its length, and a
+    [Method](../glossary.md#method) that supports it handles any padding.
 
     Args:
         vector (numpy.ndarray | list | tuple): One-dimensional real or
@@ -486,10 +498,11 @@ def ingest_product(amplitudes, *, max_bytes=None) -> StateInput:
 
     Row j of the `(q, 2)` array belongs to qubit j, so the state is
     `row_{q-1} ⊗ ... ⊗ row_0`. Factors need not have unit norm, and their
-    complex and global phases are kept. Each row is normalized separately,
-    and the norm is the product of the row norms. No `2**q` vector is
-    formed. A row of zeros gives a zero state, which has no quantum
-    preparation.
+    complex and global phases are kept.
+
+    Each row is normalized separately, and the norm is the product of the
+    row norms. No `2**q` vector is formed. A row of zeros gives a zero
+    state, which has no quantum preparation.
 
     Args:
         amplitudes (numpy.ndarray | list | tuple): Real or complex array of
@@ -581,21 +594,26 @@ def bind_preparation_circuit(circuit, *, reference: InputRef, basis: Basis, norm
 
     NWQLib computes no content hash of circuit data, so `reference` is a
     declared identifier. Pass one reference only for inputs you know are the
-    same physical state, including its norm and phase. The call copies the
-    circuit data, adds `phase` to the global phase of the copy, and checks
-    that it has a supported unitary structure. It does not simulate or
-    synthesize the circuit, measure a norm or expose amplitudes. The
-    magnitude goes into the preparation's `physical_scale` and the phase
+    same physical state, including its norm and phase.
+
+    The call copies the circuit data, adds `phase` to the global phase of
+    the copy, and checks that it has a supported unitary structure. It does
+    not simulate or synthesize the circuit, measure a norm or expose
+    amplitudes.
+
+    The magnitude goes into the preparation's `physical_scale` and the phase
     into the circuit, so a controlled preparation turns the phase into the
-    correct relative phase between branches. Without `norm` the unit norm is
-    the circuit's unitarity, an assumption rather than a measurement. A
-    given `norm` is likewise a declared value, and a
+    correct relative phase between branches. Without `norm`, the unit norm
+    rests on the unitarity of the circuit, an assumption rather than a
+    measurement. A given `norm` is likewise a declared value, and a
     [`PhysicalScale`][nwqlib.problems.inputs.PhysicalScale] norm may lie
-    outside the float64 range. The byte check uses a coarse estimate of the
-    copy, 256 bytes for each instruction and each qubit of the circuit and of
-    every stored gate definition, plus 16 bytes per scalar parameter and the
-    array bytes of gates other than Qiskit's standard gates, such as unitary
-    matrices and amplitude lists. Qiskit synthesis is not counted.
+    outside the float64 range.
+
+    The byte check uses a coarse estimate of the copy, 256 bytes for each
+    instruction and each qubit of the circuit and of every stored gate
+    definition, plus 16 bytes per scalar parameter and the array bytes of
+    gates other than Qiskit's standard gates, such as unitary matrices and
+    amplitude lists. Qiskit synthesis is not counted.
 
     Args:
         circuit (qiskit.QuantumCircuit): Unitary circuit without classical
@@ -688,15 +706,18 @@ def prepare_qiskit(state: StateInput, *, max_bytes=None) -> QiskitPreparation:
 
     The circuit prepares the normalized direction stored with the input, so
     its global phase is kept. It may be composed, inverted or made into a
-    controlled gate. A vector's direct preparation is one gate whose
-    definition, the direct magnitude/phase tree, is built when first read.
-    That tree has about `4 * 2**q` gates on `q` qubits. Inside a Run, the
+    controlled gate. Nothing is submitted, transpiled or simulated.
+
+    For a supplied circuit the call returns a new copy of the stored circuit
+    on every call, so extending the returned circuit in place leaves the
+    stored one unchanged.
+
+    A vector's direct preparation is one gate. Its definition, the direct
+    magnitude/phase tree, is built when first read. That tree has about
+    `4 * 2**q` gates on `q` qubits. Inside a [Run](../glossary.md#run), the
     direct preparations of each circuit are checked against the physical
-    memory before its preparation, and the gate checks its tree again when
-    it is built. Nothing is submitted, transpiled
-    or simulated. For a supplied circuit the call returns a new copy of the
-    stored circuit on every call, so extending the returned circuit in place
-    leaves the stored one unchanged.
+    memory before that circuit is prepared. The gate checks its tree again
+    when it is built.
 
     Args:
         state (StateInput): A state with an available preparation.

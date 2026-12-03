@@ -40,20 +40,28 @@ class InstructionSupport(Record):
     """One primitive gate or circuit-block implementation that a backend target supports, with its control, adjoint and width.
 
     Build it with keyword arguments and list it in `BackendTarget.instructions`.
-    Each entry names exactly one of `primitive` and `implementation`. Profile
-    assessment counts a circuit block of a Plan as supported when entries
-    with the block's `controlled` and `adjoint` form either name the
-    block's exact implementation `Source` with a `max_qubits` of at least the
-    block's width, or name every primitive gate of the block's decomposition,
-    each with a `max_qubits` of at least the gate's width plus one for a
-    controlled block. An entry with only the same implementation name does
-    not match.
+    Each entry names exactly one of `primitive` and `implementation`.
+
+    Profile assessment counts a circuit block of a Plan as supported when
+    entries with the block's `controlled` and `adjoint` form name either of
+    these:
+
+    - the block's exact implementation [`Source`](../glossary.md#source),
+      with a `max_qubits` of at least the block's width
+    - every primitive gate of the block's decomposition, each with a
+      `max_qubits` of at least the gate's width plus one for a controlled
+      block
+
+    An entry whose `Source` has only the same name as the block's
+    implementation does not match.
 
     Attributes:
         primitive: Default `None`. Primitive gate among `"x"`, `"h"`, `"z"`,
             `"sdg"`, `"cx"`, `"mc_z"` and `"phase"`.
-        implementation: Default `None`. The `implementation` `Source` of a
-            circuit block's `SelectedDefinition`.
+        implementation: Default `None`. The `Source` of the implementation of
+            a circuit block, as in the `implementation` field of the block's
+            `SelectedDefinition`. See
+            [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition].
         controlled: Default `False`. Whether the entry covers the controlled
             form instead of the uncontrolled one.
         adjoint: Default `False`. Whether the entry covers the adjoint form
@@ -88,12 +96,14 @@ class BackendTarget(Record):
     [`AER_STATEVECTOR_TARGET`][nwqlib.backends.targets.AER_STATEVECTOR_TARGET]
     and change fields with `revise`, or build one with keyword arguments,
     for example `BackendTarget(name="my_target", provider="my_provider")`.
-    `name` and `provider` are required. For each optional collection,
-    `None` means unknown and an empty tuple means none, so profile
-    assessment can tell an undeclared subset from an unsupported one. A
-    coarse capability never certifies a readout or instruction that the
-    target does not list. The [profiles guide](../profiles.md) shows how
-    these declarations decide the capability check.
+    `name` and `provider` are required.
+
+    For each optional collection, `None` means unknown and an empty tuple
+    means none, so profile assessment can tell an undeclared subset from an
+    unsupported one. An entry of `capabilities` never certifies a readout or
+    instruction that the target does not list. The
+    [profiles guide](../profiles.md) shows how these declarations decide the
+    capability check.
 
     Attributes:
         name: Required. Backend or target name.
@@ -134,8 +144,8 @@ class BackendTarget(Record):
             [`InstructionSupport`][nwqlib.backends.capabilities.InstructionSupport]
             records, each naming one primitive gate or one implementation
             `Source` and its width.
-        program_nodes: Default `None`, unknown. Supported
-            [Program](../glossary.md#program) node kinds.
+        program_nodes: Default `None`, unknown. Supported Program node kinds.
+            See [Program](../glossary.md#program) in the glossary.
 
     Raises:
         ValueError: If a collection declares a value twice.

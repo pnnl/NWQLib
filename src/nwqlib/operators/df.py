@@ -109,10 +109,12 @@ class DFConversionReceipt(Record):
     """Record of one `FactorizedHamiltonian.to_pauli` conversion: its input, output and counts.
 
     `DFConversion.receipt` holds it. It holds the metadata of the input and
-    the output, not the factors or the Pauli terms. With n spatial orbitals and at least
-    one factor, the conversion forms `1 + 2n**2 + 4n**4` fermionic strings
-    and `1 + 8n**2 + 64n**4` Pauli rows before identical words are summed.
-    The fields below are read-only.
+    the output, not the factors or the Pauli terms. The fields below are
+    read-only.
+
+    With n spatial orbitals and at least one factor, the conversion forms
+    `1 + 2n**2 + 4n**4` fermionic strings and `1 + 8n**2 + 64n**4` Pauli
+    rows before identical words are summed.
 
     Attributes:
         input: The [`DFManifest`][nwqlib.operators.df.DFManifest] of the
@@ -135,11 +137,13 @@ class DFConversionReceipt(Record):
         items: Cumulative items counted before the output was returned.
         payload_bytes: Cumulative logical bytes counted before the output was
             returned, including a per-row share for the JSON of the Plan
-            records that will hold the terms. Not allocator bytes or the
-            output size. Other text, JSON and Python object overhead is not
-            counted.
+            records that will hold the terms. They are not allocator bytes
+            or the output size. Other text, JSON and Python object overhead
+            is not counted.
         work: Cumulative work units counted before the output was returned,
-            not wall time.
+            not wall time. Work units, defined in the
+            [glossary](../glossary.md#work-units), are NWQLib's nominal
+            measure of classical computation.
 
     Raises:
         ValueError: When a record is loaded whose output is not the Hermitian
@@ -202,7 +206,8 @@ class DFConversionReceipt(Record):
 class DFConversion:
     """What `FactorizedHamiltonian.to_pauli` returns: the Pauli operator, its conversion record and its work.
 
-    The three fields name one conversion. The fields below are read-only.
+    The three fields describe one conversion. The fields below are
+    read-only.
 
     Attributes:
         operator: The Hermitian Pauli operator, an
@@ -248,12 +253,15 @@ class DFConversion:
 
 @dataclass(frozen=True, slots=True, init=False, eq=False)
 class FactorizedHamiltonian:
-    """Hamiltonian `E0 I + dΓ(T) + (1/2) sum_l dΓ(B_l)**2`, `B_l = V_l diag(w_l) V_l^T`, kept in factorized form.
+    """Hamiltonian `E0 I + dΓ(T) + (1/2) sum_l dΓ(B_l)**2`, kept in factorized form.
 
-    `dΓ(A) = sum_{p,q,σ} A[p,q] a†(p,σ) a(q,σ)`. [`ingest_df`][nwqlib.operators.df.ingest_df]
-    returns it, and constructing it directly raises `TypeError`. It stores
-    immutable copies of T, V and w and builds no Pauli operator until
-    `to_pauli` is called. The fields below are read-only.
+    Here `B_l = V_l diag(w_l) V_l^T` and
+    `dΓ(A) = sum_{p,q,σ} A[p,q] a†(p,σ) a(q,σ)`.
+
+    [`ingest_df`][nwqlib.operators.df.ingest_df] returns it, and
+    constructing it directly raises `TypeError`. It stores immutable copies
+    of T, V and w and builds no Pauli operator until `to_pauli` is called.
+    The fields below are read-only.
 
     Attributes:
         manifest: The [`DFManifest`][nwqlib.operators.df.DFManifest]: data
@@ -270,18 +278,26 @@ class FactorizedHamiltonian:
     def to_pauli(self, *, max_bytes=None, max_products=None) -> DFConversion:
         """Convert to a Pauli operator by normal ordering and the Jordan–Wigner mapping.
 
-        Each square is normal-ordered with the anticommutator,
-        `dΓ(B)**2/2 = dΓ(B@B)/2 + (1/2) sum B[p,q] B[r,s] a†(p,σ) a†(r,τ) a(s,τ) a(q,σ)`.
+        Each square is normal-ordered with the anticommutator:
+
+            dΓ(B)**2/2 = dΓ(B@B)/2
+                + (1/2) sum B[p,q] B[r,s] a†(p,σ) a†(r,τ) a(s,τ) a(q,σ)
+
         The first term is added to T, and the second is summed over factors
         as the pair Gram matrix `gram[pq, rs] = sum_l B_l[p,q] B_l[r,s]` over
         unordered spatial pairs. Spin orbital `(p, σ)` is mode `2p + σ`
-        (alpha and beta interleaved), mapped to qubits by Jordan–Wigner. The
-        output has `n**4` growth in its terms (`1 + 8n**2 + 64n**4` rows before
-        summing), and the complete conversion is checked first: its bytes
-        against `max_bytes` and the `n**2*k + r*n**3 + r*(n(n+1)/2)**2` scalar
-        products of the contractions (r factors, k columns in total) against
-        `max_products`. No decomposition or reference computation runs. The
-        numerical error of the conversion is reported as unknown.
+        (alpha and beta interleaved), mapped to qubits by Jordan–Wigner.
+
+        The output has `n**4` growth in its terms (`1 + 8n**2 + 64n**4` rows
+        before summing). The complete conversion is checked first, with r
+        factors and k columns in total:
+
+        - its bytes against `max_bytes`
+        - the `n**2*k + r*n**3 + r*(n(n+1)/2)**2` scalar products of the
+          contractions against `max_products`
+
+        No decomposition or reference computation runs. The numerical error
+        of the conversion is reported as unknown.
 
         Args:
             max_bytes (int | None): Byte limit. Default `None`, the physical
@@ -341,18 +357,23 @@ def ingest_df(shifted_one_body, factors, *, constant_energy, orbital_basis: Basi
     """Return a FactorizedHamiltonian for `E0 I + dΓ(T) + (1/2) sum_l dΓ(V_l diag(w_l) V_l^T)**2`.
 
     Here `dΓ(A) = sum_{p,q,σ} A[p,q] a†(p,σ) a(q,σ)`, and T is the one-body
-    coefficient of this polynomial. For an electronic Hamiltonian with
-    one-body integrals h and chemists'-notation two-body integrals
+    coefficient of this polynomial.
+
+    For an electronic Hamiltonian, pass the shifted one-body coefficient T.
+    With one-body integrals h and chemists'-notation two-body integrals
     `g[p,q,r,s] = sum_l B_l[p,q] B_l[r,s]`, rewriting the two-body term as
     `sum_l dΓ(B_l)**2/2` shifts the one-body coefficient to
-    `T[p,s] = h[p,s] - (1/2) sum_q g[p,q,q,s]`. Pass that shifted T. No
-    integrals are read, and no molecule is reconstructed.
+
+        T[p,s] = h[p,s] - (1/2) sum_q g[p,q,q,s]
+
+    No integrals are read, and no molecule is reconstructed.
 
     T must be exactly symmetric. The columns of V need not be orthogonal,
     and negative or zero weights are allowed. An empty factor tuple gives
-    `E0 I + dΓ(T)`. The arrays are copied after their size, including the
-    copies, checks and hashes, is checked against `max_bytes`. Call
-    `to_pauli` on the result for a Pauli operator.
+    `E0 I + dΓ(T)`. Call `to_pauli` on the result for a Pauli operator.
+
+    The size of the arrays, including the copies, checks and hashes, is
+    checked against `max_bytes` before the arrays are copied.
 
     Args:
         shifted_one_body (numpy.ndarray): Real n-by-n array T, exactly

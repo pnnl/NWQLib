@@ -1,20 +1,35 @@
-"""Finite modified-Bessel filters for exp[-beta(1-x)] on [-1, 1].
+"""Finite modified-Bessel filters for ``exp[-beta(1-x)]`` on [-1, 1].
 
-The Chebyshev expansion is the modified Jacobi-Anger identity of Martyn
-et al., arXiv:2110.11327v6, Appendix B Eq. (61), with x replaced by -x.
-Its nonnegative coefficients also define the one-sided analytic Q(z).
-For the integer-valued distribution exp(-beta) I_|k|(beta), the moment
-generating function is exp[beta(cosh(u)-1)]. Applying the two Chernoff
-inequalities at r=m+1 and optimizing at beta*sinh(u)=r gives
-tail <= min(1, 2 exp[-A]), A=r*asinh(r/beta)-(hypot(beta,r)-beta).
-The stable forms below implement this finite bound without a Bessel suffix.
-
-The target uses the supplied numerical beta, not a physical alpha*time
+The target uses the supplied numerical beta, not a physical ``alpha*time``
 product. A caller must distinguish structural zero from a positive physical
 product rounded to zero, and separately propagate parameter error. For a
-Hermitian contraction X that discrepancy costs at most 2*abs(beta*-beta).
-Coefficients, tail evaluation and reconstructed phases have separate
-arithmetic qualifications. No complete floating-point enclosure is supplied.
+Hermitian contraction X that discrepancy costs at most
+``2*abs(beta*-beta)``.
+
+The Chebyshev expansion is the modified Jacobi-Anger identity in Martyn
+et al. (2023), Appendix B, Eq. (61), with x replaced by -x. Its
+nonnegative coefficients also define the one-sided analytic Q(z).
+
+For the integer-valued distribution ``exp(-beta) I_|k|(beta)``, the moment
+generating function is ``exp[beta(cosh(u)-1)]``. Applying the two Chernoff
+inequalities at ``r=m+1`` and optimizing at ``beta*sinh(u)=r`` gives
+
+    tail <= min(1, 2 exp[-A]),  A=r*asinh(r/beta)-(hypot(beta,r)-beta).
+
+NWQLib evaluates this finite bound in numerically stable forms, without a
+sum over the Bessel tail.
+
+Coefficients, tail evaluation and reconstructed phases each state their
+own arithmetic status. No complete floating-point enclosure is supplied.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Martyn, J. M., Liu, Y., Chin, Z. E., & Chuang, I. L. (2023). Efficient
+    Fully-Coherent Quantum Signal Processing Algorithms for Real-Time Dynamics
+    Simulation. The Journal of Chemical Physics, 158(2), 024106. arXiv:2110.11327v6
+    doi:10.1063/5.0124385
 """
 
 from __future__ import annotations
@@ -37,16 +52,16 @@ from .phases import (
 
 @dataclass(frozen=True, kw_only=True)
 class ImaginaryTimeDegreeSelection:
-    """Scalar selection for a finite modified-Bessel truncation.
+    """Scalar selection of the degree for a finite modified-Bessel truncation, with its tail bounds.
 
     ``degree`` is a numerically selected sufficient degree, not a certified
-    minimum. A positive-beta ``tail_bound=None`` means its positive bound
-    underflowed, while ``tail_log_bound`` keeps the logarithm. Both are
-    conditional ideal bounds with unenclosed libm evaluation. The
-    predecessor log belongs to degree-1, or is None at degree zero.
-    ``ratio_underflow_evaluations`` counts tail evaluations in which an
-    underflowed ratio beta/r was replaced by zero, which only enlarges the
-    bound.
+    minimum. For a positive beta, ``tail_bound=None`` means that its
+    positive bound underflowed, while ``tail_log_bound`` keeps the
+    logarithm. Both are conditional ideal bounds with unenclosed libm
+    evaluation. ``predecessor_tail_log_bound`` belongs to ``degree - 1``, or
+    is None at degree zero. ``ratio_underflow_evaluations`` counts tail
+    evaluations in which an underflowed ratio beta/r was replaced by zero,
+    which only enlarges the bound.
     """
 
     beta: float
@@ -63,21 +78,26 @@ class ImaginaryTimeDegreeSelection:
 class ImaginaryTimeExpansion:
     """One finite expansion, its normalized analytic Q and its phase allowance.
 
-    ``coefficients[k]`` multiplies T_k(x) before normalization, while
-    ``target_coefficients[k]`` multiplies z**k after division by ``scale``.
-    Their nominal degree remains ``selection.degree``, including numerical
-    endpoint zeros. ``actual_support`` gives the first/last nonzero Q powers,
-    or None for an all-zero numerical Q. It does not change the signal count.
-    ``coefficient_error_bound`` concerns sum|scale*Q_k-a_k^ideal|, after
-    division, so it includes normalization error relative to the ideal
-    coefficients. It is None (unknown) for every positive beta, small or
-    large. ``coefficient_method`` names the numerical source, SciPy's
-    scaled modified Bessel function ``ive`` and its version, which supplies
-    no error enclosure. Finite returned values therefore do not imply
-    binary64-level relative accuracy. ``stored_norm_bound`` encloses
-    only the exact sum of the numerical Q coefficients under the stated
-    elementary rounding model. It does not enclose their ideal error.
-    ``max_fft`` and ``max_bytes`` are the controls of the phase solve.
+    The fields that need explanation are:
+
+    - ``coefficients[k]`` multiplies ``T_k(x)`` before normalization, while
+      ``target_coefficients[k]`` multiplies ``z**k`` after division by
+      ``scale``. Their nominal degree remains ``selection.degree``,
+      including numerical endpoint zeros.
+    - ``actual_support`` gives the first and last nonzero Q powers, or None
+      for an all-zero numerical Q. It does not change the signal count.
+    - ``coefficient_error_bound`` concerns ``sum|scale*Q_k-a_k^ideal|``,
+      after division, so it includes normalization error relative to the
+      ideal coefficients. It is None (unknown) for every positive beta,
+      small or large.
+    - ``coefficient_method`` names the numerical source, SciPy's scaled
+      modified Bessel function ``ive`` and its version, which supplies no
+      error enclosure. Finite returned values therefore do not imply
+      binary64-level relative accuracy.
+    - ``stored_norm_bound`` encloses only the exact sum of the numerical Q
+      coefficients under the stated elementary rounding model. It does not
+      enclose their ideal error.
+    - ``max_fft`` and ``max_bytes`` are the limits of the phase solve.
     """
 
     selection: ImaginaryTimeDegreeSelection
@@ -101,10 +121,11 @@ class PreparedImaginaryTimeFilter:
     """The selected filter and its canonical Laurent phase solution.
 
     ``solution=None`` denotes only the exact beta-zero identity. Otherwise
-    its phase residual is in the normalized Q frame and is multiplied by
-    ``expansion.scale`` once when composing filter error. The tail and
-    coefficient error already use the unnormalized filter frame. Arithmetic
-    enclosure remains separate in the expansion and phase evidence.
+    the phase residual of ``solution`` refers to the normalized Q and is
+    multiplied by ``expansion.scale`` once when the filter error is
+    composed. The tail and coefficient error already refer to the
+    unnormalized filter. Arithmetic enclosure is recorded separately in the
+    expansion and in the phase evidence.
     """
 
     expansion: ImaginaryTimeExpansion
@@ -140,27 +161,34 @@ def select_imaginary_time_degree(beta, epsilon_tail) -> ImaginaryTimeDegreeSelec
     """Select a finite sufficient degree by scalar bracketing and bisection.
 
     In exact arithmetic the Chernoff exponent
-    A(r)=r*asinh(r/beta)-(hypot(beta,r)-beta), r=degree+1, increases with r
-    (A'(r)=asinh(r/beta)>0), and a degree passes when 2 exp(-A) <=
-    epsilon_tail. Since asinh(x) >= log(2x) and hypot(beta,r)-beta <= r,
-    A(r) >= r(log(2r/beta)-1), so A(r) >= r once r >= e²beta/2, and every
-    r >= max(e²beta/2, log(2/epsilon_tail)) passes. The search starts its
-    bracket there and doubles only if the binary64 evaluation disagrees.
+
+        A(r)=r*asinh(r/beta)-(hypot(beta,r)-beta),
+
+    with ``r=degree+1``, increases with r (``A'(r)=asinh(r/beta)>0``), and a
+    degree passes when ``2 exp(-A) <= epsilon_tail``.
+
+    Since ``asinh(x) >= log(2x)`` and ``hypot(beta,r)-beta <= r``,
+    ``A(r) >= r(log(2r/beta)-1)``, so ``A(r) >= r`` once ``r >= e²beta/2``,
+    and every ``r >= max(e²beta/2, log(2/epsilon_tail))`` passes. The search
+    starts its bracket there and doubles only if the binary64 evaluation
+    disagrees.
 
     Args:
         beta (float): Finite nonnegative dimensionless numerical target parameter.
             Zero must be structural, never a positive physical product lost
-            to underflow. Physical product error belongs to the caller.
+            to underflow. The caller accounts for the error of the physical
+            product.
         epsilon_tail (float): Finite nonnegative absolute allowance for the ideal
             truncated filter on [-1,1]. Positive beta requires a positive
-            allowance. An allowance of at least one admits degree zero.
+            allowance. With an allowance of at least one, degree zero
+            passes.
 
     Returns:
-        selection (ImaginaryTimeDegreeSelection): Passing degree, adjacent
-            failing predecessor and conditional tail.
+        selection (ImaginaryTimeDegreeSelection): The passing degree, the
+            adjacent failing predecessor and the conditional tail bound.
 
     Raises:
-        ValueError: For an invalid domain.
+        ValueError: If an argument is outside its valid domain.
     """
     beta = finite_real(beta, "beta")
     epsilon_tail = finite_real(epsilon_tail, "epsilon_tail")
@@ -240,42 +268,53 @@ def imaginary_time_expansion(
     selection: ImaginaryTimeDegreeSelection, *, epsilon_phase,
     margin=1 / 16, max_fft=None, max_bytes=None,
 ) -> ImaginaryTimeExpansion:
-    """Acquire the selected coefficients once and fix their phase allowance.
+    """Compute the selected coefficients once and fix their phase allowance.
+
+    `epsilon_phase`. In exact arithmetic, e, the one-norm coefficient
+    residual of the Q realized by the returned angles, changes the
+    unnormalized filter on [-1, 1] by at most ``scale*e``, so a filter
+    allowance B needs ``epsilon_phase <= B/scale``. A further factor of the
+    caller's composition, such as a vector norm, multiplies this term as
+    well. ``scale`` is known only from the returned expansion, so check the
+    allocation there, before `prepare_imaginary_time_filter`, rather than
+    repeating this call.
+
+    The allowance `epsilon_phase` is a numerical target. Synthesis may still
+    fail, and success does not certify the floating-point synthesis error.
+
+    An error raised under a SciPy special-function error policy that the
+    caller set, for example with `scipy.special.errstate`, propagates
+    unchanged.
 
     Args:
-        selection: Scalar result from select_imaginary_time_degree.
+        selection: The scalar result of `select_imaginary_time_degree`.
         epsilon_phase (float): Required positive finite allowance for the phase
             residual of the normalized Q, chosen from the caller's own error
             allocation and separate from the selection's tail allowance. It
             bounds e, the one-norm coefficient residual of the Q realized by
-            the returned angles. In exact arithmetic that residual changes
-            the unnormalized filter on [-1, 1] by at most ``scale``*e, so a
-            filter allowance B needs epsilon_phase <= B/``scale``. A further
-            factor of the caller's composition, such as a vector norm,
-            multiplies this term as well. ``scale`` is known only from the
-            returned expansion, so check the allocation there, before
-            prepare_imaginary_time_filter, rather than repeating this call.
-            The allowance is a numerical target: synthesis may still fail,
-            and success does not certify the floating-point synthesis error.
+            the returned angles. See `epsilon_phase` above.
         margin (float): Selected norm margin, one of 1/16 (default), 1e-2 or 1e-3.
             It never changes following a synthesis failure.
-        max_fft (int | None): Optional positive FFT-length cap of the phase
-            solve, default None.
+        max_fft (int | None): Optional positive limit on the FFT length of
+            the phase solve, default None.
         max_bytes (int | None): Default None, the physical memory. Memory
             limit of the coefficient arrays and of each phase attempt.
 
     Returns:
         expansion (ImaginaryTimeExpansion): Immutable coefficient tuples,
-            scale, actual numerical circle cap and phase controls.
+            the scale, the numerical norm bound ``stored_norm_bound`` and the
+            limits of the phase solve.
 
     Raises:
-        ValueError: Invalid arguments; coefficient arrays above the memory
-            limit; no usable scaled-Bessel coefficients from the installed
-            SciPy for this beta and order range, which a finite beta does
-            not guarantee; or a stored normalized cap not below one. An
-            error raised under a SciPy special-function error policy that
-            the caller set, for example with scipy.special.errstate,
-            propagates unchanged.
+        ValueError: If one of these holds:
+
+            - an argument is invalid
+            - the coefficient arrays exceed the memory limit
+            - the installed SciPy gives no usable scaled-Bessel coefficients
+              for this beta and order range, which a finite beta does not
+              guarantee
+            - the stored normalized bound ``stored_norm_bound`` is not below
+              one
     """
     epsilon_phase = finite_real(epsilon_phase, "epsilon_phase")
     margin = finite_real(margin, "margin")
@@ -332,20 +371,21 @@ def prepare_imaginary_time_filter(expansion: ImaginaryTimeExpansion) -> Prepared
     """Prepare canonical phases for the fixed expansion.
 
     Args:
-        expansion: The selected imaginary_time_expansion result, including
-            its immutable Q coefficients, phase allowance and solve controls.
+        expansion: The selected result of `imaginary_time_expansion`,
+            including its immutable Q coefficients, phase allowance and the
+            limits of the phase solve.
 
     Returns:
         prepared (PreparedImaginaryTimeFilter): The same expansion and its
-            canonical Laurent solution. Exact beta zero returns the identity
-            without a numerical fit. Only a degree-zero selection uses no
-            FFT. A positive selected degree is fitted at that degree even
-            when its numerical Q is constant.
+            canonical Laurent solution. For an exact beta of zero, the
+            result is the identity without a numerical fit. Only a
+            degree-zero selection uses no FFT. A positive selected degree is
+            fitted at that degree even when its numerical Q is constant.
 
     Raises:
-        ValueError: The unchanged target fails its residual allowance, its
-            memory limit or a numerical completion premise. Convergence
-            errors include phase evidence.
+        ValueError: If the unchanged target fails its residual allowance,
+            its memory limit or a numerical completion assumption.
+            Convergence errors include the phase evidence.
     """
     if expansion.selection.beta == 0:
         return PreparedImaginaryTimeFilter(expansion=expansion, solution=None)

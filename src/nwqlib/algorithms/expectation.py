@@ -27,6 +27,14 @@ builds the group or parity experiments, and ExpectationMethod.analyze
 dispatches to _exact_value, _analyze_measured, _analyze_estimated or
 _analyze_classical. ExpectationAnalysis.validate_plan checks a saved Result
 against its Plan without repeating inference.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Hoeffding, W. (1963). Probability Inequalities for Sums of Bounded Random Variables.
+    Journal of the American Statistical Association, 58(301), 13–30.
+    doi:10.1080/01621459.1963.10500830
 """
 
 from math import fsum
@@ -344,29 +352,36 @@ class ExpectationStatistics(Record):
     statistical meaning of the chosen inference and no physical-model
     guarantee. The fields below are read-only.
 
+    `populations`. Without mitigation, it holds one `BinaryEstimate` per
+    nonzero non-identity term, named `<group setting>:<label>`, in group and
+    member order. The counts of each estimate are the term's marginal
+    parities in its group's histogram. The terms of one group share that
+    group's measured data and preparation records, which count as one
+    measurement. With mitigation, it holds one `BinaryEstimate` per
+    predeclared science and calibration setting, in setting order. Each
+    keeps its raw counts and any posterior.
+
     Attributes:
         inference_options_id: Content hash of the `BinaryInferenceOptions`
             this analysis used.
-        populations: Without mitigation, one `BinaryEstimate` per nonzero
-            non-identity term, named `<group setting>:<label>`, in group and
-            member order. Its counts are the term's marginal parities in its
-            group's histogram, and the terms of one group share that group's
-            measured data and preparation records, which count as one
-            measurement. With mitigation, one `BinaryEstimate` per
-            predeclared science and calibration setting, in setting order.
-            Each keeps its raw counts and any posterior.
+        populations: One `BinaryEstimate` per nonzero non-identity term
+            without mitigation, or per predeclared science and calibration
+            setting with mitigation. See `populations` above.
         corrections: With mitigation, one affine `BinaryCorrection` per
             science term, with its signed corrected point. Empty otherwise.
         receipt_ids: Content hashes of the preparation records behind the
             counted data.
-        raw_value: The same weighted sum over the uncorrected raw means, for
-            the requested output.
+        raw_value: The weighted sum that gives `ExpectationAnalysis.value`,
+            evaluated with the uncorrected raw means, for the requested
+            output.
         variance_kind: `"empirical"`, `"delta_method"` for fitted calibration,
             or `"posterior"` for Beta inference.
         variance: Variance of the requested output under the recorded
-            covariance assumptions, or None. Without mitigation it has one contribution
-            per group, the empirical variance of the group's weighted score
-            mean, so the covariance between terms of one group is included.
+            covariance assumptions, or None. Without mitigation it has one
+            contribution per group, the empirical variance of the mean of the
+            group's weighted score, the sum of the group's term parities each
+            times its coefficient. The covariance between terms of one group
+            is therefore included.
         variance_unavailable: Reason `variance` is None.
         interval: Linear image of the simultaneous per-term intervals (the
             corrected ones with mitigation) for the requested output, or None
@@ -377,8 +392,8 @@ class ExpectationStatistics(Record):
             recorded reason that rules out an interval for a setting's
             counts, and no cancellation or early stop.
         fixed_time_reason: Why `fixed_time` holds or fails.
-        applicability_reason: Why missing preparation records leave the
-            target, compiler or layout unverified, or None.
+        applicability_reason: Why the preparation records or selected sampling
+            model do not support statistical inference, or None.
         independence_reason: Why independence across settings is unverified
             because they share one fixed sampling stream, or None. The terms
             of one qubit-wise commuting group share their group's shots by
@@ -412,36 +427,49 @@ class ExpectationAnalysis(Result):
     """Expectation value from an `ExpectationMethod` run, with its measurement statistics.
 
     [`solve`][nwqlib.scientist.solve] returns it for an `ExpectationMethod`,
-    and `load_result` reopens a saved one. The answer is `value`, in the unit
-    of the `Expectation` problem: the normalized expectation
-    `<psi|O|psi>/<psi|psi>` for a `NormalizedExpectation` output, or the
-    quadratic form `<psi|O|psi>` for a `QuadraticForm` output. With
-    `s = ||psi||**2`, the quadratic form multiplies the normalized point and
-    interval by s and the estimator variance by `s**2`. `value` is None when
-    a term has no data or the value is unavailable, and `missing` and
-    `unavailable` then say why. `print(result)` shows the value and its
-    scope, and `result.analyze(inference=...)` applies other
-    `BinaryInferenceOptions` to the same counts without new measurement. The
-    fields below are read-only. The fields of
-    [`Result`][nwqlib.core.analysis.Result] are present too.
+    and `load_result` reopens a saved one. The fields below are read-only.
+    The fields of [`Result`][nwqlib.core.analysis.Result] are present too.
+
+    The answer is `value`, in the unit of the `Expectation` problem:
+
+    - the normalized expectation `<psi|O|psi>/<psi|psi>` for a
+      `NormalizedExpectation` output
+    - the quadratic form `<psi|O|psi>` for a `QuadraticForm` output
+
+    With `s = ||psi||**2`, the quadratic form multiplies the normalized point
+    and interval by s and the estimator variance by `s**2`. `value` is None
+    when a term has no data or the value is unavailable, and `missing` and
+    `unavailable` then say why.
+
+    `print(result)` shows the value and its scope, and
+    `result.analyze(inference=...)` applies other `BinaryInferenceOptions` to
+    the same counts without new measurement.
     [Reading the Result](../../algorithms/expectation.md#reading-the-result)
     gives the meaning and scaling of each field, including the `BinaryEstimate`
     and `BinaryCorrection` records inside `statistics`.
 
+    `value`. In the sum `c_0 + sum_j c_j*estimate_j`, `estimate_j` is one
+    of:
+
+    - the Pauli mean from exact readout, that is, without shot sampling,
+      subject to numerical rounding
+    - the chosen binary estimate
+    - the corrected point with mitigation
+
+    A provider estimate or a classical matrix-vector product gives the whole
+    sum instead.
+
     Attributes:
         value: `c_0 + sum_j c_j*estimate_j` for `O = c_0 I + sum_j c_j P_j`,
-            times s for a quadratic form. `estimate_j` is the exact Pauli
-            mean, the chosen binary estimate, or the corrected point with
-            mitigation. A provider estimate or a classical matrix-vector
-            product gives the whole sum instead. None exactly when `missing`
-            is nonempty or `unavailable` is set.
+            times s for a quadratic form. None exactly when `missing` is
+            nonempty or `unavailable` is set. See `value` above.
         physical_scale: `||psi||` as a mantissa and binary exponent, the
             source of s.
         missing: Non-identity Pauli terms without data.
         statistics: The `ExpectationStatistics` of measured counts, otherwise
             None.
         estimates: Original provider estimates of the normalized expectation,
-            on the provider path only.
+            only when the Method sets `estimate_precision`.
         unavailable: Reason `value` is None when no term is missing.
         inference: `BinaryInferenceOptions` used by a measured analysis,
             otherwise None.
@@ -495,10 +523,10 @@ class ExpectationAnalysis(Result):
         `standard_error` and `uncertainty_unavailable`. They are computed when
         read and are not saved, and `estimates` keeps the original provider
         values. The `standard_error` field contains the provider-reported
-        uncertainty in the output's units. NWQLib does not verify its
-        statistical interpretation, and its error budget excludes provider
-        processing and hardware error. Several estimates carry no covariance
-        or combined uncertainty.
+        uncertainty in the output's units. NWQLib does not verify the
+        statistical interpretation of `standard_error`. The error budget of
+        NWQLib excludes provider processing and hardware error. Several
+        estimates carry no covariance or combined uncertainty.
         """
         rec = self.plan.reconstruction
         views = []
@@ -835,7 +863,7 @@ class _BinaryData(NamedTuple):
         populations: One BinaryPopulation per stored population name (_population_names): per label for grouped readout, per setting with mitigation.
         receipt_ids: Content ids of the preparation receipts that were checked and used.
         contribution_ids: Content ids of every observed chunk, in observation order.
-        applicability_reason: Why missing receipts leave target, compiler or layout applicability unverified, or None.
+        applicability_reason: Why the receipts or sampling-model selection leave a statistical conclusion unsupported, or None.
         population_reasons: Setting name to the reason its population cannot support an interval: unknown sampling semantics, a stream reused within the setting, imported data or a broken chronological prefix.
         independence_reason: Why a fixed sampling stream shared across settings leaves their independence unverified, or None.
         fixed_time: Whether the data are one complete original measurement per setting with its receipts, no population reason that rules out an interval, and no cancellation or early termination.
@@ -1090,13 +1118,23 @@ class _ReceiptChecks:
             planning chose for it, looked up once per setting.
         context: (target, (compiler name, version, domain), native basis,
             backend configuration id) of the first checked receipt. Every
-            later receipt must have the same context.
+            later receipt must have the same context. An IonQ receipt's
+            native basis lists only the gates of its own circuit, so the
+            circuits of one setting family differ there, for example a Z
+            measurement (measure) and an X measurement (measure, rx, ry).
+            When the chunk's job ran at the provider "ionq", the basis member
+            is therefore None. The backend configuration id, which is still
+            compared, fixes the IonQ device, gateset and optimization level,
+            and submission refuses a record of another configuration.
+        acquisition: The trace's lookup from an attempt to its submission
+            and submission item.
         native_pivots: Logical pivot to the physical qubit that the first
             receipt using it maps it to, checked only with mitigation.
     """
 
-    def __init__(self, plan, receipt_map, descriptors, q):
+    def __init__(self, plan, receipt_map, descriptors, q, acquisition):
         self.plan, self.receipt_map, self.descriptors, self.q = plan, receipt_map, descriptors, q
+        self.acquisition = acquisition
         self.admitted, self.construction_ids, self.native_pivots = {}, {}, {}
         self.missing = False
         self.context = None
@@ -1138,10 +1176,13 @@ class _ReceiptChecks:
         # same effective compiler configuration. Each receipt keeps its job
         # provenance, and only the effective context is compared here.
         compiler = receipt.compiler
+        # _parity_counts validated the chunk against its submission item, so
+        # the submission has the locator of the job that returned it.
+        submission, _ = self.acquisition(chunk.attempt)
         context = (
             receipt.target,
             (compiler.name, compiler.version, compiler.domain),
-            receipt.native_basis,
+            None if submission.locator.provider == "ionq" else receipt.native_basis,
             receipt.backend_configuration_id,
         )
         if self.context is None:
@@ -1179,7 +1220,9 @@ def _note_source_limits(chunk, source, population_reasons, first_population, fir
         fixed stream, so that independence across settings is unverified,
         otherwise None.
     """
-    if source.kind == "unknown":
+    if source.cloud and first_setting.setdefault(source.identity, chunk.experiment) != chunk.experiment:
+        raise ValueError("one cloud job item cannot supply counts for different measured settings")
+    if source.kind == "unknown" and not (source.identified and source.cloud):
         population_reasons[chunk.experiment] = (
             "actual sampling semantics are unavailable; independent counts are unverified"
         )
@@ -1258,7 +1301,7 @@ def _fixed_time(trace, settings, populations, expected, applicable, population_r
     return fixed, reason
 
 
-def _binary_data(plan, observations, trace, receipts):
+def _binary_data(plan, observations, trace, receipts, sampling_model):
     """Check measured parity data and tally one count population per setting.
 
     After checking the receipts tuple and the Plan's fixed Program, the
@@ -1295,7 +1338,8 @@ def _binary_data(plan, observations, trace, receipts):
     receipt_map = {receipt.content_id: receipt for receipt in receipts}
     from nwqlib._counts import CountsSources
 
-    sources = CountsSources(receipt_map.get, trace._acquisition)
+    sources = CountsSources(receipt_map.get, trace._acquisition,
+                            max_bytes=trace.limits.max_data_bytes if trace.limits is not None else None)
     if len(events) != len(trace.events) or len(receipt_map) != len(receipts):
         raise ValueError("measured analysis requires distinct actual attempt and preparation identities")
     if any((receipt.plan_id != plan.content_id for receipt in receipts)):
@@ -1321,7 +1365,7 @@ def _binary_data(plan, observations, trace, receipts):
             "measured expectation uses its fixed predeclared setting family, without effective parameter rebinding"
         )
     expected = _expected_observations(plan, admission)
-    receipt_checks = _ReceiptChecks(plan, receipt_map, descriptors, q)
+    receipt_checks = _ReceiptChecks(plan, receipt_map, descriptors, q, trace._acquisition)
     groups = {item.name: {} for item in settings}
     reused = {item.name: [] for item in settings}
     associations = {item.name: {} for item in settings}
@@ -1353,6 +1397,10 @@ def _binary_data(plan, observations, trace, receipts):
     fixed, fixed_reason = _fixed_time(
         trace, settings, populations, expected, applicable, population_reasons
     )
+    if applicable is None and sampling_model == "unknown" and any(
+        receipt.counts_sampling.kind == "unknown" for receipt in receipt_checks.admitted.values()
+    ):
+        applicable = "The preparation records no sampling-stream guarantee and no sampling model was selected."
     return _BinaryData(
         populations=populations,
         receipt_ids=tuple(receipt_checks.admitted),
@@ -1512,7 +1560,7 @@ def _weighted_sum(terms, values, reconstruction):
     return _output_fraction(total, reconstruction)
 
 
-def _combined_interval(terms, selected, options, family_size, reconstruction, *, extra_assumptions=()):
+def _combined_interval(terms, selected, options, family_size, reconstruction, *, shared_group_shots):
     """Map the simultaneous binary interval family through the signed physical Pauli sum.
 
     With delta=failure_probability, each of the F predeclared populations
@@ -1523,8 +1571,8 @@ def _combined_interval(terms, selected, options, family_size, reconstruction, *,
     endpoints take each term's lower or upper endpoint by the sign of its
     coefficient. Terms that share calibration data make this an outer
     enclosure. Labels of one QWC group use the same shots. The union bound
-    needs no independence between them. extra_assumptions are appended to
-    the per-term assumptions.
+    needs no independence between them. A joint Beta credibility statement also
+    needs a joint model for the parities, which is absent for shared-group shots.
     """
     from nwqlib.evidence.binary import _interval
 
@@ -1534,7 +1582,7 @@ def _combined_interval(terms, selected, options, family_size, reconstruction, *,
         dict.fromkeys(
             (
                 *(note for item in selected.values() if item is not None for note in item.assumptions),
-                *extra_assumptions,
+                *((_JOINT_BETA_INTERVAL,) if options.method == "beta" and shared_group_shots else ()),
             )
         )
     )
@@ -1548,6 +1596,12 @@ def _combined_interval(terms, selected, options, family_size, reconstruction, *,
             "a selected term interval is unavailable",
         )
         return _interval(options, family_size, reason=reason, assumptions=assumptions)
+    if options.method == "beta" and family_size > 1:
+        if shared_group_shots:
+            return _interval(options, family_size, reason=_JOINT_BETA_INTERVAL, assumptions=assumptions)
+        if not options.independent_populations:
+            return _interval(options, family_size, reason="no joint posterior model was selected for the populations",
+                             assumptions=assumptions)
     if any((item.status == "empty" for item in selected.values())):
         return _interval(
             options,
@@ -1592,7 +1646,7 @@ def _combined_interval(terms, selected, options, family_size, reconstruction, *,
 
 _JOINT_BETA_UNAVAILABLE = (
     "the joint posterior model of parities that share a QWC group's shots is unspecified; "
-    "each label keeps its marginal Beta point and interval"
+    "marginal posterior means do not determine their covariance"
 )
 _JOINT_BETA_INTERVAL = (
     "Without a compatible joint posterior, a weighted sum of marginal Beta points remains a "
@@ -1722,7 +1776,7 @@ def _binary_variance(
     labels measured in the same shots is included. With Beta inference, a
     group with several labels leaves the aggregate posterior variance
     unavailable because the joint posterior model of its parities is
-    unspecified. Each label keeps its marginal Beta point and interval.
+    unspecified. Each label can retain its marginal Beta estimate.
     With mitigation each science term enters as its three correction
     derivatives in (z, z0, z1) times its output-frame coefficient, keyed
     by data identity, so terms that share a pivot's calibration add their
@@ -1901,7 +1955,7 @@ def _analyze_measured(plan, observations, *, trace, receipts, inference):
         fixed,
         fixed_reason,
         histograms,
-    ) = _binary_data(plan, observations, trace, receipts)
+    ) = _binary_data(plan, observations, trace, receipts, inference.sampling_model)
     # Infer the predeclared family with its actual completeness and dependence
     # status, rather than starting a fresh interval after an interrupted run.
     family_size = len(populations)
@@ -1981,9 +2035,7 @@ def _analyze_measured(plan, observations, *, trace, receipts, inference):
         options,
         family_size,
         plan.reconstruction,
-        extra_assumptions=(
-            (_JOINT_BETA_INTERVAL,) if options.method == "beta" and _shares_group_shots(plan) else ()
-        ),
+        shared_group_shots=_shares_group_shots(plan),
     )
     statistics = ExpectationStatistics(
         inference_options_id=options.content_id,
@@ -2480,10 +2532,12 @@ class ExpectationMethod(Method):
     [`ExpectationAnalysis`][nwqlib.algorithms.expectation.ExpectationAnalysis]
     whose `value` is the normalized expectation `<psi|O|psi>/<psi|psi>`, or
     with `output=QuadraticForm(observable=O)` the quadratic form
-    `<psi|O|psi>`. For `O = c_0 I + sum_j c_j P_j` it measures the
-    expectations `<P_j>` of the nonzero non-identity Pauli terms and adds the
-    identity coefficient exactly, so an identity-only observable needs no
-    measurement on any path.
+    `<psi|O|psi>`.
+
+    For `O = c_0 I + sum_j c_j P_j` it evaluates the expectations `<P_j>` of
+    the nonzero non-identity Pauli terms and adds the identity coefficient
+    exactly, so an identity-only observable needs no measurement, whichever
+    evaluation the arguments choose.
 
     The arguments decide how the terms are evaluated:
 
@@ -2498,14 +2552,20 @@ class ExpectationMethod(Method):
     - `execution="classical"`: a matrix-vector product with the observable
       in its input format and original dimension.
 
-    Instead of `shots`, `accuracy=Accuracy(component="sampling",
-    absolute_tolerance=epsilon)` lets `sampling_shots` choose the shots per
-    group from Hoeffding's inequality (Hoeffding (1963),
-    doi:10.1080/01621459.1963.10500830, Theorem 2) with a union bound over
-    the measured terms. That bound covers sampling only, under its
-    assumptions. [Proposition 1](../../mathematics.md#r1) derives the count,
-    and the [Expectation guide](../../algorithms/expectation.md) states the
+    Instead of `shots`, the argument
+    `accuracy=Accuracy(component="sampling", absolute_tolerance=epsilon)`
+    lets `sampling_shots` choose the shots per group from Hoeffding's
+    inequality (Hoeffding (1963), Theorem 2) with a union bound over the
+    measured terms. That bound covers sampling only, under its assumptions.
+    [Proposition 1](../../mathematics.md#r1) derives the count, and the
+    [Expectation guide](../../algorithms/expectation.md) states the
     statistical quantities and their assumptions.
+
+    `max_products`. Planning checks the action of the observable O, or the
+    scaled copy `O*2**(-e)` that replaces it when every state needs that
+    copy. A copy that only one state's direction needs is checked after the
+    direction is computed and before the copy is formed, at the copy's work
+    plus the abandoned scaling of the direction.
 
     Attributes:
         prep_choice: Default `"native"`, the state's own preparation
@@ -2531,13 +2591,8 @@ class ExpectationMethod(Method):
         max_products: Default `None`, no limit. Optional limit on
             the counted scalar work of the classical evaluation, including
             matrix-vector products, reductions and known state-preparation
-            work. Planning checks the action of the observable O, or the
-            scaled copy `O*2**(-e)` that replaces it when every state needs
-            that copy. A copy that only one state's direction needs is
-            checked after the direction is computed and before the copy is
-            formed, at the copy's work plus the abandoned scaling of the
-            direction. It also limits the comparisons used to form
-            qubit-wise commuting groups for measured counts.
+            work. It also limits the comparisons used to form qubit-wise
+            commuting groups for measured counts. See `max_products` above.
 
     Raises:
         ValueError: If `estimate_precision` is combined with a non-default

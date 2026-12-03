@@ -13,6 +13,14 @@ requires matched basis, unit, preparations and subspace rule and order, so
 that the trial spaces are the same, and establishes H_target-H_baseline=cI
 exactly from the saved operators before the comparison. An asserted relation
 stays an open assumption of the check. This comparison is NWQLib's own design.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Kirby, W., Motta, M., & Mezzacapo, A. (2023). Exact and efficient Lanczos method on
+    a quantum computer. Quantum, 7, 1018. arXiv:2208.00567v4
+    doi:10.22331/q-2023-05-23-1018
 """
 
 import math
@@ -188,38 +196,43 @@ class EnergyShiftOptions(Record):
     It applies to Lanczos and FixedGCIM Results.
 
     The check reports `abs(E_target - E_baseline - c)` in the output unit,
-    on `[0, inf)`, against `tolerance`. With the trial space held fixed,
-    every Ritz value shifts by exactly c in exact arithmetic, so the value
-    is zero in exact arithmetic. The [verification
+    on `[0, inf)`, against `tolerance`. In exact arithmetic, with the trial
+    space held fixed, every Ritz value shifts by exactly c, so the value is
+    zero. The [verification
     guide](../verification.md#two-result-energy-shift) derives this
-    (Kirby, Motta and Mezzacapo, arXiv:2208.00567v4, Eq. (14)) and states
-    what the value measures for exact, classical and sampled moments. This
-    comparison is NWQLib's own design.
+    (Kirby et al. (2023), Eq. (14)) and states what the value measures for
+    exact, classical and sampled moments. This comparison is NWQLib's own
+    design.
 
-    Both Results must share the output frame and sector. With
-    `relation="pauli_table"` or `"matrix_entries"`, the check first
-    establishes `H_target - H_baseline = c I` exactly from the saved
-    binary64 operator tables, with absent entries meaning zero. It also
-    requires the same basis, unit, preparations and subspace rule and order,
-    so that the two trial spaces are the same. A valid operator relation
-    does not imply a zero discrepancy between independently rounded or
-    sampled Ritz values. With `relation="asserted"` the stated assumption stays
-    an open prerequisite, which keeps the check INCONCLUSIVE, and numerical
-    agreement does not prove it. Neither workload runs again.
+    Both Results must share the output frame and sector. The `relation`
+    decides how the operator relation is established:
+
+    - With `relation="pauli_table"` or `"matrix_entries"`, the check first
+      establishes `H_target - H_baseline = c I` exactly from the saved
+      binary64 operator tables, with absent entries meaning zero. It also
+      requires the same basis, unit, preparations and subspace rule and
+      order, so that the two trial spaces are the same.
+    - With `relation="asserted"`, the stated assumption stays an open
+      prerequisite, which keeps the check INCONCLUSIVE, and numerical
+      agreement does not prove it.
+
+    A valid operator relation does not imply a zero discrepancy between
+    independently rounded or sampled Ritz values. Neither workload runs
+    again.
 
     Attributes:
         name: Required. Prefix of the check name, which is
             `name + ".energy_shift"`.
         baseline: Required. Energy endpoint of the saved baseline Result.
-            `for_result` fills it.
+            The method `for_result` fills it.
         shift: Required. The constant c in `H_target = H_baseline + c I`, in
             the output unit.
         tolerance: Required. Nonnegative threshold on
             `abs(E_target - E_baseline - c)`.
-        relation: Default `"pauli_table"`, and `for_result` picks the table
-            kind of the baseline. How the operator relation is established:
-            `"pauli_table"` or `"matrix_entries"` for an exact comparison,
-            `"asserted"` for a stated assumption.
+        relation: Default `"pauli_table"`. How the operator relation is
+            established: `"pauli_table"` or `"matrix_entries"` for an exact
+            comparison, `"asserted"` for a stated assumption. With
+            `for_result`, the default is the table kind of the baseline.
         assertion: Default `None`. The stated assumption, set exactly when
             `relation="asserted"`.
 
@@ -462,11 +475,12 @@ def verify_energy_shift(result, *, options: EnergyShiftOptions):
         options (EnergyShiftOptions): The baseline, shift and tolerance.
 
     Returns:
-        verification (tuple): `(receipt, facts)`: the `VerificationReceipt`
-            of this comparison, and a one-element tuple with the
-            discrepancy as a [`FramedFact`][nwqlib.evidence.error_model.FramedFact]
-            that cites it. The fact is unknown when either energy is
-            missing.
+        verification (tuple): `(receipt, facts)`: the
+            [`VerificationReceipt`][nwqlib.execution.VerificationReceipt] of
+            this comparison, with its raw facts and numerical calls, and a
+            one-element tuple with the discrepancy as a
+            [`FramedFact`][nwqlib.evidence.error_model.FramedFact] that cites
+            the receipt. The fact is unknown when either energy is missing.
 
     Raises:
         TypeError: If `options` is not an `EnergyShiftOptions`, or the

@@ -26,7 +26,7 @@ Result --save--> folder --load_result--> Result
 | --- | --- | --- |
 | Plan | `plan(problem, method=...)` | The Method chooses its construction and computes the numerical data it needs. No measurement is taken |
 | Compare | `compare(problem, methods=(...))` | Plans and estimates each Method for the same Problem without measuring anything. Every row stays visible, and the comparison chooses no winner |
-| Estimate | `estimate(plan)` | Adds up the resource formulas of the Plan's construction, such as qubits, CX gates and shots, and labels each count as exact, an upper bound, an estimate or unavailable |
+| Estimate | `estimate(plan)` | Adds up the resource formulas of the Plan's construction, such as qubits, CX gates and shots, and labels each count as exact, an upper bound, an estimate, conditional or unavailable |
 | Solve | `solve(problem, method=...)` or `solve(plan)` | Plans when given a Problem, executes, and returns the Result |
 | Prepare and submit | `prepare(plan, backend=...)`, `submit(prepared)`, `run.wait()` | Builds the circuits, submits them in a Run and waits for the Result. Use these calls for a provider backend or to control execution yourself |
 | Save and load | `result.save(path)`, `load_result(path)` | Saves a completed Result and reopens it for inspection and for reanalysis of its saved observations |

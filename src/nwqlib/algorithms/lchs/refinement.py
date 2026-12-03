@@ -1,4 +1,13 @@
-"""Explicit component bounds of a planned LCHS construction, without computing a solution vector."""
+"""Explicit component bounds of a planned LCHS construction, without computing a solution vector.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Childs, A. M., Su, Y., Tran, M. C., Wiebe, N., & Zhu, S. (2021). Theory of Trotter
+    error with commutator scaling. Physical Review X, 11, 011020.
+    doi:10.1103/PhysRevX.11.011020 arXiv:1912.08854v3
+"""
 
 from nwqlib._limits import exceeds
 
@@ -24,59 +33,69 @@ class LCHSRefinement(Record):
     Build it with keyword arguments and pass it to
     `result.verify(checks=...)`, for example
     `result.verify(checks=LCHSRefinement(components=("duhamel",)))`.
-    `components` is the only required argument. The call returns
-    `(receipt, facts)`, where `receipt` is a `VerificationReceipt` that
-    records the check, its raw values and the numerical calls it made, and
-    `facts` is a tuple of `FramedFact` records that cite the receipt.
-    `facts` holds the refined physical L2 components and their sum carried
-    into the requested output, `algorithmic_approximation`, which
-    `result.assess` can use. A request for `"spectral_norms"` alone
-    leaves `facts` empty.
+    `components` is the only required argument.
+
+    The call returns `(receipt, facts)`. `receipt` is a `VerificationReceipt`
+    that records the check, its raw values and the numerical calls it made.
+    `facts` is the [error evidence](../../glossary.md#error-evidence) of the
+    check, a tuple of `FramedFact` records that refer to the receipt. `facts`
+    holds the refined physical L2 components and their sum carried into the
+    requested output, `algorithmic_approximation`, which `result.assess` can
+    use. A request for `"spectral_norms"` alone leaves `facts` empty.
     Refinement defines no pass or fail check.
 
-    Planning leaves two components unknown for a dense A, the Duhamel
+    For a dense A, planning leaves two components unknown: the Duhamel
     remainder of a constant source and the synthesis error of fixed-step
     `"trotter"`. Refinement evaluates them at the saved quadrature, Duhamel
     nodes and step counts and replaces the planned values of the same name.
     It never computes a solution vector, chooses a new grid or step count,
-    or converts a compact input to a dense matrix. `algorithmic_approximation`
-    stays `None` while any component is unknown, because a missing term is
-    not zero. It covers the algorithmic components only. Floating-point
-    error of the backend run and sampling error remain separate terms.
+    or converts a compact input to a dense matrix.
+
+    `algorithmic_approximation` stays `None` while any component is unknown,
+    because a missing term is not zero. It covers the algorithmic components
+    only. Floating-point error of the backend run and sampling error remain
+    separate terms.
+
+    `components`. The three analyses are:
+
+    - `"spectral_norms"` evaluates `||A||`, `||A + shift*I||` and `||H||`
+      and needs a dense A.
+    - `"duhamel"` evaluates the Gauss–Legendre remainder of the source time
+      integral (DLMF Eqs. 3.5.19 and 3.5.21). The remainder grows as
+      `||A||**(2*duhamel_nodes)`, so it is evaluated with `||A||` itself.
+    - `"fixed_pf"` evaluates the product-formula commutator bound at the
+      saved step counts (Childs et al. (2021), Propositions 9-10) and needs
+      the `"trotter"` or `"trotter_error_budgeted"` backend.
+
+    For `"spectral_norms"` and `"duhamel"`, the evaluation depends on A:
+
+    - For a Hermitian A, both components, alone or together, take `||A||`
+      and `||A + shift*I||` from the eigenvalues of L that planning
+      computed, with `||H|| = 0`, and decompose no matrix.
+    - For another dense A, `||A||` and `||A + shift*I||` come from singular
+      values and `||H||` from its eigenvalues, and `"duhamel"` reuses
+      `||A||`.
+    - For a compact A, which planning bounds structurally, the planned
+      remainder is reported unchanged.
 
     Attributes:
-        components: Required. Distinct analyses, at least one.
-            `"spectral_norms"` evaluates `||A||`, `||A + shift*I||` and
-            `||H||` and needs a dense A. `"duhamel"` evaluates the
-            Gauss–Legendre remainder of the source time integral (DLMF
-            Eqs. 3.5.19 and 3.5.21). The remainder grows as
-            `||A||**(2*duhamel_nodes)`, so it is evaluated with `||A||`
-            itself. For a Hermitian A both components, alone or together,
-            take `||A||` and `||A + shift*I||` from the eigenvalues of L
-            that planning computed, with `||H|| = 0`, and decompose no
-            matrix. For another dense A, `||A||` and `||A + shift*I||` come
-            from singular values and `||H||` from its eigenvalues, and
-            `"duhamel"` reuses `||A||`. For a compact A, which planning
-            bounds structurally, the planned remainder is reported
-            unchanged. `"fixed_pf"` evaluates the
-            product-formula commutator bound at the saved step counts
-            (Childs et al., doi:10.1103/PhysRevX.11.011020, Propositions
-            9-10) and needs the `"trotter"` or `"trotter_error_budgeted"`
-            backend.
+        components: Required. Distinct analyses, at least one. See
+            `components` above.
         name: Default `"refinement"`. Prefix of the reported values that are
             not error components, such as the spectral norms.
         dense_validation: Default `False`. Also evaluate dense commutator
             norms for `"fixed_pf"`, as a check of the Pauli-triangle bound
             (the commutator bound summed term by term over the Pauli
-            commutation table), which it does not replace. Requires `"fixed_pf"`, and a periodic
-            stencil refuses it.
+            commutation table), which the dense norms do not replace. It
+            requires `"fixed_pf"`, and it is rejected when A is a periodic
+            stencil.
         max_bytes: Default `None`, the physical memory of this computer.
             Upper limit on the known arrays of this call.
         max_dense_work: Default `None`, no work limit. Upper limit on the
             counted dense work of this call.
         max_structural_work: Default `None`, no work limit. Upper limit on the counted work
             of reading the saved node table, preparing the Pauli commutation
-            census (the anticommuting Pauli pairs and nested commutation
+            table (the anticommuting Pauli pairs and nested commutation
             indicators of the commutator bound) and evaluating its terms.
         max_node_evaluations: Default `None`, no limit. Upper limit on the
             number of k nodes times operator applications evaluated.

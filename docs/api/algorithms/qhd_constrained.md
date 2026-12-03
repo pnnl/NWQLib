@@ -1,10 +1,12 @@
 # QHD constrained problems and box refinement
 
-Solve a `ConstrainedOptimization` with the augmented-Lagrangian layer, which runs a sequence of QHD solves, or use box refinement, which repeats QHD on shrinking boxes, alone on an unconstrained problem or inside each augmented-Lagrangian round. Import every name on this page from `nwqlib.algorithms.qhd`, for example `from nwqlib.algorithms.qhd import solve_augmented_lagrangian, refine_box`.
+Solve a `ConstrainedOptimization` with the augmented-Lagrangian layer, which runs a sequence of quantum Hamiltonian descent (QHD) solves. Box refinement repeats QHD on shrinking boxes. Use box refinement alone on an unconstrained problem or inside each augmented-Lagrangian round.
+
+Import every name on this page from `nwqlib.algorithms.qhd`, for example `from nwqlib.algorithms.qhd import solve_augmented_lagrangian, refine_box`.
 
 The QHD guide explains the methods behind these entries:
 
-- [Constrained problems](../../algorithms/qhd.md#constrained-problems): the effective objective, the multiplier and penalty updates and the stopping test, with their sources, Wu et al., arXiv:2605.12066v1, Eqs. (6)–(8), Rockafellar, doi:10.1007/BF01580138, and Birgin and Martínez, doi:10.1137/1.9781611973365, Algorithm 4.1 and Eqs. (4.7)–(4.9) and (10.6)–(10.8).
+- [Constrained problems](../../algorithms/qhd.md#constrained-problems): the effective objective, the multiplier and penalty updates and the stopping test. Their sources are [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Eqs. (6)–(8), [Rockafellar (1973)](https://doi.org/10.1007/BF01580138), and [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), Algorithm 4.1 and Eqs. (4.7)–(4.9) and (10.6)–(10.8).
 - [Slack variables for inequality constraints](../../algorithms/qhd.md#slack-variables-for-inequality-constraints): `inequality_form`, the augmented inner problem, projected readout and the cap and error scope.
 - [Box refinement](../../algorithms/qhd.md#box-refinement): how each level keeps its marginal intervals and forms the next box, what the search model solves and why its gain has no universal value, when the optional stall split applies and what it gives up, and the order of the stops.
 
@@ -20,7 +22,9 @@ The [QHD](qhd.md) page documents the `QHD` configuration that every round and le
 | Refine the box of an unconstrained problem | [`refine_box`][nwqlib.algorithms.qhd.refinement.refine_box] with [`BoxRefinement`][nwqlib.algorithms.qhd.refinement_records.BoxRefinement] options |
 | Continue or reopen a refinement | [`resume_box_refinement`][nwqlib.algorithms.qhd.refinement.resume_box_refinement], [`load_box_refinement`][nwqlib.algorithms.qhd.refinement.load_box_refinement] |
 | Read the levels of a refinement | [`BoxRefinementResult`][nwqlib.algorithms.qhd.refinement_records.BoxRefinementResult], [`RefinementLevel`][nwqlib.algorithms.qhd.refinement_records.RefinementLevel] |
-| Read lower bounds on the mass of each level's selected region (the box formed by the marginal intervals that the level keeps, or the chosen side of a stall split) from counts | `print(result)` or `result.report()` on either result type, with [simultaneous coverage](../../algorithms/qhd.md#box-refinement) over the configured run |
+| Read lower bounds on the mass of each level's selected region from counts | `print(result)` or `result.report()` on either result type, with [simultaneous coverage](../../algorithms/qhd.md#box-refinement) over the configured run |
+
+A level's selected region is the box formed by the marginal intervals that the level keeps, or the chosen side of a stall split.
 
 ## Solve a constrained problem
 
@@ -54,7 +58,7 @@ The [QHD](qhd.md) page documents the `QHD` configuration that every round and le
 
 ## Read a constrained run
 
-With counts and refinement, `print(result)` and `result.report()` include mass lower bounds for each level's backend-sampled distribution conditioned on valid decoding. The default 95% confidence covers all rounds and levels together. Both result types accept `report(failure_probability=alpha)` and explicit `None` to omit the statistical report. The method entries below give the parameter and returned fields.
+For a run with counts and refinement, `print(result)` and `result.report()` include mass lower bounds for the distribution that the backend sampled at each level, conditioned on valid decoding. The default 95% confidence covers all rounds and levels together. Both result types accept `report(failure_probability=alpha)`, and an explicit `None` omits the statistical report. The `report` entries below give the parameter and the returned fields.
 
 `ConstrainedQHDResult.record` is an `AugmentedLagrangianRecord`, which keeps one `ALIteration` per round, with the round's point and update in `ALEvaluation` and its counts in `ALResources`. Under `inequality_form="slack"` or `"auto"`, `InnerRepresentation`, `SlackAxis` and `FormTrial` record the representation chosen in each round. Feasibility, complementarity and the stopping status describe the chosen point and its multipliers. A stopping status does not assess optimality.
 
@@ -141,9 +145,17 @@ With counts and refinement, `print(result)` and `result.report()` include mass l
 
 ## Limits
 
-- Neither layer is a global optimizer. Their points are points of finite grids, except an off-grid mean under `mode_or_mean`, and no stopping status is a statement about the continuous problem.
-- A stopping status does not assess optimality. `feasible_complementary` is not convergence in the sense of Algencan, the solver of Birgin and Martínez (doi:10.1137/1.9781611973365), because projected stationarity is not a stopping condition.
-- Finite-grid multipliers are dual iterates of the grid problem, not the continuous KKT multipliers, and the reported multipliers belong to the last round, not to the best point.
+- Neither the augmented-Lagrangian layer nor box refinement is a global optimizer. Their points are points of finite grids, except an off-grid mean under `mode_or_mean`. No stopping status is a statement about the continuous problem.
+- A stopping status does not assess optimality. `feasible_complementary` is not convergence in the sense of Algencan, the solver of [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), because projected stationarity is not a stopping condition.
+- Finite-grid multipliers are dual iterates of the grid problem, not the continuous KKT multipliers. The reported multipliers belong to the last round, not to the best point.
 - Neither the joint mass bound of a refinement level nor a small box certifies that the global minimizer lies in the box.
-- `constrained_grid_minimum` covers the preprocessed box's grid only and rejects a run with box refinement. Its gap is an evaluated-value diagnostic, not a bound for the mathematical objective.
-- The work and byte bounds of the record sum per-category limits. They are not runtime or peak-memory bounds.
+- `constrained_grid_minimum` covers the preprocessed box's grid only and rejects a run with box refinement. Its gap is a diagnostic from evaluated values, not a bound for the mathematical objective.
+- The work and byte bounds in the record are sums of per-category limits. They are not runtime or peak-memory bounds.
+
+## References
+
+Equation, theorem, section and page numbers in the text refer to the version that each citation links to. Where an entry gives two identifiers, the first one names that version.
+
+- Birgin, E. G., & Martínez, J. M. (2014). Practical Augmented Lagrangian Methods for Constrained Optimization. SIAM, Fundamentals of Algorithms 10. ISBN 978-1-611973-35-8. [doi:10.1137/1.9781611973365](https://doi.org/10.1137/1.9781611973365)
+- Rockafellar, R. T. (1973). A dual approach to solving nonlinear programming problems by unconstrained optimization. Mathematical Programming, 5, 354–373. [doi:10.1007/BF01580138](https://doi.org/10.1007/BF01580138)
+- Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C. (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum Hamiltonian Descent. [arXiv:2605.12066v1](https://arxiv.org/abs/2605.12066v1)

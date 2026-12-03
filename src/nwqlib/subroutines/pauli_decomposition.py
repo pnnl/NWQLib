@@ -189,19 +189,25 @@ def decompose_matrix_to_pauli(
 ) -> PauliDecomposition:
     """Write a square matrix as a sum of Pauli strings, `A = sum_P c_P P` with `c_P = 2**-n Tr(P A)`.
 
-    LCHS uses this function for the Pauli terms of the block encodings of
-    its `qsp_block_encoding` backend and of its product-formula steps. Matrix dimensions must be powers of two
-    unless explicit zero padding is requested. NWQLib's I/X/Y/Z block
-    transform computes the coefficients with overflow-safe componentwise
-    averages at each level and omits only computed exact-zero coefficients
-    before the cutoff below. It
+    Matrix dimensions must be powers of two unless explicit zero padding is
+    requested.
+
+    NWQLib's I/X/Y/Z block transform computes the coefficients with
+    overflow-safe componentwise averages at each level and omits only
+    computed exact-zero coefficients before the cutoff below. The transform
     avoids the tiny-magnitude loss of Qiskit's zero-tolerance decomposition.
-    For dimension D and width q,
-    the arithmetic is `O(q D**2)` with `O(D**2)` array workspace. No matrix
-    norm or reference decomposition is added to choose the pruning scale.
+    For dimension D and width q, the arithmetic is `O(q D**2)` with
+    `O(D**2)` array workspace.
+
     Rounding already present in a densely assembled matrix can appear as tiny
-    coefficients. Explicit ``rtol`` or ``prune_pauli_terms_relative`` can remove
-    those terms, with the omitted coefficient mass reported by the latter.
+    coefficients. Explicit ``rtol`` or ``prune_pauli_terms_relative`` can
+    remove those terms, and ``prune_pauli_terms_relative`` reports the sum of
+    the absolute values of the omitted coefficients. No matrix norm or
+    reference decomposition is added to choose the pruning scale.
+
+    LCHS (linear combination of Hamiltonian simulation) uses this function
+    for the Pauli terms of the block encodings of its `qsp_block_encoding`
+    backend and of its product-formula steps.
 
     Args:
         matrix (array_like): Square complex matrix to decompose.

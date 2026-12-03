@@ -40,55 +40,70 @@ def _normalized_trace(key):
 def chemistry_evolution_terms(data, evolution_coefficient_cutoff=0.0):
     """Return a Hermitian fermionic evolution generator B for `QFD` from the integrals of chemistry data, with its diagnostics.
 
-    Pass both results to `QFD`:
+    Pass both results to `QFD`, as in
     `terms, diagnostics = chemistry_evolution_terms(data)` and then
     `QFD(initial_state=..., time_step=..., powers=..., evolution="fermionic_blocks",
-    evolution_terms=terms, evolution_diagnostics=diagnostics)`, with the
-    target `data.eigenproblem()` and, for example,
-    `ingest_occupation(data.reference_occupations, num_qubits=data.num_qubits)`
-    as the reference. The helper reads the spatial one-body
-    array h, the two-body array ``v[p,q,r,s] = (ps|qr)``, `constant_energy`
-    E_c, the `"name"` and `"integral_convention"` entries of `metadata` and
-    `reference_occupations`. It runs no electronic-structure calculation,
-    and it changes neither `data`, its arrays nor `data.hamiltonian`, which
-    remains the target A. B differs from A in general, and the Plan states
+    evolution_terms=terms, evolution_diagnostics=diagnostics)`. The target
+    is `data.eigenproblem()`, and the reference can be, for example,
+    `ingest_occupation(data.reference_occupations, num_qubits=data.num_qubits)`.
+
+    The helper reads these inputs from `data`:
+
+    - the spatial one-body array h
+    - the two-body array ``v[p,q,r,s] = (ps|qr)``
+    - the constant energy E_c, `constant_energy`
+    - the `"name"` and `"integral_convention"` entries of `metadata`
+    - `reference_occupations`
+
+    It runs no electronic-structure calculation. It changes neither `data`,
+    its arrays nor `data.hamiltonian`, which remains the target A. In
+    general B differs from A, and the [Plan](../../glossary.md#plan) states
     upper bounds on their distance.
 
-    Raw table. Spin modes are interleaved, mode ``2p + sigma`` for spatial
-    orbital p with alpha ``sigma = 0`` and beta ``sigma = 1``. The integrals
-    are expanded to spin orbitals by the same routine as
-    `build_gcim_chemistry_problem`, and every nonzero entry gives one term
-    of ``E_c + sum h_ab a_a^dagger a_b + 1/2 sum v_abcd a_a^dagger
-    a_b^dagger a_c a_d``, the factor 1/2 applied once as one binary64
-    product. The terms are normal ordered with exact anticommutation signs
-    and equal monomials summed, removing only exact zeros. The resulting
-    coefficients g_T of the normal-ordered monomials T define the table
-    C_raw, which need not be Hermitian because binary64 integrals need not
-    be exactly symmetric. C_raw holds these binary64 values and is not an
-    exact conversion of the integrals.
+    **Raw table.** Spin modes are interleaved, mode ``2p + sigma`` for
+    spatial orbital p with alpha ``sigma = 0`` and beta ``sigma = 1``. The
+    integrals are expanded to spin orbitals by the same routine as
+    `build_gcim_chemistry_problem`. Every nonzero entry gives one term of
 
-    Projection. For a pair of distinct adjoint monomials,
-    ``T^dagger = s_T T_bar``, where s_T = +1 for every monomial of this
-    domain, the returned coefficients are ``b_T = m_T`` and
-    ``b_bar = s_T m_T`` with
+        E_c + sum h_ab a_a^dagger a_b + 1/2 sum v_abcd a_a^dagger a_b^dagger a_c a_d,
 
-        m_T = RN((val(g_T) + s_T val(g_bar)) / 2),
+    with the factor 1/2 applied once as one binary64 product. The terms are
+    normal ordered with exact anticommutation signs, equal monomials are
+    summed, and only exact zeros are removed. The resulting coefficients g_T
+    of the normal-ordered monomials T define the table C_raw. C_raw need not
+    be Hermitian, because binary64 integrals need not be exactly symmetric.
+    C_raw holds these binary64 values and is not an exact conversion of the
+    integrals.
 
-    the exact midpoint rounded once, which is the coefficient of the
-    Hermitian part ``(C_raw + C_raw^dagger)/2`` in exact arithmetic. For
-    two values x and y, ``(z - x)**2 + (z - y)**2`` is smallest at the
-    midpoint, so this is the least-squares symmetric correction of the
-    pair of C_raw, which says nothing about the exact integrals. For the
-    one-body part it gives ``h_B[p,p] = h[p,p]`` and
+    **Projection.** For a pair of distinct adjoint monomials,
+    ``T^dagger = s_T T_bar``. Here s_T = +1. A one-body adjoint is
+    already normal ordered. A two-body adjoint needs one swap within its
+    two creation operators and one within its two annihilation operators
+    to restore their canonical index orders, giving a positive sign.
+    For the real coefficients of these inputs, let
+
+        q_T = (val(g_T) + s_T val(g_bar)) / 2.
+
+    The exact midpoint q_T is the coefficient of the Hermitian part
+    ``(C_raw + C_raw^dagger)/2``. It minimizes the sum of the squared
+    changes to the two coefficients. The returned coefficients are
+    ``b_T = RN(q_T)`` and ``b_bar = s_T b_T``, with one binary64
+    rounding. This projection concerns the represented integral data.
+
+    For the one-body part the projection gives ``h_B[p,p] = h[p,p]`` and
     ``h_B[p,q] = h_B[q,p] = RN((h[p,q] + h[q,p])/2)``. A self-adjoint
-    monomial keeps its real coefficient and E_c is kept. B is then exactly
+    monomial keeps its real coefficient, and E_c is kept. B is then exactly
     Hermitian, as `QFD` requires of `evolution_terms`.
 
-    Cutoff. After the projection a pair with ``|m_T| <= gamma`` is removed
-    on both sides, a self-adjoint monomial with ``|b_T| <= gamma`` is
-    removed, and E_c is never removed. ``gamma = 0`` removes only exact
-    zeros. Removing a number or density term changes the identity
-    coefficient c_B of B and never the target's.
+    **Cutoff.** After the projection, the cutoff gamma, which is
+    `evolution_coefficient_cutoff`, removes these terms:
+
+    - both sides of a pair with ``|m_T| <= gamma``
+    - a self-adjoint monomial with ``|b_T| <= gamma``
+
+    E_c is never removed. ``gamma = 0`` removes only exact zeros. Removing a
+    number or density term changes the identity coefficient c_B of B and
+    never the target's.
 
     Args:
         data (GCIMChemistryProblemData): The chemistry data, for example

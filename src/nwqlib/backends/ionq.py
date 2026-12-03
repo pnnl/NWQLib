@@ -51,80 +51,121 @@ class _PreparedIonQ:
 _HISTOGRAM_FRAME = max(len(json.dumps(frame, separators=(",", ":"))) - 1
                        for frame in ({}, {"histogram": {"registers": {"output_all": {}}}}))
 
+# The noise model of IonQ's simulator with which every public Method has run
+# through this adapter, by direct IonQ access. Other noise models and the QPUs
+# have offline SDK and API checks only, so their Runs warn about that scope.
+_LIVE_CHECKED_NOISE_MODEL = "forte-1"
+
 
 class IonQBackend(Record):
-    """IonQ connection for raw sampled counts on an IonQ QPU, through the v0.4 REST API.
+    """IonQ connection for raw sampled counts on an IonQ QPU or IonQ's noisy simulator, through the v0.4 REST API.
 
     Build it with keyword arguments, for example
     `IonQBackend(device="qpu.forte-1", max_input_bytes=1_000_000, max_response_bytes=1_000_000)`,
     and pass it as `backend=` to [`prepare`][nwqlib.scientist.prepare].
     `device`, `max_input_bytes` and `max_response_bytes` are required. It needs
-    the `ionq` extra. Construction imports no SDK and contacts no service. The API
-    key is read from the environment variable named by `token_env` only when a job
-    is submitted or retrieved, and it is never saved.
+    the `ionq` extra. For IonQ's hosted simulator with a hardware noise model,
+    use `device="simulator"` with `noise_model`, for example
+    `IonQBackend(device="simulator", noise_model="forte-1", ...)`.
+
+    The API key is read from the environment variable named by `token_env`
+    only when a job is submitted or retrieved, and it is never saved.
+    Construction imports no SDK and contacts no service.
 
     Each operation is one HTTP request, so no SDK retry can create a second job.
-    IonQ's v0.4 API offers no job lookup by name that NWQLib has tested, so a lost
-    submission acknowledgement leaves the outcome uncertain, and `Run.wait` raises
-    `RunFailed` without submitting a replacement. Only raw histograms are read, because
-    IonQ's probability results are not counts of shots. The Run bounds decoded
-    data and saved observations. NWQLib has tested this backend only offline,
-    with SDK and API checks, and has not tested live QPU behavior. The
-    [IonQ guide](../ionq.md) gives the API sources, batch limits and histogram
-    decoding.
+    IonQ's v0.4 API offers no job lookup by name that NWQLib has tested. A lost
+    submission acknowledgement therefore leaves the outcome
+    [uncertain](../glossary.md#uncertain), and `Run.wait` raises `RunFailed`
+    without submitting a replacement.
+
+    Only raw histograms are read, because IonQ's probability results are not
+    counts of shots. The Run bounds decoded data and saved observations.
+
+    NWQLib has run all 13 public Methods through this backend on IonQ's
+    simulator with the `"forte-1"` noise model, by direct IonQ access,
+    including a batch job read again after its Run was reopened. These runs
+    check the workflow and the reading of the counts. They do not establish
+    how closely the noise model reproduces a QPU, which IonQ describes as an
+    approximation. Other noise models and IonQ QPUs have offline SDK and API
+    checks only, and a Run with one of them warns once about that scope. The
+    [IonQ guide](../ionq.md) gives the API sources, batch limits and
+    histogram decoding.
+
+    `optimization_level`. A level other than 0 adds the
+    [roundoff exclusion](../glossary.md#roundoff-exclusion)
+    `"optimization_level"` to the
+    [preparation record](../glossary.md#preparation-record), and the operation
+    count describes the compiled circuit. The IonQ target has no derived
+    roundoff constant, so
+    [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
+    gives no bound at any level.
+
+    `ValueError`. Preparation raises `ValueError` before any request when one
+    of these holds:
+
+    - `device` is neither a name starting with `qpu.` nor `"simulator"`
+    - `device` is `"simulator"` and `noise_model` is `None` or `"ideal"`,
+      the ideal simulator
+    - `device` starts with `qpu.` and `noise_model` is not `None`
+    - the readout is not counts
+    - the shot count is outside 1 to 1,000,000
+    - the `"native"` gateset has an `optimization_level` other than 0
+    - the circuit has unbound parameters, no measurements, a measurement
+      followed by another operation on its qubit, or two measurements into
+      one classical bit
+
+    Preparation also raises `ValueError` if a raw histogram of the requested
+    shots on the circuit's qubits, written as compact JSON in the larger of
+    the two accepted histogram formats, could exceed `max_response_bytes`. The
+    message gives the smallest `max_response_bytes` that would accept the
+    circuit. The [IonQ guide](../ionq.md#read-the-counts) describes the two
+    formats.
 
     Attributes:
         kind: Fixed `"ionq"`, the backend type.
-        device: Required. A v0.4 QPU name starting with `qpu.`. The ideal
-            simulator is rejected because it ignores the requested shots.
+        device: Required. A v0.4 QPU name starting with `qpu.`, or
+            `"simulator"` together with `noise_model`. The ideal simulator is
+            rejected because it ignores the requested shots.
+        noise_model: Default `None`. Name of an IonQ noise model for
+            `device="simulator"`, such as `"forte-1"`
+            ([IonQ noise models](https://docs.ionq.com/features/simulation-with-noise-models)).
+            The simulator then runs one noisy simulation for each requested
+            shot and returns a histogram of those shots. IonQ chooses the seed
+            of each job. The target of the preparation records is named
+            `simulator:<model>`, for example `simulator:forte-1`. A `qpu.*`
+            device takes `None`.
         gateset: Default `"qis"`. `"qis"` translates circuits with Qiskit to Rx, Ry,
             Rz and CX, with angles in radians. `"native"` passes IonQ native gates
             unchanged, with angles in turns.
         token_env: Default `"NWQLIB_IONQ_API_KEY"`. Environment variable that holds
             the API key.
-        max_input_bytes: Required. Positive. Limit in bytes on the serialized
+        max_input_bytes: Required. Positive limit in bytes on the serialized
             request and the optional QPY copy of each prepared circuit.
-        max_response_bytes: Required. Positive. Limit in bytes on each HTTP
-            response body that NWQLib reads. Preparation refuses a circuit
+        max_response_bytes: Required. Positive limit in bytes on each HTTP
+            response body that NWQLib reads. Preparation rejects a circuit
             whose raw histogram, written as compact JSON in the larger of the
-            two accepted formats, could exceed it. It
-            does not bound network buffers, provider work, billing or process
-            memory.
-        request_timeout_seconds: Default `30.0`. Positive. Connect and read
+            two accepted histogram formats, could exceed it. It does not bound
+            network buffers, provider work, billing or process memory.
+        request_timeout_seconds: Default `30.0`. Positive connect and read
             timeout of each request in seconds, not a deadline for the whole
             request.
         optimization_level: Default `0`. Qiskit transpiler level, 0 to 3, of the
             `"qis"` translation. The `"native"` gateset accepts only 0. Levels 2 and 3
-            resynthesize two-qubit blocks with Qiskit's own synthesis. A level
-            other than 0 adds the
-            [roundoff exclusion](../glossary.md#roundoff-exclusion)
-            `"optimization_level"` to the
-            [preparation record](../glossary.md#preparation-record), and the
-            operation count describes the compiled circuit. The IonQ target has
-            no derived roundoff constant, so
-            [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
-            gives no bound at any level.
+            resynthesize two-qubit blocks with Qiskit's own synthesis. See
+            `optimization_level` above.
 
     Raises:
-        ValueError: At preparation, before any request, if `device` does not
-            start with `qpu.` or is the ideal simulator, the readout is not
-            counts, the shot count is outside 1 to 1,000,000, the `"native"`
-            gateset has an `optimization_level` other than 0, or the circuit
-            has unbound parameters, no measurements, a measurement followed by
-            another operation on its qubit, or two measurements into one
-            classical bit. Also at preparation if a raw histogram of the
-            requested shots on the circuit's qubits, written as compact JSON
-            in the larger of the two accepted formats, could exceed
-            `max_response_bytes`. The message gives the smallest limit that
-            admits the circuit.
+        ValueError: At preparation, if the device and noise model, the
+            readout, the shot count, the `optimization_level` of the
+            `"native"` gateset or the circuit is not supported, or if the raw
+            histogram could exceed `max_response_bytes`. See `ValueError`
+            above.
     """
 
-    qualification_notice: ClassVar[str] = (
-        "IonQ has offline SDK/API qualification only; live QPU behavior and raw artifact availability "
-        "are unqualified. Check the selected account/device before relying on hardware results.")
     kind: Literal["ionq"] = "ionq"
     supports_synchronous: ClassVar[bool] = False
     device: Text
+    noise_model: Text | None = None
     gateset: Literal["qis", "native"] = "qis"
     token_env: Text = "NWQLIB_IONQ_API_KEY"
     max_input_bytes: PositiveInt
@@ -135,11 +176,30 @@ class IonQBackend(Record):
     request_timeout_seconds: Annotated[Real, Field(gt=0)] = 30.
     optimization_level: Annotated[Count, Field(le=3)] = 0
 
+    @property
+    def qualification_notice(self):
+        """The once-per-Run warning about the checked scope, or None for the noise model checked live.
+
+        The ideal simulator also has None, because preparation refuses it.
+        """
+        if self.device != "simulator":
+            return ("IonQ QPUs have offline SDK/API qualification only; live QPU behavior and raw artifact "
+                    "availability are unqualified. Check the selected account/device before relying on hardware "
+                    "results.")
+        if self.noise_model in (None, "ideal", _LIVE_CHECKED_NOISE_MODEL):
+            return None
+        return (f"IonQ simulator noise model {self.noise_model!r} has offline SDK/API qualification only; live "
+                f"checks used noise model {_LIVE_CHECKED_NOISE_MODEL!r}. Check the selected account and noise "
+                "model before relying on its results.")
+
     def target_for(self, observation):
-        """Accept raw counts on an explicit ``qpu.*`` device before any conversion or request.
+        """Accept raw counts on an explicit ``qpu.*`` device, or on the simulator with a noise model, before any conversion or request.
 
         The ideal simulator ignores requested shots, so its histogram is not a
-        histogram of the requested shots.
+        histogram of the requested shots. A noise model makes the simulator
+        run one noisy simulation per requested shot, and the target is named
+        ``simulator:<model>`` so that the preparation records of different
+        models differ.
         """
         if observation.kind == "trajectory":
             observation.reject_unsupported_schedule(f"IonQ {self.device}")
@@ -147,19 +207,32 @@ class IonQBackend(Record):
         if observation.kind != "counts":
             raise ValueError("IonQ supports raw sampled counts only")
         if self.device == "simulator":
-            raise ValueError("IonQ ideal simulator ignores shots; raw-count execution is unavailable")
-        if not self.device.startswith("qpu."):
-            raise ValueError("IonQ requires an explicit v0.4 qpu.* device")
+            if self.noise_model in (None, "ideal"):
+                raise ValueError("IonQ ideal simulator ignores shots; for shot-sampled simulation pass a noise "
+                                 "model, for example IonQBackend(device='simulator', noise_model='forte-1', ...)")
+        elif not self.device.startswith("qpu."):
+            raise ValueError("IonQ requires an explicit v0.4 qpu.* device or device='simulator' with a noise model")
+        elif self.noise_model is not None:
+            raise ValueError(f"IonQ noise model {self.noise_model!r} runs only with device='simulator'; "
+                             f"a qpu.* device takes noise_model=None")
         # The shots range of the v0.4 create-job schema for the single-circuit
         # and multi-circuit job types (docs/ENGINEERING_CONSTANTS.md, "Provider
         # and compiler policies").
         # A selected device may accept fewer shots.
         if not 1 <= observation.shots <= 1_000_000:
             raise ValueError("IonQ shots must be between 1 and 1000000")
-        return BackendTarget(name=self.device, provider=self.kind,
-            capabilities=(BackendCapability.COUNTS, BackendCapability.HARDWARE_SUBMIT,
+        if self.noise_model is None:
+            return BackendTarget(name=self.device, provider=self.kind,
+                capabilities=(BackendCapability.COUNTS, BackendCapability.HARDWARE_SUBMIT,
+                              BackendCapability.NATIVE_GATE_TARGET), readouts=("counts",),
+                description="IonQ raw histograms with original circuit/child association; offline qualification only")
+        return BackendTarget(name=f"{self.device}:{self.noise_model}", provider=self.kind,
+            capabilities=(BackendCapability.COUNTS, BackendCapability.NOISE_MODEL,
                           BackendCapability.NATIVE_GATE_TARGET), readouts=("counts",),
-            description="IonQ raw histograms with original circuit/child association; offline qualification only")
+            description=f"IonQ hosted simulator with noise model {self.noise_model}, raw histograms with original "
+                        "circuit/child association; " + (
+                            "live direct-access runs of all public Methods" if self.noise_model == _LIVE_CHECKED_NOISE_MODEL
+                            else "offline qualification only"))
 
     def _json_bytes(self, value, run):
         """Encode a request body within the configured input and Run data byte limits.
@@ -248,7 +321,7 @@ class IonQBackend(Record):
         context = run._state["backend_context"]
         from qiskit import qpy, transpile
         from nwqlib.backends.connection import NativePreparation, circuit_layout, environment
-        self.target_for(observation)
+        target = self.target_for(observation)
         if circuit.num_parameters or not circuit.num_clbits:
             raise ValueError("IonQ requires a bound circuit with final classical measurements")
         if self.gateset == "native" and self.optimization_level != 0:
@@ -300,7 +373,9 @@ class IonQBackend(Record):
         prepared = _PreparedIonQ(native, ionq_input, observation.shots, mapping, layout, native.num_qubits,
                                  dict(readout_population="unconditional", observation=observation))
         return NativePreparation(native=prepared,
-            target=Source(name=self.device, version="v0.4", domain="explicit IonQ raw-count target",
+            target=Source(name=target.name, version="v0.4",
+                          domain=("explicit IonQ raw-count target" if self.noise_model is None
+                                  else "IonQ hosted noisy simulator raw-count target"),
                           reference="https://docs.ionq.com/api-reference/v0.4/jobs/create-job"),
             compiler=Source(name="qiskit-ionq public circuit converter", version=environment(("qiskit-ionq",))[0].version,
                 domain="QIS radians; native turns; no automatic mitigation",
@@ -361,7 +436,10 @@ class IonQBackend(Record):
 
         Batch circuits are named ``nwqlib:<submission_id>:<index>`` so that
         ``refresh`` can join each returned child job to its original item by
-        name rather than by list position. Debiasing is sent as False.
+        name rather than by list position. Debiasing is sent as False. A noise
+        model is sent once at the top level as ``noise={"model": ...}``, which
+        applies to every circuit of the job, and without a seed, so IonQ
+        chooses it.
         """
         if len(natives) == 1:
             kind, ionq_input = "ionq.circuit.v1", natives[0].input
@@ -370,9 +448,12 @@ class IonQBackend(Record):
             ionq_input = dict(gateset=self.gateset, qubits=max(native.num_qubits for native in natives),
                 circuits=[dict(native.input, name=f"nwqlib:{submission_id}:{index}")
                           for index, native in enumerate(natives)])
-        return dict(type=kind, backend=self.device, shots=natives[0].shots, input=ionq_input,
+        body = dict(type=kind, backend=self.device, shots=natives[0].shots, input=ionq_input,
                     name="nwqlib:" + submission_id, metadata={"nwqlib_submission": submission_id},
                     settings={"error_mitigation": {"debiasing": False}})
+        if self.noise_model is not None:
+            body["noise"] = {"model": self.noise_model}
+        return body
 
     def admit_batch(self, natives):
         """Accept one IonQ job with at most 5000 circuits, 150000 gates and one shared shot count.
@@ -413,9 +494,11 @@ class IonQBackend(Record):
         """Translate one raw IonQ histogram into classical outcome counts.
 
         A v1 histogram key is a decimal state whose bit q is qubit q, the
-        convention of qiskit-ionq's map_output. A v2 output_all key is read
-        most significant first to give the same integer. The v2 convention
-        is checked only against offline test data. Classical bit b takes qubit
+        convention of qiskit-ionq's map_output. A v2 output_all key is a
+        string of 0s and 1s whose character q, counted from the left, is
+        qubit q, so on two qubits "10" has qubit 0 in state 1. It is reversed
+        before it is read as a binary integer, which gives the v1 integer of
+        the same state. Classical bit b takes qubit
         measurement_map[b], and an unwritten bit stays zero. The integer total
         must equal the job's reported shots and must not exceed the accepted
         shot count.
@@ -459,7 +542,8 @@ class IonQBackend(Record):
         for position, (key, count) in enumerate(histogram.items()):
             if type(key) is not str or not key or (base == 2 and (len(key) != native.num_qubits or set(key)-{"0", "1"})):
                 raise ValueError("IonQ histogram has an invalid outcome")
-            state = int(key, base)
+            # A v2 key lists qubit 0 first, so reversing it puts qubit q at bit q.
+            state = int(key if base == 10 else key[::-1], base)
             if not 0 <= state < 1 << native.num_qubits or type(count) is not int or count < 0:
                 raise ValueError("IonQ raw counts require nonnegative integers in the declared qubit space")
             if paired:
@@ -481,12 +565,32 @@ class IonQBackend(Record):
             raw_output={"counts": counts}, metadata={"native_job_id": job_id})
 
     def _raw_job(self, job):
-        """Reject a job whose results could merge debiasing variants or nested children."""
-        variants = job.get("output", {}).get("error_mitigation", {}).get("debiasing", {}).get("variants")
-        if variants or job.get("settings", {}).get("error_mitigation", {}).get("debiasing") is not False:
+        """Reject a job whose results could merge debiasing variants or nested children.
+
+        The job reference gives ``output.error_mitigation.debiasing`` as a
+        mapping that can list variants, and completed jobs have returned the
+        boolean false there instead. A mapping without variants, false or no
+        value passes. Variants, true or any other value is refused, and so is
+        a job whose settings do not confirm debiasing false.
+        """
+        debiasing = job.get("output", {}).get("error_mitigation", {}).get("debiasing")
+        merged = debiasing.get("variants") if type(debiasing) is dict else not (debiasing is None or debiasing is False)
+        if merged or job.get("settings", {}).get("error_mitigation", {}).get("debiasing") is not False:
             raise ValueError("IonQ raw counts require confirmed debiasing=False and no merged variants")
         if job.get("child_job_ids"):
             raise ValueError("IonQ circuit job has unexpected nested child jobs")
+
+    def _check_noise(self, job):
+        """Refuse a job that reports a noise model other than the requested one, the ideal model included.
+
+        The reference returns ``noise`` only for simulator jobs, so a job without
+        it passes.
+        """
+        noise = job.get("noise")
+        reported = noise.get("model") if type(noise) is dict else noise
+        if reported is not None and reported != self.noise_model:
+            raise ValueError(f"IonQ job {job['id']} reports noise model {reported!r}, not the requested "
+                             f"{self.noise_model!r}, so its counts are not those of the requested simulation")
 
     @staticmethod
     def _status(job):
@@ -510,7 +614,8 @@ class IonQBackend(Record):
         rejected, so a replaced provider result cannot silently change the
         shots behind an existing observation.
         """
-        shots = job["shots"]
+        # The ideal simulator reports no shots, which is refused here too.
+        shots = job.get("shots")
         if type(shots) is not int or not 1 <= shots <= native.shots:
             raise ValueError("IonQ actual shots exceed or invalidate the admitted population")
         artifacts = job.get("results") or {}
@@ -541,7 +646,9 @@ class IonQBackend(Record):
 
         A batch parent is read once. While it is pending no child is read.
         Otherwise each child not yet saved is read once. Every child
-        must name its parent and carry an original item name. Children are
+        must name its parent and carry an original item name, and the job and
+        each child that report a noise model must report the requested one
+        (``_check_noise``). Children are
         joined to items by that name, and new child and result IDs are
         returned as associations for the shared execution code to save. All
         associations are validated before any result download, and a later
@@ -555,6 +662,7 @@ class IonQBackend(Record):
         if (job["id"] != locator.job_id or job["backend"] != self.device or job["type"] != kind
                 or job.get("parent_job_id")):
             raise ValueError("IonQ returned another job/device/circuit type")
+        self._check_noise(job)
         status = self._status(job)
         if len(natives) == 1:
             self._raw_job(job)
@@ -589,6 +697,7 @@ class IonQBackend(Record):
                 if (child["id"] != child_id or child["backend"] != self.device or child["type"] != "ionq.circuit.v1"
                         or child.get("parent_job_id") != locator.job_id or child.get("name") not in names):
                     raise ValueError("IonQ child differs from its original parent/circuit name")
+                self._check_noise(child)
                 index, item = names[child["name"]]
                 if (index in seen or item.attempt in run._state["by_attempt"]
                         or item.child_job is not None and item.child_job != child_id):

@@ -27,6 +27,7 @@ from nwqlib.blocks.records import (
     Primitive,
     SelectedConstruction,
     SelectedDefinition,
+    StructuredCall,
 )
 from nwqlib.blocks.selection import SelectedBlock, controlled_gate_positions, select_preparation, select_pauli_parity
 from nwqlib.core.analysis import capture_analysis_origin
@@ -91,6 +92,8 @@ from .primary_records import (
     METHOD,
     QLSAnalysis,
     QLSGroupMoments,
+    QLSPhaseRecipe,
+    QLSPhaseRecord,
     QLSProjectedMoments,
     QLSSamples,
     validate_selection,
@@ -100,6 +103,16 @@ from .primary_records import (
 # 1295-1394 B of RSS growth per position on the periodic stencil at q=8. A coarse
 # estimate, not a bound on process memory. Registered in ENGINEERING_CONSTANTS.
 _NATIVE_POSITION_BYTES = 1500
+
+# Definition bytes charged for each phase index of the QLS phase pass, since
+# each index can bind its own rotation angle, so each is a possible gate of its
+# own. On A = diag(1, 1/k), b = (1, 1) with the dense-dilation encoding, the
+# peak growth over Aer's preparation of the first circuit was 38,273,024 B at
+# k = 100 (530 phase indices) and 364,101,632 B at k = 1000 (5,300), 68,308 B
+# per added index, with Qiskit 2.6.2 and Aer 0.18.2. A coarse estimate
+# calibrated on Aer for this route, not a bound on process memory, which the
+# Run's memory check also applies to other backends.
+_PHASE_ROTATION_BYTES = 72_000
 
 
 def _leaf_memory(positions, table_bytes=0):
@@ -429,10 +442,13 @@ def _leaf(
     base_semantics=None,
     construction_work=None,
     memory=(),
+    calls=(),
 ):
     """Bind one QLS operation with its qubit order, phase convention and cost data with their scope.
 
     ``memory`` holds its ``SelectedBlock.bind`` estimates (``_leaf_memory``).
+    ``calls`` makes a composite operation from ``(child block,
+    StructuredCall)`` pairs, whose memory is that of the child calls.
     """
     source = Source(
         name="qls." + kind,
@@ -474,8 +490,10 @@ def _leaf(
         resource_laws=laws,
         cost_context="selected native operation; hardware routing and SDK workspace unknown",
         construction_work=max(1, width) * 16 if construction_work is None else construction_work,
+        calls=tuple(call for _, call in calls),
     )
-    return SelectedBlock.bind(record, payload=payload, constructor=constructor, **dict(memory))
+    return SelectedBlock.bind(record, payload=payload, constructor=constructor,
+                              calls=tuple(block for block, _ in calls), **dict(memory))
 
 
 def _query_leaf(base, *, kind, controls, basis, max_bytes, route="gatewise"):
@@ -552,6 +570,218 @@ def _query_leaf(base, *, kind, controls, basis, max_bytes, route="gatewise"):
         construction_work=selected.record.construction_work,
         memory=_query_memory(base, controls, route),
     )
+
+
+# The phase synthesis that QLS uses, named in each recipe and phase record.
+# Its version changes when the phases it returns for a target can change.
+PHASE_SOLVER = Source(
+    name="qsp.wx_phases",
+    version="1",
+    domain="real definite-parity Wx phases of a fixed target by inverse nonlinear Fourier transform with FFT doubling",
+    reference="nwqlib.subroutines.qsp.phases.solve_wx_qsp_phases",
+)
+PHASE_CONVENTION = (
+    "Wx phases phi_0..phi_d in reflection form (subroutines.qsp.phases.wx_phases_to_reflection): projector J_j "
+    "applies RZ(2 phi_j') to the signal qubit, phi_j' = phi_j - pi/4 at both ends and phi_j - pi/2 inside, "
+    "with global phase d pi/2"
+)
+# The prefix of a phase record identity, which a preparation record names as evidence.
+_PHASE_IDENTITY = "qls-phases-"
+
+
+def effective_degree(polynomial):
+    """Return d, the index of the last exactly nonzero coefficient of the synthesis target ``P/s``, 0 for the zero polynomial.
+
+    ``solve_wx_qsp_phases`` drops exactly zero trailing coefficients of the
+    same binary64 quotients ``c_j / s`` (``phases._prepare_wx_problem``) and
+    returns d + 1 phases, so the pass that planning counts has the d queries
+    and d + 1 projector phases that synthesis gives. The polynomial's parity
+    rule makes its coefficients of the other parity exactly zero, so d has the
+    polynomial's parity.
+    """
+    coefficients, rescale = polynomial.coefficients, polynomial.rescale
+    return next((index for index in range(len(coefficients) - 1, -1, -1) if coefficients[index] / rescale != 0), 0)
+
+
+@dataclass(frozen=True)
+class PhasePass:
+    """Data of the composite QLS phase pass: its recipe and its child calls around the phase rotations.
+
+    Attributes:
+        recipe: The Plan's `QLSPhaseRecipe`.
+        polynomial: The Plan's polynomial, whose coefficients divided by its
+            rescale are the synthesis target.
+        max_bytes: The QLS Method's ``max_bytes``, the memory limit of the
+            synthesis.
+        conditioning: ``(polynomial_kappa, sigma_min, sigma_max, dimension)``
+            for the conditioning note of a refused synthesis.
+        head: Calls before the first projector: the pair H, the global phase
+            and, for odd degree, the pair Z.
+        projector: Calls of one projector phase J_j, the rotation with
+            arguments None, which ``_phase_pass_calls`` binds to its angle.
+        forward: Calls of the forward query, before each odd-indexed J.
+        backward: Calls of the adjoint query, before each even-indexed J.
+        tail: The closing pair H.
+
+    Each call is ``(index, arguments, qubits)`` as ``SelectedBlock.bind``
+    describes for a composite constructor, and a part that never runs, the
+    queries of degree zero, is empty.
+    """
+
+    recipe: object
+    polynomial: object
+    max_bytes: int | None
+    conditioning: tuple
+    head: tuple
+    projector: tuple
+    forward: tuple
+    backward: tuple
+    tail: tuple
+
+
+def _phase_pass_calls(block, arguments, method_context):
+    """Yield the child calls of the phase pass in circuit order, with the phases of this Run.
+
+    The phases come from ``_phase_record``, which synthesizes them only when
+    the Run holds none for this recipe. Projector J_j rotates by ``2 phi_j'``
+    with ``phi_j'`` the reflection-form phase (``wx_phases_to_reflection``).
+    The global phase in ``head`` is the conversion's ``d pi/2``, which
+    planning fixed from the same degree.
+    """
+    from nwqlib.subroutines.qsp.phases import wx_phases_to_reflection
+
+    if arguments:
+        raise ValueError("the QLS phase pass takes no arguments")
+    payload = block._payload
+    phases, global_phase = wx_phases_to_reflection(_phase_record(payload, method_context).phases)
+    if len(phases) != payload.recipe.degree + 1 or global_phase != payload.recipe.degree * np.pi / 2:
+        raise ValueError("QLS phases differ in number from the pass that the Plan counted")
+    yield from payload.head
+    for index, phase in enumerate(phases):
+        if index:
+            yield from payload.forward if index % 2 else payload.backward
+        for child, values, qubits in payload.projector:
+            yield child, (("angle", 2 * float(phase)),) if values is None else values, qubits
+    yield from payload.tail
+
+
+def _phase_record(payload, method_context):
+    """Return the Run's phase record of this pass's recipe, synthesizing it only when the Run has committed none.
+
+    In a Run a new record commits with the preparation record of the circuit
+    that first uses it, before any submission. The method context indexes
+    the records under ``qls_phases``, keyed by the recipe's content hash, so
+    every preparation of a Run, and a reopened Run, reuses one synthesis.
+    When the index has no entry, the record the Run committed is read again
+    (``_committed_phase_record``) before anything is synthesized. A
+    standalone circuit construction keeps its record only until it returns.
+    A failed synthesis raises and leaves no entry. The record's identity is
+    reported as evidence of the construction, so each preparation record
+    names the phases of its circuit.
+    """
+    context = method_context(dict)
+    records = context.setdefault("qls_phases", {})
+    recipe_id = payload.recipe.content_id
+    record = records.get(recipe_id)
+    if record is None:
+        record = _committed_phase_record(payload.recipe, method_context) or _synthesize_phases(payload)
+        records[recipe_id] = record
+    method_context.report_evidence(record.identity)
+    return record
+
+
+def _committed_phase_record(recipe, method_context):
+    """Return the record of ``recipe`` that the Run committed, or None when it may synthesize one.
+
+    One Result combines only observations of circuits with the same phases
+    (``_phase_evidence``), so once a committed preparation record names
+    phases, every later circuit of the Run must use that record. It is read
+    from the Method data that the Run last committed, which keeps its
+    identity and makes no synthesis. When no committed preparation record
+    names phases, nothing yet depends on them: a readable committed record of
+    this recipe is reused, and otherwise the caller synthesizes. When the
+    named record cannot be read again, because the Run has no folder, or its
+    folder lacks the record or cannot be read, the preparation is refused
+    before its circuit exists. The Run's earlier preparations, submissions
+    and data are kept. A new synthesis would give different angles under a
+    new identity, so the Run could not combine its observations.
+    """
+    saved, files, evidence = method_context.committed()
+    named = {identity for identity in evidence if identity.startswith(_PHASE_IDENTITY)}
+    record = cause = None
+    if saved is not None:
+        try:
+            record = _saved_phase_records(saved["phases"], files).get(recipe.content_id)
+        except (OSError, EOFError, ValueError) as error:
+            cause = error
+    if not named or (record is not None and named == {record.identity}):
+        return record
+    found = ("the Run has no folder that keeps it" if saved is None
+             else "the Run's folder cannot be read" if cause is not None
+             else "the Run's folder does not hold it" if record is None
+             else f"the Run's folder holds the record {record.identity} instead")
+    raise ValueError(
+        f"this Run's preparation records name the QLS phase record {', '.join(sorted(named))}, and {found}. "
+        "Its later circuits must use the same phases as those already prepared, so the Run synthesizes no "
+        "others. Its earlier preparations, submissions and data are kept. Reopen the Run with nwqlib.load_run "
+        "from a complete copy of its folder, or plan again and start a new Run.") from cause
+
+
+def _saved_phase_records(entries, files):
+    """Return ``{recipe content hash: QLSPhaseRecord}`` from the phase entries of ``QLS.save_run_context``.
+
+    The phases are mapped read-only from their NPY file, which is registered
+    with the folder when it is read. A file that is not a float64 vector
+    raises ``ValueError``.
+    """
+    records = {}
+    for item in entries:
+        array = files.read_array(item["phases"])
+        if array.dtype != np.float64 or array.ndim != 1:
+            raise ValueError("saved QLS phases must be a float64 vector")
+        records[item["recipe_id"]] = QLSPhaseRecord(
+            identity=item["identity"], recipe_id=item["recipe_id"], phases=array, residual=item["residual"],
+            fft_lengths=tuple(item["fft_lengths"]), residuals=tuple(item["residuals"]),
+            solver=Source.model_validate(item["solver"]),
+            environment=tuple(Source.model_validate(source) for source in item["environment"]))
+    return records
+
+
+def _synthesize_phases(payload):
+    """Synthesize the Wx phases of the pass's recipe and return their `QLSPhaseRecord`.
+
+    The canonical Wx synthesis implements ``Re U_00 = polynomial / rescale``
+    within the recipe's target (`_phase_tolerance`), its arrays checked
+    against the Method's ``max_bytes``. A refusal keeps the solver's error
+    class, which separates a stop by the memory limit (a
+    ``ResourceLimitError``) from one by its arithmetic rule, and its
+    evidence, and adds the conditioning of the Plan and the remedy.
+    """
+    from importlib.metadata import version
+    from uuid import uuid4
+    from .host_planning import conditioning_note
+    from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError, solve_wx_qsp_phases
+
+    recipe, polynomial = payload.recipe, payload.polynomial
+    try:
+        phase = solve_wx_qsp_phases(
+            tuple(c / polynomial.rescale for c in polynomial.coefficients),
+            residual_tolerance=recipe.tolerance, max_bytes=payload.max_bytes)
+    except _QSPPhaseConvergenceError as error:
+        raise type(error)(
+            f"QLS phase synthesis of degree {recipe.degree} did not meet its target: {error}. "
+            "QLS(phase_tol=...) chooses another target, and its documentation gives the effect on the "
+            f"error. {conditioning_note(*payload.conditioning)}", evidence=error.evidence) from error
+    if phase.degree != recipe.degree:
+        raise ValueError("QLS phase synthesis returned another degree than its recipe")
+    phases = np.array(phase.phases, dtype=np.float64)
+    phases.flags.writeable = False
+    return QLSPhaseRecord(
+        identity=_PHASE_IDENTITY + str(uuid4()), recipe_id=recipe.content_id, phases=phases,
+        residual=phase.residual_sup_bound, fft_lengths=phase.evidence.fft_lengths,
+        residuals=phase.evidence.residuals, solver=PHASE_SOLVER,
+        environment=tuple(Source(name=name, version=version(name), domain="phase synthesis process software",
+                                 reference="importlib.metadata.version") for name in ("numpy", "scipy")))
 
 
 def _observable_terms(problem, output, *, max_bytes):
@@ -776,6 +1006,10 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
     readout. Every sub-operation is a named call with explicit qubits and
     arguments, so resource summation, inspection, circuit construction and
     the comparison of saved archives all read the same Program. The wire map is in ``_layout``.
+    The QSVT pass is one composite call (``qsvt_phase_pass``) whose record
+    counts the calls of its child blocks for the recipe's degree, so the
+    Program needs no phase. Its constructor (``_phase_pass_calls``) emits
+    the calls in circuit order with the Run's phases.
 
     With ``shots=None``, a scalar observable is evaluated from one
     simulation of the circuit without measurement. The readout fixes the
@@ -813,7 +1047,6 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
     """
     from nwqlib.amplitudes import AmplitudeReadout
     from .method import _array_output
-    from nwqlib.subroutines.qsp.phases import wx_phases_to_reflection
 
     definitions, expressions, blocks = {}, {}, {}
     basis, reference = base.encoded.basis, problem.A.reference
@@ -878,14 +1111,22 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
 
     gate_blocks = {}
 
-    def gate(name, kind, target, *, controls=(), angle=None):
-        """Call an elementary gate ``kind`` on ``target`` with controls and their values.
+    # The phase pass is one composite call whose child calls are not Program
+    # nodes. The helpers below describe each child call as ``(block,
+    # arguments, wires)``, with the wires of the whole circuit, which are
+    # also the composite's qubit positions. ``gate`` and ``call`` make the
+    # Program calls of the preparation and the readout.
+
+    def gate_call(kind, target, *, controls=(), angle=None, definition_bytes=None):
+        """Return the ``(block, arguments, wires)`` of an elementary gate ``kind`` on ``target`` with controls.
 
         ``controls`` is a tuple of ``(wire, value)`` pairs, and the control
         state packs value ``i`` into bit ``i``. One operation is created per
-        ``(kind, control count, control state)``, so the Program lists each
-        distinct gate once, and ``angle`` is bound per call. The operation
-        carries the CX formula of ``_primitive_cx_law``.
+        ``(kind, control count, control state)``, so each distinct gate is
+        selected once, and ``angle`` is bound per call. The operation
+        carries the CX formula of ``_primitive_cx_law``. ``definition_bytes``,
+        given by the operation's first caller, replaces the definition
+        estimate of its measured positions.
         """
         values = sum(value << i for i, (_, value) in enumerate(controls))
         key = kind, len(controls), values
@@ -943,14 +1184,16 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
                 laws=laws,
                 # The measured positions of its controls, with two X around each open one.
                 memory=(() if (positions := controlled_gate_positions(kind, len(controls))) is None
-                        else _leaf_memory(positions + 2*(len(controls) - values.bit_count()))),
+                        else dict(_leaf_memory(positions + 2*(len(controls) - values.bit_count())),
+                                  **({} if definition_bytes is None else dict(definition_bytes=definition_bytes)))),
             )
-        return call(
-            name,
-            gate_blocks[key],
-            tuple(bit for bit, _ in controls) + tuple(target),
-            () if angle is None else (("angle", float(angle)),),
-        )
+        return (gate_blocks[key], () if angle is None else (("angle", float(angle)),),
+                tuple(bit for bit, _ in controls) + tuple(target))
+
+    def gate(name, kind, target, *, controls=(), angle=None):
+        """Define a Program call of the elementary gate that ``gate_call`` describes."""
+        block, arguments, bits = gate_call(kind, target, controls=controls, angle=angle)
+        return call(name, block, bits, arguments)
 
     query_blocks = {}
     # The Method's dense control route applies to a planned dense-dilation
@@ -962,8 +1205,8 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
     route = (method.dense_control_route if implementation.domain == "dense_dilation"
              and implementation.name != "encoding.native" else "gatewise")
 
-    def query(name, kind, bits, *, controls=(), adjoint=False):
-        """Call the encoding of ``A/alpha`` (``original_A``) or the RHS preparation (``rhs``).
+    def query(kind, bits, *, controls=(), adjoint=False):
+        """Return the call of the encoding of ``A/alpha`` (``original_A``) or of the RHS preparation (``rhs``).
 
         One operation is created per ``(kind, control count)``. The control
         state and the adjoint flag are call arguments.
@@ -979,14 +1222,10 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
                 route=route if kind == "original_A" else "gatewise",
             )
         values = sum(value << i for i, (_, value) in enumerate(controls))
-        return call(
-            name,
-            query_blocks[key],
-            tuple(bit for bit, _ in controls) + tuple(bits),
-            (("adjoint", int(adjoint)), ("control_state", values)),
-        )
+        return (query_blocks[key], (("adjoint", int(adjoint)), ("control_state", values)),
+                tuple(bit for bit, _ in controls) + tuple(bits))
 
-    def original_query(name, *, controls=(), adjoint=False):
+    def original_query(*, controls=(), adjoint=False):
         """Query the encoding of ``A/alpha``, or of its Hermitian dilation.
 
         Without an embedding this is one ``original_A`` call. For the
@@ -1000,25 +1239,14 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
         and ``adjoint`` is ignored.
         """
         if embedding is None:
-            return query(name, "original_A", encoded_bits, controls=controls, adjoint=adjoint)
-        return sequence(
-            name,
-            (
-                query(
-                    name + "_zero",
-                    "original_A",
-                    encoded_bits,
-                    controls=controls + ((embedding, 0),),
-                    adjoint=True,
-                ),
-                query(
-                    name + "_one", "original_A", encoded_bits, controls=controls + ((embedding, 1),)
-                ),
-                gate(name + "_swap", "x", (embedding,), controls=controls),
-            ),
-        )
+            return [query("original_A", encoded_bits, controls=controls, adjoint=adjoint)]
+        return [
+            query("original_A", encoded_bits, controls=controls + ((embedding, 0),), adjoint=True),
+            query("original_A", encoded_bits, controls=controls + ((embedding, 1),)),
+            gate_call("x", (embedding,), controls=controls),
+        ]
 
-    def b_prime(name, *, controls=(), adjoint=False):
+    def b_prime(*, controls=(), adjoint=False):
         """Prepare ``b' = (b + e_n)/sqrt(2)`` (Dalzell Eq. (9)), or unprepare it.
 
         H on the augmented coordinate, then ``U_b`` where that coordinate is
@@ -1030,17 +1258,11 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
         with that qubit at one, and ``U_b`` acts only where it is zero, so no
         ancilla is needed.
         """
-        h = gate(name + "_h", "h", (augment,), controls=controls)
-        b = query(
-            name + "_b",
-            "rhs",
-            original_system,
-            controls=controls + ((augment, 0),),
-            adjoint=adjoint,
-        )
-        return sequence(name, (b, h) if adjoint else (h, b))
+        h = gate_call("h", (augment,), controls=controls)
+        b = query("rhs", original_system, controls=controls + ((augment, 0),), adjoint=adjoint)
+        return [b, h] if adjoint else [h, b]
 
-    def complement(name, *, controls=()):
+    def complement(*, controls=()):
         """Block-encode ``Q_b' = I - |b'><b'|`` on the ``Q_b'`` flag (wire ``2 + a + 1``).
 
         The circuit is ``U_b'`` times an X on the flag, controlled on the
@@ -1051,21 +1273,13 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
         Hermitian.
         """
         projector = 2 + a + 1
-        return sequence(
-            name,
-            (
-                b_prime(name + "_unprepare", controls=controls, adjoint=True),
-                gate(
-                    name + "_zero",
-                    "x",
-                    (projector,),
-                    controls=controls + tuple((bit, 0) for bit in system + (augment,)),
-                ),
-                b_prime(name + "_prepare", controls=controls),
-            ),
-        )
+        return [
+            *b_prime(controls=controls, adjoint=True),
+            gate_call("x", (projector,), controls=controls + tuple((bit, 0) for bit in system + (augment,))),
+            *b_prime(controls=controls),
+        ]
 
-    def augmented_query(name, *, controls=(), adjoint=False):
+    def augmented_query(*, controls=(), adjoint=False):
         """Block-encode ``A_t = A/alpha + (1/t)|e_n><e_n|`` (Dalzell Eq. (8)) with the ``A_t`` flag.
 
         Dalzell's ``A`` is already normalized, which here is ``A/alpha``.
@@ -1081,39 +1295,36 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
         predicate = tuple((bit, 0) for bit in system) + ((augment, 1),)
         angle = 2 * float(np.arccos(1 / rec.t)) * (-1 if adjoint else 1)
         parts = (
-            original_query(name + "_A", controls=controls + ((augment, 0),), adjoint=adjoint),
-            gate(name + "_cx", "x", (aux,), controls=controls + ((augment, 1),)),
-            gate(name + "_predicate", "x", (aux,), controls=controls + predicate),
-            gate(name + "_rotation", "ry", (aux,), controls=controls + predicate, angle=angle),
+            original_query(controls=controls + ((augment, 0),), adjoint=adjoint),
+            [gate_call("x", (aux,), controls=controls + ((augment, 1),))],
+            [gate_call("x", (aux,), controls=controls + predicate)],
+            [gate_call("ry", (aux,), controls=controls + predicate, angle=angle)],
         )
-        return sequence(name, tuple(reversed(parts)) if adjoint else parts)
+        return [step for part in (reversed(parts) if adjoint else parts) for step in part]
 
-    def g_query(name, *, controls=(), adjoint=False):
+    def g_query(*, controls=(), adjoint=False):
         """Block-encode ``G_t = Q_b' A_t`` (Dalzell arXiv:2406.12086v2, Eq. (11), App. A.4, Fig. 6), or its adjoint.
         """
-        action = augmented_query(name + "_A_t", controls=controls, adjoint=adjoint)
-        projection = complement(name + "_projector", controls=controls)
-        return sequence(name, (projection, action) if adjoint else (action, projection))
+        action = augmented_query(controls=controls, adjoint=adjoint)
+        projection = complement(controls=controls)
+        return projection + action if adjoint else action + projection
 
     if method.solver == "qsvt_inverse":
-        forward = original_query("encoding_forward")
-        backward = original_query("encoding_adjoint", adjoint=True)
+        forward = original_query()
+        backward = original_query(adjoint=True)
     elif method.solver == "shortcut_native_svp":
-        forward = g_query("encoding_forward")
-        backward = g_query("encoding_adjoint", adjoint=True)
+        forward = g_query()
+        backward = g_query(adjoint=True)
     else:
         # Hermitian dilation of G_t, built like the dilation in original_query.
         # Its block is [[0, G_t], [G_t^dagger, 0]] with the dilation qubit
         # highest, and the body is Hermitian, so it is its own adjoint.
-        forward = sequence(
-            "encoding_forward",
-            (
-                g_query("dilation_zero", controls=((dilation, 0),), adjoint=True),
-                g_query("dilation_one", controls=((dilation, 1),)),
-                gate("dilation_swap", "x", (dilation,)),
-            ),
-        )
-        backward = sequence("encoding_adjoint", (forward,))
+        forward = [
+            *g_query(controls=((dilation, 0),), adjoint=True),
+            *g_query(controls=((dilation, 1),)),
+            gate_call("x", (dilation,)),
+        ]
+        backward = forward
 
     if method.solver == "qsvt_inverse":
         blocks[preparation.record.signature.name] = preparation
@@ -1128,30 +1339,70 @@ def _program(method, problem, output, shots, rec, base, preparation, terms=None)
             children.append(gate("prepare_dilation_basis", "x", (dilation,)))
         prep = sequence("prepare_rhs", children)
     # Real-part QSVT pass ([GSLW] arXiv:1806.01838v1, Corollary 18): H on
-    # the pair, the Wx phases in reflection form with their global phase, a
-    # Z on the pair for odd degree, projector phases whose sign the pair
-    # CNOT flips on the -Phi branch, alternating forward/adjoint queries,
-    # then H on the pair.
-    # This is the circuit of subroutines/qsp/evolution.py::build_real_chebyshev_encoding.
-    phases, global_phase = wx_phases_to_reflection(rec.phase_solution)
-    children = [
-        prep,
-        gate("pair_h_before", "h", (pair,)),
-        gate("qsp_global_phase", "global_phase", (), angle=global_phase),
-    ]
-    if rec.degree % 2:
-        children.append(gate("pair_odd_sign", "z", (pair,)))
-    flip = gate("projector_flip", "x", (signal,), controls=tuple((bit, 0) for bit in ancillas))
-    conjugate = gate("pair_conjugation", "x", (signal,), controls=((pair, 1),))
-    for index, phase in enumerate(phases):
-        if index:
-            children.append(forward if index % 2 else backward)
-        rotation = gate(f"projector_rz_{index}", "rz", (signal,), angle=2 * float(phase))
-        children.append(
-            sequence(f"projector_phase_{index}", (flip, conjugate, rotation, conjugate, flip))
-        )
-    children.append(gate("pair_h_after", "h", (pair,)))
-    coherent = sequence("solution", children)
+    # the pair, the global phase d pi/2 of the Wx phases in reflection form,
+    # a Z on the pair for odd d, then the projector phases J_0, ..., J_d with
+    # the forward query before each odd-indexed J and the adjoint before each
+    # even-indexed one, then H on the pair. Each J flips the signal on the
+    # all-zero ancillas, conjugates it by the pair CNOT, which flips the
+    # sign of the phase on the -Phi branch, rotates it by RZ(2 phi_j) and
+    # undoes the conjugation and the flip. This is the circuit of
+    # subroutines/qsp/evolution.py::build_real_chebyshev_encoding.
+    #
+    # The angles phi_j exist only after the first circuit preparation of a
+    # Run synthesizes them (_phase_record), so the pass is one composite call
+    # (_phase_pass_calls). Its record counts each child call: d + 1 J, with
+    # their d + 1 RZ of distinct angles, ceil(d/2) forward and floor(d/2)
+    # adjoint queries, the two pair H, the global phase and the odd Z.
+    recipe = rec.phase_recipe
+    d = recipe.degree
+    head = [gate_call("h", (pair,)), gate_call("global_phase", (), angle=d * np.pi / 2)]
+    if d % 2:
+        head.append(gate_call("z", (pair,)))
+    flip = gate_call("x", (signal,), controls=tuple((bit, 0) for bit in ancillas))
+    conjugate = gate_call("x", (signal,), controls=((pair, 1),))
+    rotation, _, rotation_wires = gate_call("rz", (signal,), angle=0.0, definition_bytes=_PHASE_ROTATION_BYTES)
+    # The rotation's angle is the phase of its J, bound when the pass is built.
+    projector = [flip, conjugate, (rotation, None, rotation_wires), conjugate, flip]
+    tail = [gate_call("h", (pair,))]
+    parts = ((head, 1), (projector, d + 1), (forward, (d + 1) // 2), (backward, d // 2), (tail, 1))
+    children, indices, counts = [], {}, []
+    for steps, multiplicity in parts:
+        for block, arguments, _ in steps if multiplicity else ():
+            key = block.record.signature.name, arguments
+            if key not in indices:
+                indices[key] = len(children)
+                children.append((block, arguments))
+                counts.append(0)
+            counts[indices[key]] += multiplicity
+
+    def template(steps, multiplicity):
+        """Return the ``(index, arguments, qubits)`` calls of ``steps``, empty when they never run."""
+        return tuple((indices[block.record.signature.name, arguments], arguments, wires)
+                     for block, arguments, wires in steps) if multiplicity else ()
+
+    phase_pass = _leaf(
+        "qsvt_phase_pass",
+        basis=basis,
+        reference=reference,
+        width=rec.width,
+        kind="phase_pass",
+        payload=PhasePass(
+            recipe=recipe, polynomial=rec.polynomial, max_bytes=method.max_bytes,
+            conditioning=(rec.polynomial_kappa, rec.sigma_min, rec.sigma_max, problem.dimension),
+            **{name: template(steps, multiplicity) for name, (steps, multiplicity) in zip(
+                ("head", "projector", "forward", "backward", "tail"), parts, strict=True)}),
+        constructor=_phase_pass_calls,
+        choice=recipe.content_id,
+        # The pass builds no definition of its own. Each child declares its own
+        # construction work, which estimates and circuit building count.
+        construction_work=0,
+        calls=tuple(
+            (block, StructuredCall(definition=block.record, count=count, arguments=tuple(
+                Binding(parameter=name, value=value if type(value) is int else Float64(value=value))
+                for name, value in arguments or ())))
+            for (block, arguments), count in zip(children, counts, strict=True)),
+    )
+    coherent = sequence("solution", (prep, call("qsvt_phase_pass", phase_pass, tuple(range(rec.width)))))
     # Allocation and release are shared. Each distinct measured prefix has
     # one measurement sequence, so each counts body has at most five children.
     allocate = sequence(
@@ -1317,16 +1568,17 @@ def _phase_tolerance(method, polynomial_kappa, rescale):
 def plan_quantum(
     method, problem, *, output, shots, rng, reconstruction, encoding, encoded_operator, rhs, svd
 ):
-    """Solve the QSP phases of the chosen polynomial and build the matching RHS preparation, query circuit and readout.
+    """Fix the phase recipe of the chosen polynomial and build the matching RHS preparation, query calls and readout.
 
-    The canonical Wx synthesis implements ``Re U_00 = polynomial / rescale``
-    within the target of `_phase_tolerance`. Its coefficient residual becomes
-    ``phase_error``, which explicit verification adds to the polynomial
-    allowance. The synthesis runs once, within ``max_bytes``.
+    The recipe (`QLSPhaseRecipe`) fixes the synthesis target ``polynomial /
+    rescale``, its residual target (`_phase_tolerance`) and the number of
+    phases. The pass is one composite call whose record counts every child
+    call, so resource estimates need no phase. The first circuit
+    preparation of a Run synthesizes the phases (``_phase_record``), and
+    explicit verification adds their residual to the polynomial allowance.
+    Planning makes no synthesis.
     """
-    from .host_planning import conditioning_note
     from .method import _error_model
-    from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError, solve_wx_qsp_phases
 
     rec = reconstruction
     rec = rec.revise(**_layout(rec, method.solver))
@@ -1347,25 +1599,18 @@ def plan_quantum(
         raise ApplicabilityError(
             f"sampled QLS readout needs {_counts_width(rec)} classical bits, "
             "more than its 64-bit count decoder supports")
-    tolerance = _phase_tolerance(method, rec.polynomial_kappa, rec.polynomial.rescale)
-    try:
-        phase = solve_wx_qsp_phases(
-            tuple(c / rec.polynomial.rescale for c in rec.polynomial.coefficients),
-            residual_tolerance=tolerance, max_bytes=method.max_bytes)
-    except _QSPPhaseConvergenceError as error:
-        note = conditioning_note(rec.polynomial_kappa, rec.sigma_min, rec.sigma_max, problem.dimension)
-        raise type(error)(
-            f"QLS phase synthesis of degree {rec.degree} did not meet its target: {error}. "
-            "QLS(phase_tol=...) chooses another target, and its documentation gives the effect on the "
-            f"error. {note}", evidence=error.evidence) from error
     preparation = select_preparation("rhs", rhs, per_bit=True)
-    rec = rec.revise(phase_solution=phase.phases, phase_error=phase.residual_sup_bound,
-                     phase_tolerance=tolerance, phase_fft_lengths=phase.evidence.fft_lengths)
-    # 1 KiB per unit of polynomial degree, circuit wire and observable term,
-    # plus 32 KiB, as an allowance for the Program records that _program
-    # builds below, plus the stored group bases and member labels.
+    rec = rec.revise(phase_recipe=QLSPhaseRecipe(
+        polynomial_id=rec.polynomial.content_id, degree=effective_degree(rec.polynomial),
+        tolerance=_phase_tolerance(method, rec.polynomial_kappa, rec.polynomial.rescale),
+        solver=PHASE_SOLVER, convention=PHASE_CONVENTION))
+    # 1 KiB per circuit wire and observable term, plus 32 KiB, as an allowance
+    # for the Program records that _program builds below, plus the stored
+    # group bases and member labels. The phase pass is one call whose record
+    # lists each distinct child once, so these records do not grow with the
+    # polynomial degree.
     _check_bytes(
-        1024 * (rec.degree + rec.width + len(terms) + 32)
+        1024 * (rec.width + len(terms) + 32)
         + (_counts_program_bytes(rec) if shots is not None else 0)
         + sum(len(setting.label) for setting in settings)
         + sum(len(label) for group in groups for label in group),
@@ -1778,6 +2023,33 @@ def _published_frames(plan, scale):
     return frame, reason
 
 
+def _phase_evidence(plan, data, chunks):
+    """Return ``(identity, residual)`` of the phase record whose angles the circuits of ``chunks`` hold.
+
+    The preparation record of each chunk names the phase record its circuit
+    used (``LogicalPreparationReceipt.evidence``). Observations of one Result
+    must come from circuits with the same phases. The residual comes from
+    that record in the Run's data (``QLS.snapshot_result_context``), and is
+    None when the data no longer hold it: the observations stay usable,
+    while the phase term of their verification becomes unknown. Nothing is
+    synthesized here.
+    """
+    receipts = {receipt.content_id: receipt for receipt in data.receipts}
+    identities = set()
+    for chunk in chunks.values():
+        receipt = receipts.get(chunk.prepared_id)
+        if receipt is None or receipt.logical is None:
+            raise ValueError("QLS observations need the preparation records of their circuits")
+        identities.update(receipt.logical.evidence)
+    if len(identities) != 1:
+        raise ValueError(f"QLS observations come from circuits with {len(identities)} phase records; "
+                         "one Result needs circuits built with the same phases")
+    identity = identities.pop()
+    context = data.method_context or {}
+    record = context.get("qls_phases", {}).get(plan.reconstruction.phase_recipe.content_id)
+    return identity, record.residual if record is not None and record.identity == identity else None
+
+
 def _vector_publication(chunk):
     """Return a quantum Solution's or StateVector's ``(artifact, unavailable)``.
 
@@ -1819,6 +2091,10 @@ def analyze_quantum(plan, data):
     selected original-coordinate indices and counts as arrays. The numerator
     frame and the scale unavailability reason come from
     ``_published_frames``.
+
+    The analysis names the phase record whose angles the measured circuits
+    held and takes its residual from the data (``_phase_evidence``), so
+    verification uses the phases that produced these observations.
     """
 
     chunks = _acquisitions(plan, data)
@@ -1853,6 +2129,7 @@ def analyze_quantum(plan, data):
         scalar, numerator, norm, unavailable = _sampled_outputs(
             plan, rows, physical, fields.get("groups", ()), fields["physical_selected_shots"])
     frame, reason = _published_frames(plan, scale)
+    phase_record, phase_error = _phase_evidence(plan, data, chunks)
     result = QLSAnalysis(
         plan_id=plan.content_id,
         construction_id=plan._construction_id,
@@ -1874,6 +2151,8 @@ def analyze_quantum(plan, data):
         execution="quantum",
         reduction=reduction,
         mass_contribution_id=mass_id,
+        phase_record=phase_record,
+        phase_error=phase_error,
         **fields,
     )
     result.validate_plan(plan)

@@ -32,6 +32,25 @@ from the platform C library, so they are platform assumptions.
 The endpoints are the given binary64 values, read as exact reals, and must
 satisfy ``0 <= t0 < t1``. A request such as ``t0 + 1e-300`` that rounds back
 to t0 does not describe a positive interval and is rejected.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Kushnir, S., Leng, J., Peng, Y., Fan, L., & Wu, X. (2025). QHDOPT: A Software for
+    Nonlinear Optimization with Quantum Hamiltonian Descent. INFORMS Journal on
+    Computing, 37(1), 107–124. arXiv:2409.03121v1 doi:10.1287/ijoc.2024.0587
+
+    Leng, J., Hickman, E., Li, J., & Wu, X. (2023). Quantum Hamiltonian Descent.
+    arXiv:2303.01471v1
+
+    Liu, C., Wang, M., Li, M., Zheng, M., Stein, S., & Chen, Y. (2026). Encoding Choices
+    and Fault-Tolerant Resource Estimates for Digital Quantum Hamiltonian Descent.
+    arXiv:2607.16996v1
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from __future__ import annotations
@@ -233,13 +252,16 @@ class QuadraticSchedule(_ConstructorDisplay, Record):
     """Quadratic schedule `a(t) = 1/(1 + gamma t**2)`, `b(t) = 1 + gamma t**2`, the QHD default.
 
     Build it as `QuadraticSchedule(gamma=0.3)` and pass it as `QHD(schedule=...)`.
-    `gamma` is the only argument and is optional. Kushnir, Leng, Peng, Fan and Wu give
-    `phi_t = -log(1 + gamma t**2)` and `chi_t = log(1 + gamma t**2)` as an example in
-    Sec. 2.1 of QHDOPT, arXiv:2409.03121v1, and report that schedules of this form work
-    well for many test problems. For `gamma > 0` the ratio `a/b = (1 + gamma t**2)**-2`
-    tends to zero, the condition after Eq. (1) of Leng et al., arXiv:2303.01471v1.
-    `gamma = 0` gives the time-independent model `a = b = 1`. A decaying ratio does not
-    by itself establish convergence on a finite grid or in a finite time. The guide's
+    `gamma` is the only argument and is optional.
+
+    Kushnir et al. (2025), Sec. 2.1, give `phi_t = -log(1 + gamma t**2)` and
+    `chi_t = log(1 + gamma t**2)` as an example, and report that schedules of this
+    form work well for many test problems.
+
+    For `gamma > 0` the ratio `a/b = (1 + gamma t**2)**-2` tends to zero, which is the
+    condition after Eq. (1) of Leng et al. (2023). `gamma = 0` gives the
+    time-independent model `a = b = 1`. A decaying ratio does not by itself establish
+    convergence on a finite grid or in a finite time. The guide's
     [schedules](../../algorithms/qhd.md#schedules-and-coefficient-rule) section compares
     the three schedules.
 
@@ -415,22 +437,28 @@ class QuadraticSchedule(_ConstructorDisplay, Record):
 
 
 class CubicSchedule(_ConstructorDisplay, Record):
-    """Cubic schedule `a(t) = 2/(s + t**3)`, `b(t) = 2 t**3` of Leng et al., Eq. (C.4).
+    """Cubic schedule `a(t) = 2/(s + t**3)`, `b(t) = 2 t**3` of Leng et al. (2023), Eq. (C.4).
 
     Build it as `CubicSchedule(s=...)` and pass it as `QHD(schedule=...)`. `s` is
     required and has no default, because it is a model parameter that the caller
-    chooses. This is Eq. (C.4) of Leng et al., arXiv:2303.01471v1, p. 32, whose two
-    weights follow the ODE model of Nesterov's accelerated gradient method, with s
-    removing the singularity of `2/t**3` at t = 0. Liu et al., arXiv:2607.16996v1, Eq.
-    (92), write it with `s = 1` and call it QHD-C, but their code runs the shifted form
+    chooses.
+
+    This is Eq. (C.4) of Leng et al. (2023), p. 32. Its two weights follow the ODE
+    model of Nesterov's accelerated gradient method, with s removing the singularity
+    of `2/t**3` at t = 0. s is a model parameter. Leng et al. (2023) set it to their
+    time step, but here it stays fixed when the step count changes, because changing s
+    changes the Hamiltonian.
+
+    Liu et al. (2026), Eq. (92), write it with `s = 1` and call it QHD-C. Their code,
+    however, runs the shifted form
     ([`ShiftedCubicSchedule`][nwqlib.algorithms.qhd.schedules.ShiftedCubicSchedule])
     under that name, and with `s = 1` only that form reproduces the Rz counts of their
-    Table II ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)). s is a
-    model parameter. Leng et al. set it to their time step, but here it stays fixed when
-    the step count changes, because changing s changes the Hamiltonian. For the
-    classical Hamiltonian `a |p|**2/2 + b f(x)`, Hamilton's equations `x' = a p` and
-    `p' = -b grad f` give `x'' = (a'/a) x' - a b grad f`, so the damping is `-a'/a` and
-    the gradient factor `a b`. Here they are `3 t**2/(s + t**3)` and
+    Table II ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)).
+
+    **Damping and gradient factor.** For the classical Hamiltonian
+    `a |p|**2/2 + b f(x)`, Hamilton's equations `x' = a p` and `p' = -b grad f` give
+    `x'' = (a'/a) x' - a b grad f`. The damping is therefore `-a'/a` and the gradient
+    factor is `a b`. Here the damping is `3 t**2/(s + t**3)` and the gradient factor is
     `4 t**3/(s + t**3)`, which tends to 4, and they differ from those of
     `ShiftedCubicSchedule`.
 
@@ -581,24 +609,28 @@ class CubicSchedule(_ConstructorDisplay, Record):
 
 
 class ShiftedCubicSchedule(_ConstructorDisplay, Record):
-    """Shifted cubic schedule `a(t) = (2/(s + t))**3`, `b(t) = 2 t**3` of Wu et al., Eq. (15).
+    """Shifted cubic schedule `a(t) = (2/(s + t))**3`, `b(t) = 2 t**3` of Wu et al. (2026), Eq. (15).
 
     Build it as `ShiftedCubicSchedule(s=...)` and pass it as `QHD(schedule=...)`. `s` is
     required and has no default, because it is a model parameter that the caller
-    chooses. This is Eq. (15) of Wu et al., arXiv:2605.12066v1, Sec. VI, the schedule of
-    their published results, offered for replication. The paper calls s a small
-    regularization parameter, and the code behind its results sets `s = T/N_t = 2e-4`
-    for `T = 10` and the paper's `N_t = 50,000` time steps. That code uses N_t as the
-    number of time points, so its step `T/(N_t - 1)` is close to s but not equal. The
-    paper presents the schedule as the QHD-C schedule of Leng et al.,
-    arXiv:2303.01471v1, but its dynamics differ from Leng's Eq. (C.4), which is
-    [`CubicSchedule`][nwqlib.algorithms.qhd.schedules.CubicSchedule]. The damping
-    `-a'/a` and gradient factor `a b` (`CubicSchedule` derives them) are `3/(s + t)` and
-    `16 t**3/(s + t)**3`, which tends to 16 instead of 4. Liu et al.,
-    arXiv:2607.16996v1, run this form under the name QHD-C in their code, and with
+    chooses. As for the cubic form, s stays fixed when the step count changes.
+
+    This is Eq. (15) of Wu et al. (2026), Sec. VI, the schedule of their published
+    results, offered for replication. The paper calls s a small regularization
+    parameter. The code behind its results sets `s = T/N_t = 2e-4` for `T = 10` and
+    the paper's `N_t = 50,000` time steps. That code uses N_t as the number of time
+    points, so its step `T/(N_t - 1)` is close to s but not equal.
+
+    Wu et al. (2026) present the schedule as the QHD-C schedule of Leng et al. (2023).
+    The dynamics of this schedule, however, differ from Eq. (C.4) of Leng et al. (2023),
+    which is [`CubicSchedule`][nwqlib.algorithms.qhd.schedules.CubicSchedule].
+    `CubicSchedule` derives the damping `-a'/a` and the gradient factor `a b`. Here the
+    damping is `3/(s + t)` and the gradient factor is `16 t**3/(s + t)**3`, which tends
+    to 16 instead of 4.
+
+    Liu et al. (2026) run this form under the name QHD-C in their code, and with
     `s = 1` only this form reproduces the Rz counts of their Table II
-    ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)). As for the cubic
-    form, s stays fixed when the step count changes.
+    ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)).
 
     The methods give the point values, interval integrals and derivative bounds that
     planning and

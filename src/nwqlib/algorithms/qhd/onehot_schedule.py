@@ -753,10 +753,12 @@ def projector_providers(tables):
 def step_blocks(plan, step):
     """Return the blocks of one step of a one-hot QHD Plan, in the order the circuit applies them.
 
-    The blocks of a one-hot Plan follow from its support tables and step
-    weights. This function forms those of step ``step`` with the arithmetic
-    of the circuit construction, so their angles, supports, constructions
-    and CX counts are those of the gates the circuit applies in that step.
+    The blocks of a one-hot [Plan](../../glossary.md#plan) follow from its
+    [support tables](../../algorithms/qhd.md#terms) and step weights. This
+    function forms those of step ``step`` with the arithmetic of the circuit
+    construction, so their angles, supports, constructions and CX counts are
+    those of the gates the circuit applies in that step.
+
     Blocks that ``rotation_threshold`` removes, or whose angle or phase
     would lie below the normal binary64 range, are not in the circuit and
     are not returned. The guide's
@@ -779,10 +781,9 @@ def step_blocks(plan, step):
 
     Raises:
         ValueError: If the Plan is not a one-hot Plan with a compiled
-            schedule, if ``step`` is out of range, or if the step's records,
-            at 4096 bytes per block for every link and table entry the step
-            can contain, with the derivation's transient storage, exceed the
-            Method's ``max_bytes`` or ``max_work``.
+            schedule, if ``step`` is out of range, or if the maximum number of block occurrences in the
+            step exceeds ``QHD.max_work``. The separate ``QHD.max_bytes`` check allows
+            4096 bytes per occurrence plus the workspace for deriving the blocks.
     """
     from .method import _BLOCK_BYTES, _grid
     from .records import QHDBlock

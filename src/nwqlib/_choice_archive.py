@@ -104,17 +104,22 @@ class ArchiveFiles:
     A Method author writes and reads the Method's data through the `files`
     argument of those hooks, as [Add a Method](../algorithm_protocol.md) and
     [Run your own circuit](../own_circuit.md) show, rather than through a
-    serializer of its own. Its operations keep each input in its own
+    serializer of its own.
+
+    Keep the folder available while using the restored Plan.
+
+    The operations of `ArchiveFiles` keep each input in its own
     representation and count the written bytes against the folder's limit.
     Files have readable names, are created new and are never overwritten.
     An array or circuit used by several parts is written once per save and
-    read once per load. Arrays load as read-only NumPy memory maps and are
-    neither normalized nor content-hashed. The headers of input arrays are
-    checked against their representation, dimensions and declared encoding.
-    These checks do not validate every value or restore the digest that the
-    input had when it was first accepted. Keep the folder available while
-    using the restored Plan. Circuits use Qiskit's public QPY format. The
-    memory and CPU use of the SDKs is unknown.
+    read once per load. Circuits use Qiskit's public QPY format. The memory
+    and CPU use of the SDKs is unknown.
+
+    Arrays load as read-only NumPy memory maps and are neither normalized
+    nor content-hashed. The headers of input arrays are checked against
+    their representation, dimensions and declared encoding. These checks do
+    not validate every value. They also do not restore the content hash that
+    the input had when it was first accepted.
     """
 
     def __init__(self, path, max_bytes):
@@ -250,8 +255,8 @@ class ArchiveFiles:
         A `load_archive` hook that restores cached data must call it for
         every file it refers to, including files whose contents it reads only
         later. Registration reads the file's metadata only, so a missing file
-        raises `FileNotFoundError` here, and it keeps the file from being
-        removed as unused when the Run is reopened. A folder opened with a
+        raises `FileNotFoundError` here. Registration also keeps the file from
+        being removed as unused when the Run is reopened. A folder opened with a
         limit counts the file's size against it, and a folder opened without
         one (`max_bytes=None`) counts nothing.
 
@@ -459,11 +464,13 @@ class ArchiveFiles:
     def write_state(self, name, state):
         """Save a state input, its preparation and its circuit, and return its description.
 
-        The vector and its normalized direction are saved as given, without
-        normalizing them again, so scale and phase survive exactly. When the
-        two arrays have the same dtype, shape and bytes (a unit-norm vector is
-        its own direction), one array is written and the direction names its
-        file. The comparison is one pass over the entries.
+        The vector of the
+        [`StateInput`][nwqlib.problems.inputs.StateInput] and its normalized
+        direction are saved as given, without normalizing them again, so scale
+        and phase are kept exactly. When the two arrays have the same dtype,
+        shape and bytes (a unit-norm vector is its own direction), one array is
+        written and the direction names the file of the vector. The comparison
+        is one pass over the entries.
 
         Args:
             name (str): Prefix of the file names.
@@ -491,16 +498,23 @@ class ArchiveFiles:
     def read_state(self, data):
         """Restore a state input after checking its payload layout against its manifest.
 
-        The expected array shape follows the representation. A vector of dimension
-        ``D`` has shape ``(D,)``. A product state on ``n`` qubits has ``(n, 2)`` and
-        an occupation string ``(n,)``, and both require ``D = 2**n``. A complex128
-        normalized direction must exist exactly when the state is not an occupation
-        string and its physical scale is nonzero. Payload bytes must equal the
-        declared size. A direction that names the physical file is that one
-        payload (``write_state``), read once.
-        A supplied circuit must match the declared width and have no classical bits
-        or parameters. Values are not rescanned, so a state is not normalized or
-        re-ingested on load.
+        The expected array shape follows the representation:
+
+        - A vector of dimension ``D`` has shape ``(D,)``.
+        - A product state on ``n`` qubits has shape ``(n, 2)`` and requires
+          ``D = 2**n``.
+        - An occupation string on ``n`` qubits has shape ``(n,)`` and requires
+          ``D = 2**n``.
+
+        A complex128 normalized direction must exist exactly when the state is
+        not an occupation string and its physical scale is nonzero. Payload
+        bytes must equal the declared size. When the direction names the file
+        of the physical vector, as ``write_state`` does when the vector is its
+        own direction, that one payload is read once.
+
+        A supplied circuit must match the declared width and have no classical
+        bits or parameters. Values are not scanned again, so loading neither
+        normalizes the state nor ingests it again.
         """
         from nwqlib.problems.inputs import StateInput
         state = StateInput.from_record(dict(format="nwqlib.state_input/2",
@@ -588,8 +602,10 @@ class ArchiveFiles:
             parts = operator.cartesian_parts()
             data["parts"] = [None if part is None else self.write_operator(f"{name}.{role}", part)
                              for role, part in (("dissipative", parts.dissipative), ("hamiltonian", parts.hamiltonian))]
-            # JSON stores this binary64 scalar by its shortest round-trip repr, so the declared bound reloads bit for bit.
+            # JSON stores each binary64 scalar by its shortest round-trip repr, so both bounds reload bit for bit. They are
+            # kept apart because a declared bound is the caller's assertion and a computed one a certified bound.
             data["dissipative_lower_bound"] = parts.dissipative_lower_bound
+            data["computed_lower_bound"] = parts.computed_lower_bound
         elif representation == "block_encoding":
             supplied = operator.supplied_block_encoding()
             encoding = supplied.encoding
@@ -606,22 +622,31 @@ class ArchiveFiles:
     def read_operator(self, data):
         """Restore an operator after checking every array header against its manifest.
 
-        Each representation has a fixed layout. Dense needs a ``(D, D)``
-        float64 or complex128 array. CSR/CSC needs one-dimensional values, signed
-        32 or 64-bit indices of the same length and ``D + 1`` index pointers with
-        ``indptr[0] == 0`` and ``indptr[-1]`` equal to the value count. Pauli needs
-        ``uint64`` x and z masks of ``ceil(n/64)`` words per term and complex128
-        coefficients. Ordered fermionic terms need, for M strings on q modes
-        with ``D = 2**q``, M + 1 int64 offsets with ``offsets[0] == 0`` and
-        ``offsets[-1]`` equal to the entry count P, P int64 modes, P uint8
-        actions and M complex128 coefficients. A periodic stencil restores its
-        parameters and checks its declared width. A periodic band needs B
-        int64 offsets and B complex128 coefficients. In every case with
-        stored arrays the payload bytes must equal the declared size. A
-        Cartesian input restores both parts and any stated lower bound of L
-        and checks that the parts use its
-        basis, and a supplied block encoding restores its circuit and checks
-        its width against the saved ancilla and system counts.
+        Each representation has a fixed layout:
+
+        - Dense needs a ``(D, D)`` float64 or complex128 array.
+        - CSR/CSC needs one-dimensional values, signed 32 or 64-bit indices of
+          the same length and ``D + 1`` index pointers with
+          ``indptr[0] == 0`` and ``indptr[-1]`` equal to the value count.
+        - Pauli needs ``uint64`` x and z masks of ``ceil(n/64)`` words per
+          term and complex128 coefficients.
+        - Ordered fermionic terms need, for M strings on q modes with
+          ``D = 2**q``, M + 1 int64 offsets with ``offsets[0] == 0`` and
+          ``offsets[-1]`` equal to the entry count P, P int64 modes, P uint8
+          actions and M complex128 coefficients.
+        - A periodic stencil restores its parameters and checks its declared
+          width.
+        - A periodic band needs B int64 offsets and B complex128 coefficients.
+        - A Cartesian input restores both parts, any stated lower bound of L
+          (`dissipative_lower_bound`) and any lower bound that NWQLib computed
+          (`computed_lower_bound`), and checks that the parts use the
+          declared basis of the Cartesian input.
+        - A supplied block encoding restores its circuit and checks its width
+          against the saved ancilla and system counts.
+
+        In every case with stored arrays the payload bytes must equal the
+        declared size.
+
         Individual sparse indices and coefficient values are not scanned. The
         restored object wraps the memory-mapped arrays without copying them. A
         sparse matrix is built empty with the declared shape, and its three
@@ -731,7 +756,7 @@ class ArchiveFiles:
             parts = tuple(None if part is None else self.read_operator(part) for part in data["parts"])
             if len(parts) != 2 or any(part is not None and part.basis != manifest.basis for part in parts):
                 raise ValueError("saved Cartesian parts differ from their declared basis")
-            native = CartesianParts(*parts, data["dissipative_lower_bound"])
+            native = CartesianParts(*parts, data["dissipative_lower_bound"], data["computed_lower_bound"])
         elif representation == "block_encoding":
             from nwqlib.operators.inputs import SuppliedBlockEncoding
             from nwqlib.subroutines.block_encoding.core import BlockEncoding
@@ -784,7 +809,7 @@ class ArchiveFiles:
         """
         from nwqlib.problems import records
         classes = {cls.model_fields["kind"].default: cls for cls in (
-            records.Eigenproblem, records.LinearDynamics, records.LinearSystem,
+            records.Eigenproblem, records.ActiveSpaceProblem, records.LinearDynamics, records.LinearSystem,
             records.Expectation, records.SpectralEstimation, records.Optimization)}
         fields = dict(data["fields"])
         for name, item in data["inputs"].items():
@@ -836,11 +861,14 @@ class ArchiveFiles:
             method (Method): The restored Method.
             output (OutputRecord): The restored output.
             reconstruction (object | None): The Method's restored
-                interpretation data, which replaces the saved one when given.
+                [reconstruction](../glossary.md#reconstruction), the data
+                that analysis needs to interpret the observations. It replaces
+                the saved one when given.
 
         Returns:
-            plan (Plan): The Plan. A Method that binds circuit blocks binds
-                them with `plan._bind(...)` before returning the Plan from
+            plan (Plan): The Plan. A Method that
+                [binds](../glossary.md#binding) circuit blocks binds them with
+                `plan._bind(...)` before returning the Plan from
                 `load_archive`.
         """
         from nwqlib.core.planning import Plan

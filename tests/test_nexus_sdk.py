@@ -3,6 +3,7 @@
 from collections import Counter
 from datetime import datetime, timezone
 from importlib.metadata import version
+from inspect import signature
 import json
 from math import pi
 from types import SimpleNamespace as NS
@@ -61,6 +62,56 @@ def local_data(connection):
         runtime=NS(seed=7), position=len(circuit.data), source_definitions=(),
         run=IO(), snapshot="offline-snapshot")
     return data
+
+
+@pytest.mark.parametrize("legacy_config", [True, False], ids=["qnexus-0.49", "qnexus-0.52"])
+def test_reconcile_archived_h2_job_across_sdk_schemas(sdk_connection, monkeypatch, legacy_config):
+    """A lost acknowledgement is found by the original association, including its disabled legacy options."""
+    connection, project = sdk_connection
+    connection = connection.revise(device="H2-1LE", credential_name="lab", max_cost_hqc=0)
+    programs = [str(UUID(int=10)), str(UUID(int=11))]
+    # Field order and defaults from the actual two H2 schema serializations.
+    config = dict(type="QuantinuumConfig", device_name="H2-1LE", simulator="state-vector",
+        machine_debug=False, attempt_batching=False, batch_id=None, allow_implicit_swaps=True,
+        postprocess=False, noisy_simulation=True, target_2qb_gate=None, user_group=None,
+        max_batch_cost=None, compiler_options=None, no_opt=True, allow_2q_gate_rebase=False,
+        leakage_detection=False, simplify_initial=False, max_cost=None, error_params=None)
+    if not legacy_config:
+        for field in ("postprocess", "max_cost", "user_group"):
+            del config[field]
+    record = dict(programs=programs, shots=[3, 7], project=str(project.id), backend_config=config,
+        credential_name="lab", target_region="us", optimization_level=1, max_cost_hqc=0.0)
+    submission = NS(submission_id="original")
+    natives = tuple(NS(program_id=program, shots=shots) for program, shots in zip(programs, (3, 7), strict=True))
+    def recorded_job(association):
+        return ExecuteJobRef(id=UUID(int=22), project=project, annotations=Annotations(
+            name="nwqlib:execute:original", description=json.dumps(association, separators=(",", ":"))),
+            backend_config_store=qnx.models.QuantinuumConfig(device_name="H2-1LE", max_batch_cost=0),
+            last_status=JobStatusEnum.RUNNING, last_message="")
+
+    find = create_autospec(qnx.jobs.get_all, return_value=[recorded_job(record)])
+    monkeypatch.setattr(qnx.jobs, "get_all", find)
+    assert connection.reconcile(submission, natives, run=IO()).job_id == str(UUID(int=22))
+    for changed in (dict(programs=programs[::-1]), dict(shots=[7, 3]), dict(max_cost_hqc=1.0),
+                    dict(credential_name=None), dict(backend_config=dict(config, postprocess=True)),
+                    dict(backend_config=dict(config, max_cost=2)), dict(backend_config=dict(config, user_group="other"))):
+        find.return_value = [recorded_job(dict(record, **changed))]
+        with pytest.raises(ValueError, match="association"):
+            connection.reconcile(submission, natives, run=IO())
+
+
+def test_new_named_credential_requires_sdk_support_before_remote_work(sdk_connection):
+    connection, _ = sdk_connection
+    named = connection.revise(credential_name="lab")
+    if "credential_name" in signature(qnx.start_execute_job).parameters:
+        assert named._job_credentials() == {"credential_name": "lab"}
+    else:
+        with pytest.raises(ValueError, match="cannot submit with credential_name"):
+            local_data(named)
+        # A Run can also have a compiled preparation saved under the previous SDK.
+        with pytest.raises(ValueError, match="cannot submit with credential_name"):
+            named.admit_submission((NS(program_json="{}"),), run=IO())
+    qnx.projects.get.assert_not_called()
 
 
 def test_real_converter_payload_bit_order_and_reference_round_trip(sdk_connection):

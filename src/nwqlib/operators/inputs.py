@@ -223,16 +223,24 @@ class CartesianParts:
         dissipative: The Hermitian part L, an exactly Hermitian Pauli sum,
             periodic band operator or supplied block encoding, or `None`
             when L is exactly zero.
-        hamiltonian: The part H, in the same forms, or `None` when H is
+        hamiltonian: The part H, an exactly Hermitian Pauli sum, periodic
+            band operator or supplied block encoding, or `None` when H is
             exactly zero.
         dissipative_lower_bound: The lower bound on the smallest eigenvalue
             of L that you stated to `ingest_cartesian`, or `None`. NWQLib
             does not verify it.
+        computed_lower_bound: A lower bound on the smallest eigenvalue of
+            the Pauli sum L that NWQLib computed exactly from its stored
+            binary64 coefficients when it built this input, or `None`.
+            `OscillatorNetwork.dynamics` with `representation="pauli"` sets
+            it, and `ingest_cartesian` never does. LCHS reports a shift that
+            rests on it as `"certified_bound"`, not as your assertion.
     """
 
     dissipative: "OperatorInput | None"
     hamiltonian: "OperatorInput | None"
     dissipative_lower_bound: float | None = None
+    computed_lower_bound: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,12 +249,16 @@ class SuppliedBlockEncoding:
 
     [`ingest_block_encoding`][nwqlib.operators.inputs.ingest_block_encoding]
     builds it and `OperatorInput.supplied_block_encoding()` returns it. The
-    circuit promises `||X - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= delta`
+    circuit is asserted to satisfy
+
+        ||X - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= delta
+
     with `alpha = encoding.alpha` and `delta = encoding.error_bound`, which
     is `None` when unknown. Then `||X|| <= alpha + delta`, because the
-    compressed block has norm at most one. With an unknown
-    delta, alpha is not a bound on `||X||`. NWQLib neither simulates the
-    circuit nor checks these assertions.
+    compressed block has norm at most one. With an unknown delta, alpha is
+    not a bound on `||X||`.
+
+    NWQLib neither simulates the circuit nor checks these assertions.
 
     Attributes:
         encoding: The `BlockEncoding`, holding a copy of the supplied
@@ -266,14 +278,15 @@ class OperatorInput:
     """An operator ready to use in a Problem: an immutable copy of its data and its metadata.
 
     [`operator_input`][nwqlib.operators.inputs.operator_input] and the
-    `ingest_*` functions return it. Constructing it directly raises
-    `TypeError`, and its fields cannot be replaced. It keeps the data in the
-    representation it was given (dense, CSR, CSC, Pauli terms, ordered
-    fermionic terms or periodic-stencil parameters) and never converts it to
-    a dense matrix implicitly. Pass it wherever a matrix or operator is
+    `ingest_*` functions return it. Pass it wherever a matrix or operator is
     accepted, for example `Eigenproblem(A=handle)`, where `handle` is the
     input object. Reusing one input object reuses its copy of the data and
     its content hash.
+
+    It keeps the data in the representation it was given (dense, CSR, CSC,
+    Pauli terms, ordered fermionic terms or periodic-stencil parameters) and
+    never converts it to a dense matrix implicitly. Constructing it directly
+    raises `TypeError`, and its fields cannot be replaced.
 
     The methods below read the data or apply it classically. Each raises
     `ValueError` when the representation does not provide that access, or
@@ -281,20 +294,27 @@ class OperatorInput:
     The fields below are read-only. Below, `D` is the operator's
     dimension, `basis.dimension`.
 
+    `structure`. For stored data the value comes from an exact check with
+    no tolerance:
+
+    - equality of a stored matrix with its conjugate transpose
+    - real coefficients of a Pauli sum
+    - conjugate-symmetric coefficients of a periodic band operator
+    - zero `potential` of a periodic stencil
+
+    Fermionic terms are always `"general"`. A supplied block encoding takes
+    the value from your `hermitian` argument, which NWQLib does not check. A
+    Cartesian input is `"hermitian"` when it has no part H.
+
     Attributes:
         manifest: The [`InputManifest`][nwqlib.operators.access.InputManifest]:
             content hash, representation, basis, stored size, available
             classical operations and the checks made when the input object
             was created.
         structure: `"hermitian"` or `"general"`. For stored data it comes
-            from an exact check with no tolerance: equality of a stored
-            matrix with its conjugate transpose, real coefficients of a Pauli
-            sum, conjugate-symmetric coefficients of a periodic band operator,
-            or zero `potential` of a periodic stencil. Fermionic terms are
-            always `"general"`. A supplied block encoding takes it from your
-            `hermitian` argument, which NWQLib does not check. A Cartesian
-            input is `"hermitian"` when it has no part H. An object rebuilt by
-            `from_record` may also declare `"unitary"`.
+            from an exact check with no tolerance. An object rebuilt by
+            `from_record` may also declare `"unitary"`. See `structure`
+            above.
     """
 
     manifest: InputManifest
@@ -338,8 +358,9 @@ class OperatorInput:
         """Rebuild, from a `to_record()` description, an input object that holds metadata only.
 
         The object reports the saved metadata, but every data method raises
-        `ValueError`, even for operations its manifest lists. Saved Results
-        and Runs restore their numerical inputs separately.
+        `ValueError`, even for operations its manifest lists. Saved
+        [Results](../glossary.md#result) and [Runs](../glossary.md#run)
+        restore their numerical inputs separately.
 
         Args:
             record (dict): A description returned by `to_record()`.
@@ -435,10 +456,10 @@ class OperatorInput:
         """Return the bands of a periodic band operator.
 
         Returns:
-            bands (BandSpecification): The coalesced offsets, in
-                `(-D/2, D/2]` and increasing order, and their nonzero
-                coefficients, after the coalescing of
-                [`ingest_band`][nwqlib.operators.inputs.ingest_band].
+            bands (BandSpecification): The offsets, in `(-D/2, D/2]` and
+                increasing order, and their nonzero coefficients, after
+                [`ingest_band`][nwqlib.operators.inputs.ingest_band] merged
+                the offsets that are equal modulo D.
 
         Raises:
             ValueError: If the operator is not a periodic band operator.
@@ -540,17 +561,25 @@ class OperatorInput:
 
         Before it reads the vector, the call checks the bytes of the vector,
         output and work arrays against `max_bytes`, and the number of scalar
-        products against `max_products`. For operator dimension `D`, sparse
-        stored-entry count `nnz` and `M` stored Pauli terms, the product count is
-        ``D**2`` for a dense matrix, ``nnz + D`` for a sparse one, and the
-        grouped-action count on [Input cost
-        controls](../development/input_contracts.md) for a Pauli operator.
-        That count includes a possible retry of all terms in stored order
-        after grouped arithmetic overflows or produces an invalid result.
-        It is derived from the representation, not measured time. Beyond
-        the stored operator the action keeps `O(D)` numerical storage, and
-        a Pauli action also uses workspace for bounded batches of vector
-        coordinates, called coordinate tiles, and `O(M)` grouping metadata.
+        products against `max_products`.
+
+        For operator dimension `D`, sparse stored-entry count `nnz` and `M`
+        stored Pauli terms, the product count is:
+
+        - ``D**2`` for a dense matrix
+        - ``nnz + D`` for a sparse one
+        - the grouped-action count on
+          [Input cost controls](../development/input_contracts.md) for a
+          Pauli operator
+
+        The grouped-action count includes a possible retry of all terms in
+        stored order after grouped arithmetic overflows or produces an
+        invalid result. It is derived from the representation, not measured
+        time.
+
+        Beyond the stored operator the action keeps `O(D)` numerical storage.
+        A Pauli action also uses workspace for bounded batches of vector
+        coordinates and `O(M)` grouping metadata.
 
         Args:
             vector (numpy.ndarray): One-dimensional float64 or complex128
@@ -568,10 +597,9 @@ class OperatorInput:
         Raises:
             ValueError: If the input object has no classical action (a
                 periodic stencil, fermionic terms or an object rebuilt from
-                metadata only), if a
-                Pauli operator acts on more than 64 qubits, if `vector` has
-                another shape, dtype or a nonfinite entry, or if a limit is
-                exceeded.
+                metadata only), if a Pauli operator acts on more than 64
+                qubits, if `vector` has another shape, dtype or a nonfinite
+                entry, or if a limit is exceeded.
         """
         _, payload_bytes, products = _matvec_requirements(self)
         _check_bytes(payload_bytes, max_bytes, "matrix-vector action")
@@ -842,9 +870,11 @@ def ingest_periodic_stencil(num_qubits: int, mass, diffusion, potential=0.0, *, 
     This is the operator of [`PeriodicStencil`][nwqlib.operators.inputs.PeriodicStencil]
     on a periodic grid of `2**q` points, with the cyclic shift
     `S|j> = |j+1 mod 2**q>`. For `q = 1` both wrap-around edges are kept.
+    With `potential = 0` the operator is Hermitian, with spectral endpoints
+    `mass` and `mass + 4*diffusion`.
+
     Only the four parameters are stored, so the input object has no matrix,
-    Pauli expansion or matrix-vector access. With `potential = 0` the operator is
-    Hermitian, with spectral endpoints `mass` and `mass + 4*diffusion`.
+    Pauli expansion or matrix-vector access.
 
     Args:
         num_qubits (int): Positive integer q.
@@ -898,13 +928,20 @@ def ingest_band(offsets, coefficients, *, num_qubits: int, max_bytes=None) -> Op
     Offsets that are equal modulo D are summed with stable summation, and a
     band whose sum is exactly zero is removed, so no nonzero coefficient is
     pruned. The operator keeps the representatives of the offsets in
-    `(-D/2, D/2]`, in increasing order. Because `(S^b)† = S^-b`, X is Hermitian exactly when
+    `(-D/2, D/2]`, in increasing order.
+
+    Because `(S^b)† = S^-b`, X is Hermitian exactly when
     `beta_{-b} = conj(beta_b)` for every band. The offsets 0 and, for
     `D >= 2`, `D/2` are their own partners, so their coefficients must be
-    real. That exact test, without a tolerance, sets `structure`. Since S is unitary, `||X|| <= sum_b |beta_b|`,
-    and for Hermitian X every eigenvalue lies in
-    `[beta_0 - sum_{b != 0} |beta_b|, beta_0 + sum_{b != 0} |beta_b|]`
-    which LCHS evaluates exactly from the coefficients.
+    real. That exact test, without a tolerance, sets `structure`.
+
+    Since S is unitary, `||X|| <= sum_b |beta_b|`, and for Hermitian X every
+    eigenvalue lies in the interval
+
+        [beta_0 - sum_{b != 0} |beta_b|, beta_0 + sum_{b != 0} |beta_b|]
+
+    LCHS (linear combination of Hamiltonian simulation) evaluates this
+    interval exactly from the coefficients.
 
     Args:
         offsets (Sequence[int]): Integer band offsets b. Band b couples `|x>`
@@ -970,38 +1007,63 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
 
     Use it for `LinearDynamics(A=...)` when you have L and H separately, for
     example a periodic diffusion band for L and a local Pauli potential for
-    H. Each part is an exactly Hermitian Pauli sum, a Hermitian periodic band
-    operator from [`ingest_band`][nwqlib.operators.inputs.ingest_band] or a
-    supplied block encoding from
-    [`ingest_block_encoding`][nwqlib.operators.inputs.ingest_block_encoding]
-    that asserts Hermiticity, or anything that
+    H. Each part is one of these, or anything that
     [`operator_input`][nwqlib.operators.inputs.operator_input] turns into
-    one of these. `None` means that part is exactly zero. The two parts
-    define A, so no dense A is formed and no second representation of A is
-    kept. The content identifier hashes the identifiers of the parts in the
-    order L, H. The default coherent LCHS estimator evolves Pauli and band
-    parts and builds no evolution under a supplied-encoding part, so for a
-    positive elapsed time and a nonzero initial state or source its
-    planning raises `ApplicabilityError` for such a part. The sampled
-    estimator, `LCHS(estimator="sampled_pairs")` on the
-    `"qsp_block_encoding"` backend, evolves all three forms.
+    one of these:
+
+    - an exactly Hermitian Pauli sum
+    - a Hermitian periodic band operator from
+      [`ingest_band`][nwqlib.operators.inputs.ingest_band]
+    - a supplied block encoding from
+      [`ingest_block_encoding`][nwqlib.operators.inputs.ingest_block_encoding]
+      that asserts Hermiticity
+
+    `None` means that part is exactly zero. The two parts define A, so no
+    dense A is formed and no second representation of A is kept. The
+    content identifier hashes the identifiers of the parts in the order L,
+    H.
+
+    The default coherent estimator of LCHS (linear combination of
+    Hamiltonian simulation) evolves Pauli and band parts and builds no
+    evolution under a supplied-encoding part. For a positive elapsed time
+    and a nonzero initial state or source, its planning therefore raises
+    `ApplicabilityError` for such a part. The sampled estimator,
+    `LCHS(estimator="sampled_pairs")` on the `"qsp_block_encoding"` backend,
+    evolves all three forms.
 
     `dissipative_lower_bound` states a lower bound `ell_u` on the smallest
     eigenvalue of L that the stored coefficients do not show, for example
     0 for a Laplacian written as a Pauli sum. Otherwise LCHS has only the
     structural bound `c_I - sum_{P != I} |c_P|` of a Pauli sum, or its
     counterpart for a band operator, which can lie far below the smallest
-    eigenvalue. LCHS uses `ell = max(ell_structural, ell_u)`,
-    `psd_shift = max(0, -ell)` and `scalar_decay = max(0, ell)`, from
-    `exp(-A t) = exp(-ell t) exp(-(A - ell I) t)`. These hold only if
-    `ell_u <= lambda_min(L)`. NWQLib does not verify this and computes no
-    spectrum. When `ell_u` improves on the structural bound,
-    `Plan.reconstruction.psd_premise` reads `"user_assertion"`, and the shift
-    and the error bounds that depend on it are conditional on your
-    statement. The [LCHS guide](../algorithms/lchs.md#declared-lower-bound)
-    gives its effect on shots, which routes gain from it and what a wrong
-    value does. The value enters the content identifier, because it decides
-    the shift and the kernel grid.
+    eigenvalue.
+
+    LCHS uses these quantities, from
+    `exp(-A t) = exp(-ell t) exp(-(A - ell I) t)`:
+
+    - `ell = max(ell_structural, ell_u)`
+    - `psd_shift = max(0, -ell)`
+    - `scalar_decay = max(0, ell)`
+
+    These hold only if `ell_u <= lambda_min(L)`. NWQLib does not verify
+    this and computes no spectrum. When `ell_u` improves on the structural
+    bound, `Plan.reconstruction.psd_premise` reads `"user_assertion"`, and
+    the shift and the error bounds that depend on it are conditional on your
+    statement.
+
+    The [LCHS guide](../algorithms/lchs.md#declared-lower-bound) gives the
+    effect of `ell_u` on shots, which routes gain from it and what a wrong
+    value does.
+    The value enters the content identifier, because it decides the shift
+    and the kernel grid.
+
+    `dissipative_lower_bound`. Planning rejects a value above the mean
+    eigenvalue `tr(L)/D`, where D is the dimension of L. This mean is the
+    identity coefficient `c_I` of a Pauli sum or the offset-0 coefficient
+    of a band. It also rejects a value equal to that
+    mean unless L is a multiple of the identity, because `lambda_min(L)` is
+    at most that mean, with equality only for a multiple of the identity.
+    Planning treats a false value below the mean as if it were true.
 
     Args:
         dissipative (object): The Hermitian part L, or `None`.
@@ -1011,12 +1073,7 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
             L must be a Pauli sum or band operator, since a supplied encoding
             states its own `lower_bound` in
             [`ingest_block_encoding`][nwqlib.operators.inputs.ingest_block_encoding].
-            Planning refuses a value above the mean eigenvalue `tr(L)/D` of L,
-            which is `c_I` of a Pauli sum or the offset-0 coefficient of a band,
-            and a value equal to it unless L is a multiple of the identity,
-            because `lambda_min(L)` is at most that mean, with equality only
-            for a multiple of the identity. A false value below the mean plans
-            as if it were true.
+            See `dissipative_lower_bound` above.
         max_bytes (int | None): Byte limit of any conversion. Default `None`, the
             physical memory of this computer.
 
@@ -1030,18 +1087,32 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
             different bases, or if `dissipative_lower_bound` is not finite, is
             given without L or is given for a supplied encoding of L.
     """
-    parts = []
-    for name, value in (("dissipative", dissipative), ("hamiltonian", hamiltonian)):
-        if value is None:
-            parts.append(None)
+    parts = [None if value is None else operator_input(value, max_bytes=max_bytes) for value in (dissipative, hamiltonian)]
+    return _cartesian_input(parts, declared=dissipative_lower_bound)
+
+
+def _cartesian_input(parts, *, declared=None, computed=None):
+    """Admit `A = L + iH` from the operator inputs `(L, H)` and an optional lower bound of L.
+
+    ``declared`` is the bound a caller states to `ingest_cartesian`, which
+    NWQLib does not verify. ``computed`` is a bound that a library builder
+    evaluated exactly from the stored coefficients of a Pauli L, as
+    `nwqlib.problems.oscillators` does, and it is never taken from a caller.
+    `operators.cartesian.cartesian_access` gives the first the evidence
+    `"user_assertion"` and keeps `"certified_bound"` for the second. Either
+    decides the shift and the kernel grid, so it enters the identifier, as a
+    shortest round-trip JSON number, the computed one tagged so that the two
+    kinds of the same value hash apart. Without a bound the identifier hashes
+    the two part identifiers alone.
+    """
+    for name, part in zip(("dissipative", "hamiltonian"), parts, strict=True):
+        if part is None:
             continue
-        part = operator_input(value, max_bytes=max_bytes)
         part._require_data()
         if part.manifest.reference.representation not in ("pauli", "band", "block_encoding"):
             raise ValueError(f"{name} part must be a Pauli sum, periodic band operator or supplied block encoding")
         if part.structure != "hermitian":
             raise ValueError(f"{name} part must be exactly Hermitian")
-        parts.append(part)
     present = [part for part in parts if part is not None]
     if not present:
         raise ValueError("Cartesian input requires at least one part")
@@ -1050,18 +1121,22 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
         raise ValueError("Cartesian parts must use one basis")
     identifiers = [None if part is None else part.reference.identity for part in parts]
     hashed, work_law = "the ordered part identifiers", "two part references; the parts keep their own representations"
-    if dissipative_lower_bound is not None:
+    if declared is not None or computed is not None:
         if parts[0] is None:
             raise ValueError("dissipative_lower_bound bounds the part L, so it needs a dissipative part")
         if parts[0].manifest.reference.representation == "block_encoding":
             raise ValueError("a supplied encoding of L states its bound through lower_bound of ingest_block_encoding")
-        # Adding 0.0 turns a negative zero into 0.0, which bounds the same operators and must hash the same.
-        dissipative_lower_bound = finite_real(dissipative_lower_bound, "dissipative_lower_bound") + 0.0
-        # The bound decides the shift and the kernel grid, so it enters the identifier, as a shortest round-trip JSON
-        # number. Without a declaration the identifier hashes the two part identifiers alone.
-        identifiers.append(dissipative_lower_bound)
+    # Adding 0.0 turns a negative zero into 0.0, which bounds the same operators and must hash the same.
+    if declared is not None:
+        declared = finite_real(declared, "dissipative_lower_bound") + 0.0
+        identifiers.append(declared)
         hashed += " and the declared lower bound of L"
         work_law += "; declared lower bound of L asserted, not verified"
+    if computed is not None:
+        computed = finite_real(computed, "computed lower bound of L") + 0.0
+        identifiers.append(["computed", computed])
+        hashed += " and the lower bound of L computed from its stored coefficients"
+        work_law += "; lower bound of L computed exactly from its stored coefficients"
     digest = hashlib.sha256(json.dumps(["cartesian.dissipative-hamiltonian", basis.dimension, ORDER, *identifiers],
                                        separators=(",", ":")).encode())
     sizes = [part.manifest.payload_bytes for part in present]
@@ -1079,41 +1154,51 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
         payload_bytes=None if None in sizes else sum(sizes), access=(),
         checked=(*checked, "parts share one basis"), work_law=work_law)
     return OperatorInput._from_admitted(manifest, "hermitian" if parts[1] is None else "general",
-                                        CartesianParts(*parts, dissipative_lower_bound))
+                                        CartesianParts(*parts, declared, computed))
 
 
 def ingest_block_encoding(encoding, *, reference: InputRef, hermitian: bool, lower_bound=None,
                           max_bytes=None) -> OperatorInput:
     """Return an OperatorInput for an operator X given only by a block-encoding circuit you supply.
 
-    The circuit promises `||X - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= delta`
-    with `alpha = encoding.alpha` and `delta = encoding.error_bound`. NWQLib
-    computes no content hash of circuit data, so `reference` is a declared
-    identifier of X, as for
+    The circuit is asserted to satisfy
+
+        ||X - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= delta
+
+    with `alpha = encoding.alpha` and `delta = encoding.error_bound`. A
+    known delta gives `||X|| <= alpha + delta`. With an unknown delta, alpha
+    is not a norm bound, and an algorithm that needs one rejects the input.
+
+    `hermitian=True` is the caller's statement that X is Hermitian. It is
+    not checked and does not make the encoded block Hermitian. The error
+    bounds of a quantum signal processing (QSP) evolution under X are
+    therefore conditional on it, and the evolution builders warn that they
+    assume it.
+
+    NWQLib computes no content hash of circuit data, so `reference` is a
+    declared identifier of X, as for
     [`bind_preparation_circuit`][nwqlib.problems.inputs.bind_preparation_circuit].
     The call copies the circuit and records the assertions without
-    simulating the circuit or checking them. A known delta gives
-    `||X|| <= alpha + delta`. With an unknown delta, alpha is not a norm
-    bound, and an algorithm that needs one refuses the input.
+    simulating the circuit or checking them.
 
-    LCHS evolves a supplied encoding on its `"qsp_block_encoding"` backend,
-    which `ham_evo="auto"` chooses for this input. Its
-    default coherent estimator evolves a general A (`hermitian=False`) from
-    this one circuit and builds no evolution under an encoding asserted
-    Hermitian, given as A or as a part of
-    [`ingest_cartesian`][nwqlib.operators.inputs.ingest_cartesian]. For a
-    positive elapsed time and a nonzero initial state or source, its
-    planning raises `ApplicabilityError` for such an encoding. The sampled
-    estimator (`LCHS(estimator="sampled_pairs")`) evolves both
-    forms. Both estimators refuse a general A, or a Hermitian part used as
-    L, whose delta is unknown, because the shift that makes L, the Hermitian
-    part of A, positive semidefinite and the kernel grid use the eigenvalue
-    bounds of L that delta gives. An unknown delta of a supplied H leaves
-    the sampled estimate's bias bound unknown. `hermitian=True` is the
-    caller's statement that X is Hermitian. It is not checked and does not
-    make the encoded block Hermitian, so the error bounds of a QSP evolution
-    under X are conditional on it, and the evolution builders warn that they
-    assume it.
+    **Use in LCHS.** LCHS (linear combination of Hamiltonian simulation)
+    evolves a supplied encoding on its `"qsp_block_encoding"` backend, which
+    `ham_evo="auto"` chooses for this input. Its two estimators differ:
+
+    - The default coherent estimator evolves a general A
+      (`hermitian=False`) from this one circuit and builds no evolution
+      under an encoding asserted Hermitian, given as A or as a part of
+      [`ingest_cartesian`][nwqlib.operators.inputs.ingest_cartesian]. For a
+      positive elapsed time and a nonzero initial state or source, its
+      planning raises `ApplicabilityError` for such an encoding.
+    - The sampled estimator (`LCHS(estimator="sampled_pairs")`) evolves
+      both forms.
+
+    Write L for the Hermitian part of A. Both estimators reject a general A,
+    or a Hermitian part used as L, whose delta is unknown. The reason is
+    that the shift that makes L positive semidefinite, and the kernel grid,
+    use the eigenvalue bounds of L that delta gives. An unknown delta of a
+    supplied H leaves the sampled estimate's bias bound unknown.
 
     Args:
         encoding (BlockEncoding): The circuit, `alpha`, ancilla count,
@@ -1128,7 +1213,8 @@ def ingest_block_encoding(encoding, *, reference: InputRef, hermitian: bool, low
         max_bytes (int | None): Limit on the coarse byte estimate of the circuit
             copy, which counts 256 bytes per instruction and qubit of each
             copied circuit plus the parameter data of gates other than
-            Qiskit's standard gates. Default `None`, the physical memory of this computer.
+            Qiskit's standard gates. Default `None`, the physical memory of
+            this computer.
 
     Returns:
         operator (OperatorInput): Representation `"block_encoding"`, with no
@@ -1253,10 +1339,12 @@ def pauli_table(terms, *, num_qubits: int, max_bytes=None) -> PauliTerms:
     The terms keep their order, repeated labels and zero coefficients. Use
     [`ingest_pauli`][nwqlib.operators.inputs.ingest_pauli] for an operator
     with identical labels summed. Labels follow Qiskit order, in which the
-    rightmost character acts on qubit 0. The number of terms is checked against
-    `max_bytes` before they are read, and an iterator of terms is read at
-    most one term past the number that fits (row "Pauli labels" of [Input
-    cost controls](../development/input_contracts.md)).
+    rightmost character acts on qubit 0.
+
+    The number of terms is checked against `max_bytes` before they are read,
+    and an iterator of terms is read at most one term past the number that
+    fits (row "Pauli labels" of
+    [Input cost controls](../development/input_contracts.md)).
 
     Args:
         terms (Iterable[tuple[str, complex]]): Pairs of a label of exactly
@@ -1367,11 +1455,15 @@ def ingest_pauli(terms, *, num_qubits: int, max_bytes=None) -> OperatorInput:
 
     Terms with identical labels are summed with stable summation, and only a
     sum that is exactly zero is removed. No nonzero coefficient is pruned.
+    Labels follow Qiskit order, in which the rightmost character acts on
+    qubit 0.
+
     Because distinct Pauli words are Hermitian and linearly independent, the
-    operator is Hermitian exactly when every summed coefficient is real, and
-    its `structure` records that test without a tolerance. Labels follow
-    Qiskit order, in which the rightmost character acts on qubit 0. The byte
-    check is that of [`pauli_table`][nwqlib.operators.inputs.pauli_table].
+    operator is Hermitian exactly when every summed coefficient is real. Its
+    `structure` records that test without a tolerance.
+
+    The byte check is that of
+    [`pauli_table`][nwqlib.operators.inputs.pauli_table].
 
     Args:
         terms (Iterable[tuple[str, complex]]): Pairs of a label of exactly
@@ -1412,9 +1504,10 @@ def ingest_pauli_masks(x, z, coefficients, *, num_qubits: int, max_bytes=None) -
     that canonical I/X/Y/Z word. Bit `b` of word `w` refers to qubit
     `64*w + b`. Identical words are summed as in
     [`ingest_pauli`][nwqlib.operators.inputs.ingest_pauli], and the result
-    has the same content hash as label input of the same ordered terms. The
-    byte check is the row "Pauli masks" of [Input cost
-    controls](../development/input_contracts.md).
+    has the same content hash as label input of the same ordered terms.
+
+    The byte check is the row "Pauli masks" of
+    [Input cost controls](../development/input_contracts.md).
 
     Args:
         x (numpy.ndarray): uint64 X masks of shape `(R, W)`, with
@@ -1465,11 +1558,12 @@ def ingest_dense(matrix, *, max_bytes=None) -> OperatorInput:
     """Return an OperatorInput holding an immutable copy of a square dense matrix.
 
     Integer and real data become float64 and complex data complex128. The
-    matrix is neither padded nor symmetrized. `D` is the matrix dimension.
-    The call scans the `O(D**2)`
-    entries once, checking that they are finite and whether the stored
-    matrix equals its conjugate transpose exactly. Those checks use `O(D**2)`
-    temporary storage and no eigensolver.
+    matrix is neither padded nor symmetrized.
+
+    `D` is the matrix dimension. The call scans the `O(D**2)` entries once,
+    checking that they are finite and whether the stored matrix equals its
+    conjugate transpose exactly. Those checks use `O(D**2)` temporary
+    storage and no eigensolver.
 
     Args:
         matrix (numpy.ndarray | list | tuple): A nonempty square NumPy array,
@@ -1505,10 +1599,11 @@ def ingest_sparse(matrix, *, max_bytes=None) -> OperatorInput:
     The matrix must be a `csr_matrix`, `csc_matrix`, `csr_array` or
     `csc_array` in canonical form, with sorted indices and no duplicate
     entries. Canonicalize other storage before the call. The copy keeps the
-    CSR or CSC orientation and index dtype. `D` is the matrix dimension.
-    Checking finiteness and exact
-    equality with the conjugate transpose costs O(nnz + D) work and O(nnz +
-    D) temporary sparse storage. The matrix never becomes dense.
+    CSR or CSC orientation and index dtype.
+
+    `D` is the matrix dimension. Checking finiteness and exact equality with
+    the conjugate transpose costs `O(nnz + D)` work and `O(nnz + D)`
+    temporary sparse storage. The matrix never becomes dense.
 
     Args:
         matrix (scipy.sparse.csr_matrix | scipy.sparse.csc_matrix): A
@@ -1570,8 +1665,9 @@ def operator_input(value, *, max_bytes=None) -> OperatorInput:
 
     Qiskit stores each Pauli word as `(-i)**phase` times its label, so the
     coefficient of the canonical I/X/Y/Z label is `coeff * (-i)**phase`.
-    Qiskit is imported only for a `SparsePauliOp` argument. Sparse and Pauli
-    input is never converted to a dense matrix.
+
+    Sparse and Pauli input is never converted to a dense matrix. Qiskit is
+    imported only for a `SparsePauliOp` argument.
 
     Args:
         value (object): The matrix or operator.

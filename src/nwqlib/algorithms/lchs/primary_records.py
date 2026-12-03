@@ -92,9 +92,9 @@ class LCHSPairBias(Record):
     Plans have no buckets and no operator bound E, and ``inner_bias`` is the
     recipe's bias bound of N in the row frame:
 
-    - ``"richardson"``: (B/g)**2*(B_ext + E_eff), the XS9 remainder of the
+    - ``"richardson"``: (B/g)**2*(B_ext + E_eff), the remainder bound of the
       m = 2 levels plus the exact coefficient discrepancy of the stored
-      multipliers, or None when the XS9 premise fails for fixed steps.
+      multipliers, or None when its premise fails for fixed steps.
     - ``"ptsc"``: (B/g)**2*(2*delta + delta**2) with the uniform branch bound
       delta of the Taylor tail and the finite-law count perturbation.
     - ``"mpf"``: None for two or more distinct labels, because no uniform
@@ -190,55 +190,71 @@ def _rounded_scale(scale):
 
 
 class LCHSFixedShotPrecision(Record):
-    """What the coherent route chosen under fixed `shots` gives up in precision, beside the count that ranked it.
+    """What the coherent route chosen under fixed `shots` gives up in precision, and the count that ranked it.
 
-    Under fixed shots, planning ranks the routes by CX per circuit. When their
-    CX counts are unknown, it takes the fewest original-U calls within one
-    alternative on one kernel and quadrature grid, and between alternatives
-    and grids it takes the first in their fixed order, so the chosen route can
-    have more calls than another compared route. These rankings leave out
-    the recovery factor `Gamma`, the factor that multiplies the measured
-    success amplitudes, and routes can differ in it by large factors. For a
-    moment measured with every shot, the
-    Hoeffding radius scales exactly as `Gamma**2` at fixed shots `N` and
-    statistical model, with `N` independent stationary shots. For the same
-    absolute radius, failure probability, observable range and setting
-    allocation, the unrounded sufficient count scales as `Gamma**4`. For a
-    success-conditional output the accepted probability is `q/Gamma**2`, with
-    `q` the squared norm of the circuit's approximate vector, so it scales as
-    `1/Gamma**2` only if `q` is the same, and different kernels or filters can
-    change `q`. These relations control sampling about the moment of the finite
+    A route is the evolution circuit chosen by `QSPBlockEncoding.route`.
+    A commuting-product circuit combines two transformations.
+    `LCHSReconstruction.fixed_shot_precision` holds this record when a
+    compared route has a smaller recovery factor. `print(plan)` and
+    `print(result)` show a rounded sentence built from these fields.
+
+    Under fixed shots, planning ranks the routes by CX per circuit. When
+    their CX counts are unknown, it takes the fewest original-U calls within
+    one alternative (the kernel sum, the filter or the product) on one
+    kernel and quadrature grid. In that case, between alternatives and grids
+    it takes the first in their fixed order, so the chosen route can have
+    more calls than another compared route.
+
+    These rankings leave out the
+    [recovery factor](../../glossary.md#recovery-scale) `Gamma`, the factor
+    that multiplies the measured success amplitudes, and routes can differ
+    in it by large factors. Its effect on sampling is:
+
+    - For a moment measured with every shot, the Hoeffding radius scales
+      exactly as `Gamma**2` at fixed shots `N` and statistical model, with
+      `N` independent stationary shots.
+    - For the same absolute radius, failure probability, observable range
+      and setting allocation, the unrounded sufficient count scales as
+      `Gamma**4`.
+    - For a success-conditional output, the accepted probability is
+      `q/Gamma**2`, with `q` the squared norm of the circuit's approximate
+      vector. It scales as `1/Gamma**2` only if `q` is the same, and
+      different kernels or filters can change `q`.
+
+    These relations control sampling about the moment of the finite
     circuit. They bound no error against the exact solution.
 
-    `LCHSReconstruction.fixed_shot_precision` holds it, when a compared route
-    has a smaller recovery. `print(plan)` and `print(result)` show a
-    rounded sentence built from these fields. When the selected route has a
-    known CX count, an `accuracy` request instead ranks the routes by shots
-    times CX, which contains `Gamma**4`.
+    When the selected route has a known CX count, an `accuracy` request
+    instead ranks the routes by shots times CX, which contains `Gamma**4`.
+
+    `smallest_row`. Under `lchs_kernel="auto"` only the pairs that a
+    [Method](../../glossary.md#method) can name enter, so a Method that names
+    the route of `smallest_row` in `QSPBlockEncoding.route` and its pair in
+    `lchs_kernel` and `k_quadrature` gives the recovery factor
+    `smallest_recovery`. This does not hold for a
+    commuting product. That route has no parameter for its H factor, so no
+    Method names it.
 
     Attributes:
         readout: `"unconditional_counts"`, a moment measured with every shot,
             or `"conditional_counts"`, a success-conditional output.
-        ranking: What chose the route: `"cx_per_circuit"`; `"original_u_calls"`
-            when the CX counts are unknown and one alternative on one grid was
-            compared; or `"original_u_calls_and_order"` when they are unknown
-            and several alternatives or grids were compared, so that calls
-            decide only within one alternative on one grid and the fixed order
-            decides between them.
+        ranking: What chose the route: `"cx_per_circuit"`,
+            `"original_u_calls"` when the CX counts are unknown and one
+            alternative on one grid was compared, or
+            `"original_u_calls_and_order"` when they are unknown and several
+            alternatives or grids were compared, so that calls decide only
+            within one alternative on one grid and the fixed order decides
+            between them.
         selected_row: The selected route, as `alternative:generator:route[level]`,
             where the alternative is `lchs` (the kernel sum), `filter` or
             `product`. Under `lchs_kernel="auto"` it ends with `on grid` and
             the label of its kernel and quadrature pair, from the
             [list of pairs](../../algorithms/lchs.md#automatic-kernel-and-grid).
-        smallest_row: The route with the smallest recovery among the admitted
-            routes this planning pass compared, in the same form. Under
-            `lchs_kernel="auto"` only the pairs that a Method can name enter, so
-            a Method that names this route in `QSPBlockEncoding.route` and its pair in
-            `lchs_kernel` and `k_quadrature` gives this recovery. This does not
-            hold for a commuting product, because that route has no parameter
-            for its H factor, so no Method names that route.
-        smallest_recovery: `Gamma` of `smallest_row`. `Gamma` of `selected_row`
-            is `LCHSReconstruction.recovery`.
+        smallest_row: The route with the smallest recovery factor among the
+            routes that this planning pass accepted and compared, in the same
+            form. See `smallest_row` above.
+        smallest_recovery: The recovery factor `Gamma` of `smallest_row`.
+            The `Gamma` of `selected_row` is `LCHSReconstruction.recovery`.
         factor: `(Gamma_selected/Gamma_smallest)**2`, unrounded, the widening
             of the radius at equal shots. For a success-conditional output at
             equal `q`, its inverse is the factor on the accepted probability.
@@ -350,7 +366,9 @@ class LCHSReconstruction(Record):
             _numerical_psd_decision passed, after any shift),
             "analytic_periodic" (PSD by construction for a PeriodicStencil),
             "certified_bound" (exact structural bounds of a compact
-            generator), "user_assertion" (the asserted bounds of a supplied
+            generator, or a lower bound of L that NWQLib computed exactly from
+            its stored coefficients, `CartesianParts.computed_lower_bound`),
+            "user_assertion" (the asserted bounds of a supplied
             encoding, or a `dissipative_lower_bound` given to
             `ingest_cartesian` that improves on the structural bound, which
             NWQLib does not verify, so the shift and the bounds that use it
@@ -501,18 +519,18 @@ class LCHSSamples(Record):
     """Sampled output of an LCHS run: the observed original coordinates and their counts, as two int64 arrays.
 
     `LCHSAnalysis.samples` holds it for a `Samples` output. For m indices,
-    analysis copies the two int64 arrays that the sample reduction returns
-    into immutable storage one at a time, holding at most 24m bytes of data
-    while it does. The two stored arrays occupy 16m bytes of data. These
-    counts exclude input data held by the caller, earlier reduction
-    workspace and Python object overhead. Building the record does not
-    check these bytes against a memory limit.
+    the two stored arrays occupy 16m bytes of data. Analysis copies the two
+    int64 arrays that the sample reduction returns into immutable storage
+    one at a time, and it holds at most 24m bytes of data while it does.
+    These byte counts exclude input data held by the caller, earlier
+    reduction workspace and Python object overhead. Building the record does
+    not check these bytes against a memory limit.
 
     Attributes:
         indices: Distinct original-coordinate indices below the original
             dimension, increasing. Padding coordinates are excluded.
         counts: Positive returned counts of those indices, each at most
-            ``MAX_COUNT``.
+            `nwqlib.execution.MAX_COUNT`, which is `2**63 - 1`.
     """
 
     indices: FrozenArray
@@ -527,13 +545,16 @@ class LCHSSamples(Record):
 class LCHSProjectedMoments(Record):
     """Saved statistics of the exact scalar readout of an LCHS run (`shots=None`): the three masses and the projected moment.
 
-    `LCHSAnalysis.reduction` holds it.
-    Each scalar is a canonical ``(mantissa, exponent)`` pair: zero is
-    ``(0.0, 0)``, a nonzero mantissa has absolute value in [1/2, 1).
+    `LCHSAnalysis.reduction` holds it. Exact readout is readout without shot
+    sampling, subject to numerical rounding. Each mass is a sum of squared
+    amplitude magnitudes over a set of amplitudes of the saved state.
+
+    Each scalar is a canonical `(mantissa, exponent)` pair. Zero is
+    `(0.0, 0)`, and a nonzero mantissa has absolute value in [1/2, 1).
 
     Attributes:
-        kernel: Versioned name of the computation of the masses and the
-            moment, such as `"pow2-mass-pauli-moment/1"`.
+        kernel: Versioned name of the routine that computes the masses and
+            the moment, such as `"pow2-mass-pauli-moment/1"`.
         complete_mass: Computed sum of squared amplitude magnitudes over the
             full saved state, including all ``populations[0]`` amplitudes.
         success_mass: Success-only mass ``p_alg``, computed as the sum of squared
@@ -581,7 +602,9 @@ class LCHSProjectedMoments(Record):
 class LCHSGroupMoments(Record):
     """Shot counts and weighted moments of one sampled measurement setting of an LCHS run.
 
-    `LCHSAnalysis.groups` holds one per setting.
+    `LCHSAnalysis.groups` holds one per [setting](../../glossary.md#setting).
+    The mass setting is the unrotated setting whose `population` is
+    `physical_prefix`.
 
     Attributes:
         name: Setting name.
@@ -619,20 +642,25 @@ class LCHSGroupMoments(Record):
 
 
 class LCHSPairEstimate(Record):
-    """Raw estimates and covering intervals of a sampled-pair LCHS run, in the physical frame.
+    """Raw estimates and covering intervals of the physical quadratic form and norm squared of a sampled-pair LCHS run.
 
     `LCHSAnalysis.pair_estimate` holds it. Q is the physical quadratic form
-    u(T)^dagger O u(T) and N the physical norm squared ||u(T)||**2. The raw
-    estimates are the equal-weight means of the row means of the signed
-    pair scores, so N_hat can be negative. With probability at least
-    1 - (sum of the failure shares), every requested quantity lies within
-    its radius of its raw estimate, the radius being the Hoeffding radius of
-    the B row means plus the deterministic bias bound
+    `u(T)^dagger O u(T)` and N the physical norm squared `||u(T)||**2`. The
+    raw estimates are the equal-weight means of the row means of the signed
+    pair scores, so N_hat can be negative. Each nonempty row is divided by
+    its own returned shot count. If a row has no shots, the raw estimates
+    describe only the observed subset.
+
+    When every row returns all requested shots, with probability at least
+    1 - (sum of the failure shares), every quantity with a covering radius
+    lies within that radius of its raw estimate. This
+    radius is the Hoeffding radius of the B row means plus the deterministic
+    bias bound
     ([derivation](../../algorithms/lchs_derivations.md#sampled-branch-pairs)).
-    These radii are
-    binary64 evaluations of exact-real bounds. No enclosure of the rounding
-    of the scores, their sums or the radii themselves is established, and
-    the reported endpoints are not outward rounded.
+
+    These radii are binary64 evaluations of exact-real bounds. No enclosure
+    of the rounding of the scores, their sums or the radii themselves is
+    established, and the reported endpoints are not outward rounded.
 
     Attributes:
         quadratic_form: Raw Q_hat, or None without an observable or when
@@ -648,7 +676,7 @@ class LCHSPairEstimate(Record):
             quantity, an equal share of the accuracy request's `1 - confidence`
             or, without that request, of `SampledPairs.fail_prob`.
         ratio_interval: Interval of Q/N over the jointly covered rectangle,
-            given only when N_hat - radius_n > 0, else None.
+            given only when N_hat - radius_n > 0, and None otherwise.
         norm_interval: The covering interval of N intersected with N >= 0,
             which leaves the raw N_hat unchanged, or None.
         qualification: Scope and numerical status of these values.
@@ -672,33 +700,39 @@ class LCHSPairEstimate(Record):
 class LCHSPairProgress(Record):
     """Raw sums of the measured rows of a sampled-pair LCHS Run, which may still lack rows.
 
-    `sampled_pair_progress` returns it from a Run's saved data and changes
-    nothing. It is not a Result and holds no estimate, confidence radius,
-    ratio or normalized value: those need the complete predeclared rows,
-    and rows lost to failed or outcome-dependent acquisitions are not a
-    random sample of the rows. Scores are in the scaled frame of the row
-    table, so a physical sum of scores is the scaled sum times g**2 and a
-    sum of squares or products the scaled one times g**4, for the weight
-    frame g = ``moments.scale``. Once a continued Run has measured every
-    row, ``moments`` equals the moments of the complete analysis.
+    `sampled_pair_progress` returns it from the saved data of a
+    [Run](../../glossary.md#run) and changes nothing. Once a continued Run
+    has measured every row, `moments` equals the moments of the complete
+    analysis.
+
+    This progress view reports sums over fully measured rows. The final
+    [Result](../../glossary.md#result) gives descriptive estimates over
+    all nonempty rows. Rows lost to outcome-dependent measurements can
+    bias those estimates.
+
+    Scores are stored in the binary scale of the row table, with scale
+    factor g = `moments.scale`. A physical sum of scores is the scaled sum
+    times `g**2`, and a physical sum of squares or products is the scaled
+    one times `g**4`.
 
     Attributes:
         plan_id: Content hash of the Run's Plan.
-        run_id: Identity of the Run.
-        clusters: Rows B of the Plan.
+        run_id: Identifier of the Run.
+        clusters: Number B of rows of the Plan.
         repeats: Shots m of every row.
         completed_rows: Sorted indices of the rows whose m shots all
             returned.
-        missing_rows: Sorted indices of the other rows, which a
-            continuation acquires.
+        missing_rows: Sorted indices of the rows outside `completed_rows`.
+            A continued Run measures rows without a finished attempt.
         row_sums: One row per completed row, in the order of
-            ``completed_rows``: the sums over its m shots of Z_Q, Z_N,
-            Z_Q**2, Z_N**2 and Z_Q*Z_N.
+            `completed_rows`, holding the sums over its m shots of `Z_Q`,
+            `Z_N`, `Z_Q**2`, `Z_N**2` and `Z_Q*Z_N`.
         moments: Signed sums and joint moments of the completed rows,
             `sampled_moments.LCHSPairMoments`.
         returned_shots: Shots returned in the Run, counted over every
             measured row.
-        status: ``"complete"`` when no row is missing, else ``"incomplete"``.
+        status: `"complete"` when no row is missing, and `"incomplete"`
+            otherwise.
     """
 
     plan_id: ContentID
@@ -717,42 +751,56 @@ class LCHSAnalysis(Result):
     """Solution or requested output of `du/dt = -A u + b` from an `LCHS` run.
 
     [`solve`][nwqlib.scientist.solve] returns it for an `LCHS` method, and
-    `load_result` reopens a saved one. For the default `Solution` output the
-    answer is `solution`, the physical solution u(T) in the original
-    coordinates, with its norm and phase, in the problem's `unit`. A
-    `StateVector` output is in `state_vector`. `NormSquared`,
-    `QuadraticForm` and `NormalizedExpectation` give the scalar `value`, and
-    `Samples` gives `samples`. Counts do not recover a complex vector. When
-    the output cannot be recovered, `unavailable` gives the reason, for
-    example a normalized output at zero physical mass. `print(result)`
-    shows the value with the construction tolerance and the kernel bounds
-    and, where they apply, a nonzero Pauli pruning bound and the phase
-    residuals and target of a shared QSP route, each labeled as not a total
-    error bound. `result.analyze()` takes no
-    settings. The fields below are read-only. The fields of
+    `load_result` reopens a saved one. The answer is in the field that
+    matches the requested output:
+
+    - For the default `Solution` output, `solution` is the physical
+      solution u(T) in the original coordinates, with its norm and phase, in
+      the problem's `unit`.
+    - A `StateVector` output is in `state_vector`.
+    - `NormSquared`, `QuadraticForm` and `NormalizedExpectation` give the
+      scalar `value`.
+    - `Samples` gives `samples`. Counts do not recover a complex vector.
+
+    When the output cannot be recovered, `unavailable` gives the reason, for
+    example a normalized output at zero physical mass. `result.analyze()`
+    takes no settings. The fields below are read-only. The fields of
     [`Result`][nwqlib.core.analysis.Result] are present too.
 
-    The kernel-integral and k-quadrature bounds are facts of the Plan
+    `print(result)` shows the value with the construction tolerance and the
+    kernel bounds. Where they apply, it also shows a nonzero Pauli pruning
+    bound and the phase residuals and target of a shared QSP route
+    (`QSPBlockEncoding.route` `"shared_raw"` or `"shared_oaa"`). The
+    construction tolerance, the kernel bounds, the pruning bound and the
+    phase residuals and target are each labeled as not a total error bound.
+
+    The kernel-integral and k-quadrature bounds are stored in the
+    [error evidence](../../glossary.md#error-evidence) of the Plan
     (`result.plan.facts`), and a classical Result also carries them in
     `result.facts`. They are physical L2 bounds of error components, not a
     bound on the total error of the output. No reference solution is
     computed unless `result.verify` is called.
 
+    `submitted_shots`. For a coherent `QuadraticForm` or
+    `NormalizedExpectation`, `groups` gives the returned and selected shots
+    of each setting, and `result.plan.shots` is the request for each
+    setting.
+
     Attributes:
         value: Requested scalar of a `NormSquared`, `QuadraticForm` or
             `NormalizedExpectation` output, physical or unit-normalized as
-            that output defines it. `None` for vector and `Samples` outputs
-            and when unavailable. With
-            `LCHS(estimator="sampled_pairs")` it is the raw
-            sampled estimate: a NormSquared value can be negative, and a
-            NormalizedExpectation value is given only when the covering
-            interval of the norm squared is strictly positive
-            (`pair_estimate`).
+            that output defines it. It is `None` for vector and `Samples`
+            outputs and when unavailable. With
+            `LCHS(estimator="sampled_pairs")` it is the raw sampled estimate.
+            In that case a NormSquared value can be negative, and a
+            NormalizedExpectation value is the observed ratio for a
+            positive signed norm estimate and at least one shot from
+            every planned row. Its uncertainty can be unavailable.
         unavailable: Reason the requested output cannot be recovered, or
             `None`.
         norm_squared: Recovered physical norm squared `||u(T)||**2`, when
-            available. `None` for sampled pairs, whose signed raw estimate
-            is in `pair_estimate.norm_squared`.
+            available. It is `None` for sampled pairs, whose signed raw
+            estimate is in `pair_estimate.norm_squared`.
         physical_scale: Physical scale of the obtained vector, when
             representable.
         numerator: Observable value, the normalized ratio for a
@@ -764,25 +812,26 @@ class LCHSAnalysis(Result):
             Printing the result does not load the array, and `solution` and
             `state_vector` read it.
         applications: Numerical operator applications of the run, each with
-            its error-component facts.
+            the error evidence of its error components.
         submitted_shots: Shots requested from the backend for a finite-shot
             `Samples` or coherent `NormSquared` output, and over all rows of
-            sampled pairs. `None` for exact readout, when nothing is measured
-            (a `NormSquared` with no evolution takes its value from the input)
-            and for other outputs. For a coherent `QuadraticForm` or
-            `NormalizedExpectation`, `groups` gives the returned and selected
-            shots of each setting, and `result.plan.shots` is the request for
-            each setting.
-        returned_shots: Shots the backend returned for the same outputs,
-            before postselection on the physical coordinates. It is at most
+            sampled pairs. The value is `None` for exact readout, when
+            nothing is measured (a `NormSquared` with no evolution takes its
+            value from the input) and for other outputs. Exact readout is
+            readout without shot sampling, subject to numerical rounding.
+            See `submitted_shots` above.
+        returned_shots: Shots the backend returned for the outputs that
+            `submitted_shots` covers, before postselection on the physical
+            coordinates. It is at most
             `submitted_shots`, and smaller when the backend returned only part
-            of the request. `None` for the same outputs as `submitted_shots`.
+            of the request. It is `None` for the same outputs as
+            `submitted_shots`.
         selected_shots: Returned shots kept for the physical output: for
             `Samples` the sum of the sample counts, for a coherent
             `NormSquared` the shots whose success qubits read zero and whose
             coordinate lies inside the problem's dimension, and for sampled
-            pairs the shots of the completed rows. `None` for the same outputs
-            as `submitted_shots`.
+            pairs all returned shots used for the observed row means. It is `None` for the same
+            outputs as `submitted_shots`.
         samples: For a `Samples` output, the distinct original-coordinate
             indices (`samples.indices`, increasing, padding coordinates
             excluded) and their positive counts (`samples.counts`), both
@@ -793,7 +842,7 @@ class LCHSAnalysis(Result):
         groups: Weighted moments of each sampled measurement setting, with
             its Pauli labels, basis, returned shots and postselected shots.
         pair_moments: For sampled pairs, the signed sums and joint moments
-            of the pair scores over the completed rows, in the binary frame
+            of the pair scores over the completed rows, in the binary scale
             of the row table.
         pair_estimate: For sampled pairs, the raw physical estimates, their
             radii, failure shares and the normalized interval.
@@ -897,6 +946,11 @@ class LCHSAnalysis(Result):
                                  f"raw Q_hat={self._scalar_text(estimate.quadratic_form)} "
                                  f"(radius {self._scalar_text(estimate.radius_q)}); radii are Hoeffding plus bias "
                                  "for the complete row table")
+                    if self.returned_shots != self.submitted_shots:
+                        lines.append(f"Observed row means use {self.returned_shots} of {self.submitted_shots} shots. "
+                                     "The fixed-design confidence interval is unavailable.")
+                    if kind == "normalized_expectation" and self.value is not None and estimate.ratio_interval is None:
+                        lines.append("Empirical ratio only. The normalized expectation has no covering interval.")
                 if rec.classical_work:
                     work = dict(rec.classical_work)
                     lines.append(f"Classical work proxy: {work['size_units']}; vector rotations={work.get('vector_rotations',0)}; matrix-power products={work.get('matrix_power_products',0)}")

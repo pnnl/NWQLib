@@ -39,10 +39,12 @@ class RefinementOption(Record):
 class RefinementReceipt(Record):
     """Record of one bound computation: what it read and how much exact arithmetic it did.
 
-    `OperatorFactReport.receipts` holds one per computation. The byte counts
-    are logical sizes, not process memory, and `scalar_operations` is a
-    count derived from the data, not measured CPU time. The fields below are
-    read-only.
+    `OperatorFactReport.receipts` holds one per computation. The fields
+    below are read-only.
+
+    The byte counts are logical sizes, not process memory.
+    `scalar_operations` is a count derived from the data, not measured CPU
+    time.
 
     Attributes:
         acquisition_id: Random identifier of this computation. Repeating a
@@ -50,7 +52,7 @@ class RefinementReceipt(Record):
             the earlier one.
         manifest: Manifest of the operator that was read.
         unit: Unit of the operator's values.
-        scope: Scope of the resulting bounds.
+        scope: [`Scope`][nwqlib.core.records.Scope] of the resulting bounds.
         operation: The computation that ran.
         input_entries: Pauli terms or stored entries read.
         input_bytes: Bytes of the Pauli labels or compressed arrays read.
@@ -115,7 +117,7 @@ class OperatorFactReport(Record):
     Attributes:
         manifest: Manifest of the operator the bounds describe.
         unit: Unit of the operator's values.
-        scope: Scope of the bounds.
+        scope: [`Scope`][nwqlib.core.records.Scope] of the bounds.
         facts: One `FramedFact` per quantity above.
         options: Computations available for this operator, empty when none
             applies.
@@ -360,6 +362,7 @@ def refine_operator_facts(operator, *, unit: Unit, scope: Scope, max_bytes=None,
     bounds hold for the stored operator without rounding error. They bound
     the operator, not the total error of a computed result. No
     matrix-vector product, eigensolver, backend or dense conversion runs.
+
     With empty `refinements` the report is built from metadata only.
     Passing `previous` keeps its bounds and records, and a computation run
     again gets a new record.
@@ -367,7 +370,7 @@ def refine_operator_facts(operator, *, unit: Unit, scope: Scope, max_bytes=None,
     Args:
         operator (OperatorInput): The operator.
         unit (Unit): Unit of the operator's values.
-        scope (Scope): Scope of the bounds.
+        scope (Scope): [`Scope`][nwqlib.core.records.Scope] of the bounds.
         max_bytes (int | None): Limit on the bytes read and the exact integers kept
             alive, checked before each computation. Default `None`, the physical
             memory of this computer.

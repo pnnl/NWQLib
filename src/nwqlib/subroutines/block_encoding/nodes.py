@@ -130,10 +130,18 @@ from nwqlib.subroutines.block_encoding.core import (
 class UniformNodeRecipe:
     """One way to encode the uniform nodes ``k_j = h j`` as a diagonal, described without building a circuit.
 
+    `alpha`. The block is `diag(v)/alpha`, where `v` is the node value on a
+    physical label and the completion on padding. The completion of a
+    recipe is its choice of values on the labels without a node.
+
     Attributes:
-        kind: `"rotation_table"`, `"comparator"`, `"twos_complement_pauli"` or
-            `"signed_magnitude_pauli"` (module docstring).
-        half_width: J, the number of positive nodes; `j` runs over `-J..J`.
+        kind: The recipe, `"rotation_table"`, `"comparator"`,
+            `"twos_complement_pauli"` or `"signed_magnitude_pauli"`. The
+            guide section
+            [Node encodings](../../algorithms/lchs_derivations.md#node-encodings)
+            defines each recipe.
+        half_width: J, the number of positive nodes. The index `j` runs over
+            `-J..J`.
         spacing: h, the node spacing in the units of k.
         mapping: Label mapping of the address register, `"twos_complement"`
             or `"signed_magnitude"`.
@@ -142,19 +150,23 @@ class UniformNodeRecipe:
         encoding_ancillas: Signal and work qubits that start and end in
             zero on the encoded block.
         alpha: Encoding normalization `h N` in the units of k, rounded to
-            the nearest binary64 value, with N the completion extent: J for
-            the rotation table and the comparator, `2**p` for the
-            two's-complement and `2**p - 1` for the signed-magnitude Pauli
-            recipe, with `p = r - 1`. The block is `diag(v)/alpha`, where `v` is the node value
-            on a physical label and the completion on padding.
+            the nearest binary64 value. With `p = r - 1`, N depends on
+            `kind` and bounds `|j|` over the completion as well:
+
+            - J for the rotation table and the comparator
+            - `2**p` for the two's-complement Pauli recipe
+            - `2**p - 1` for the signed-magnitude Pauli recipe
+
+            See `alpha` above.
         physical_radius: R = hJ, the largest physical node magnitude, rounded
             to the nearest binary64 value.
         pauli_terms: Number of Pauli terms for the two Pauli recipes, else 0.
         query_census: CX counts of the forward, adjoint, controlled (one
             control) and controlled-adjoint queries that
-            `build_uniform_node_query` builds from this recipe, of the
-            never-controlled shell and of the core, the work qubits and the
-            reflections (none).
+            `build_uniform_node_query` builds from this recipe. It also
+            holds the CX counts of the never-controlled shell and of the
+            core, the number of work qubits and the number of reflections
+            (none).
         plan: The multiplexed-Pauli `BlockEncodingPlan` of the integer
             diagonal for the two Pauli recipes, else None.
     """
@@ -276,7 +288,7 @@ def angle_table_cx(address_qubits: int, num_controls: int) -> int:
         \[C_{\rm table}(k)=U(r+k)+M(k).\]
 
     The same circuit serves a `DiagonalTable` query and the
-    ``"rotation_table"`` node recipe (M7.3 of the M7 mathematics handoff).
+    ``"rotation_table"`` node recipe.
     Reversal has the same count, and open controls add only X gates.
 
     Raises:
@@ -298,7 +310,7 @@ def uniform_node_query_cx(recipe: UniformNodeRecipe, num_controls: int) -> int |
       comparisons, ``2 C_Uni(J) + 2(16p + 1)`` with ``p = r - 1``, and the
       ``J = 1`` builder has no shell. The core K is a phase flip on the sign
       plus the k controls and an X on the signal controlled by the test bit
-      plus those controls, so (M7.4)
+      plus those controls, so
 
           \[C_{\rm cmp}(k)=C_{\rm shell}+M(k+1)+M(k).\]
 
@@ -443,26 +455,33 @@ def uniform_node_recipes(half_width: int, spacing: float, *, max_bytes: int | No
     The recipes are `"rotation_table"`, `"comparator"`,
     `"twos_complement_pauli"` and `"signed_magnitude_pauli"`.
     [Node encodings](../../algorithms/lchs_derivations.md#node-encodings)
-    gives their formulas, label mappings and completions. Each record holds the
-    address width, the work qubits, the normalization `alpha` (which can
-    exceed the physical radius `hJ`) and the CX counts of one query with
-    and without one control. The counts are exact for the multiplexors and
-    comparisons and use the slot bounds of PREP trees and of a uniform
-    superposition whose count is not a power of two. A caller compares them
-    with its own query counts and builds only the selected recipe with
-    `build_uniform_node_query`.
+    gives their formulas, label mappings and completions.
+
+    Each record holds the address width, the work qubits, the normalization
+    `alpha` (which can exceed the physical radius `hJ`) and the CX counts of
+    one query with and without one control. The counts are exact for the
+    multiplexors and comparisons. They use the
+    [slot](../../glossary.md#slot) bounds of PREP trees and of a uniform
+    superposition whose count is not a power of two.
+
+    A caller compares the counts with its own query counts and builds only
+    the selected recipe with `build_uniform_node_query`.
 
     The rotation table and the comparator are always returned, in that
-    order; their normalization is the physical radius. A Pauli recipe
-    follows when it is available: its normalization `h N` is a finite
-    binary64 value, its integer plan has the exact binary64 coefficients of
-    those Pauli forms (`p <= 1023` for the two's-complement recipe,
-    `p <= 53` for the signed-magnitude one, `p = J.bit_length()`). The limits
-    never remove a recipe: a Pauli plan that exceeds them raises. The work is
-    O(log J) plus planning the Pauli encodings of about log2(J) terms on r
-    qubits. Each plan keeps the `m(r + 16)` bytes of its m terms in the
-    returned recipe and is planned with the arrays and work that
-    `plan_block_encoding` checks for a Pauli decomposition.
+    order. Their normalization is the physical radius. A Pauli recipe
+    follows when it is available, that is, when both of these hold:
+
+    - its normalization `h N` is a finite binary64 value
+    - its integer plan has the exact binary64 coefficients of those Pauli
+      forms (`p <= 1023` for the two's-complement recipe, `p <= 53` for the
+      signed-magnitude one, `p = J.bit_length()`)
+
+    The limits never remove a recipe. A Pauli plan that exceeds them raises.
+
+    The work is O(log J) plus planning the Pauli encodings of about log2(J)
+    terms on r address qubits. Each plan keeps the `m(r + 16)` bytes of its
+    m terms in the returned recipe. It is planned with the arrays and work
+    that `plan_block_encoding` checks for a Pauli decomposition.
 
     Args:
         half_width (int): J, at least 1.
@@ -477,10 +496,13 @@ def uniform_node_recipes(half_width: int, spacing: float, *, max_bytes: int | No
             the order above.
 
     Raises:
-        ValueError: If `half_width` is not a positive integer, `spacing` is
-            not finite and positive, `hJ` exceeds the binary64 range, a
-            limit is neither None nor a positive integer, or a Pauli plan
-            exceeds a limit.
+        ValueError: If any of these holds:
+
+            - `half_width` is not a positive integer.
+            - `spacing` is not finite and positive.
+            - `hJ` exceeds the binary64 range.
+            - A limit is neither None nor a positive integer.
+            - A Pauli plan exceeds a limit.
     """
     J = integer(half_width, "half_width", 1)
     h = finite_real(spacing, "spacing")
@@ -553,9 +575,10 @@ def uniform_node_labels(recipe: UniformNodeRecipe, *, max_bytes: int | None = No
                         max_work: int | None = None) -> np.ndarray:
     """Return the address label of each physical node `j = -J, ..., J`, in that order.
 
-    Two's complement gives `j mod 2**r`; signed magnitude gives
-    `|j| + 2**p [j < 0]`. The outer coefficient PREP places the amplitude
-    of node j on this label.
+    With r = `recipe.address_qubits` and `p = r - 1`, two's complement
+    gives `j mod 2**r`, and signed magnitude gives `|j| + 2**p [j < 0]`.
+    The outer coefficient PREP places the amplitude of node j on this
+    label.
 
     Args:
         recipe (UniformNodeRecipe): A recipe from `uniform_node_recipes`.
@@ -598,9 +621,15 @@ def uniform_node_values(recipe: UniformNodeRecipe, *, max_bytes: int | None = No
     """Return the encoded diagonal on every address label in the units of k: `h j` on physical labels, the completion elsewhere.
 
     The block of the recipe's circuit is this array divided by `alpha`. The
-    completions are 0 for the rotation table, `h (-1)^sign min(|j|, J)` for
-    the comparator and `h j` over the whole label range for the two Pauli
-    recipes. The array has `2**r` entries, about four times the node count.
+    completions are:
+
+    - 0 for the rotation table
+    - `h (-1)^sign min(|j|, J)` for the comparator
+    - `h j` over the whole label range for the two Pauli recipes
+
+    For half-width J, the grid has `2*J + 1` physical nodes. The array has
+    `2**recipe.address_qubits` entries, the smallest power of two that fits
+    all the nodes.
 
     Args:
         recipe (UniformNodeRecipe): A recipe from `uniform_node_recipes`.
@@ -693,12 +722,15 @@ def build_diagonal_table_query(values, normalization: float, *, num_controls: in
 
     The gate is `D = (+)_nu R_Y(theta_nu) Z` with the stored angles
     `theta_nu = fl(2 arccos fl(v_nu/lambda))` on one signal qubit,
-    multiplexed by the address register; values beyond `len(values)` up to
-    the next power of two are 0. D is a full involution and its block with
-    the signal in zero is `diag(cos(theta/2))`, which differs from
-    `v / lambda` by the residual that `build_diagonal_table_encoding`
-    reports. Controls are added to every gate, since the table has no
-    uncontrolled shell.
+    multiplexed by the address register. Values beyond `len(values)` up to
+    the next power of two are 0.
+
+    D is a full involution, and its block with the signal in zero is
+    `diag(cos(theta/2))`. This block differs from `v / lambda` by the
+    residual that `build_diagonal_table_encoding` reports.
+
+    Controls are added to every gate, since the table has no uncontrolled
+    shell.
 
     Args:
         values (np.ndarray | list | tuple): Real diagonal `v` in its physical
@@ -723,9 +755,12 @@ def build_diagonal_table_query(values, normalization: float, *, num_controls: in
 
     Raises:
         TypeError: If `values` is not an ndarray, list or tuple of numbers.
-        ValueError: For values that are empty, complex, not finite or above
-            `normalization` in magnitude, a control state that does not fit,
-            or a table that exceeds the limits.
+        ValueError: For any of these:
+
+            - values that are empty, complex, not finite or above
+              `normalization` in magnitude
+            - a control state that does not fit
+            - a table that exceeds the limits
     """
     from nwqlib.subroutines.qiskit_compat import inverse_realized_gate
 
@@ -741,14 +776,17 @@ def build_diagonal_table_encoding(values, normalization: float, *, max_bytes: in
 
     The circuit is that of `build_diagonal_table_query` without controls,
     with the signal as its one ancilla and the address register as its
-    system register. Its `alpha` is `normalization`. Its `error_bound` is
-    the target residual `max |v - lambda cos(theta/2)|` over the given
-    values `v` (0 on padding) and the stored angles `theta`, evaluated in
-    binary64 and rounded up one step; it contains the rounding of the
-    division and of the angles, and it is a numerical estimate, not an
-    enclosure. The metadata records the three structural facts (Hermitian
-    target and block, and a full involution) and, under
-    `"error_bound_evidence"`, what the error bound covers.
+    system register. Its `alpha` is `normalization`.
+
+    Its `error_bound` is the target residual `max |v - lambda cos(theta/2)|`
+    over the given values `v` (0 on padding) and the stored angles `theta`,
+    evaluated in binary64 and rounded up one step. It contains the rounding
+    of the division and of the angles, and it is a numerical estimate, not
+    an enclosure.
+
+    The metadata records the three structural facts (Hermitian target and
+    block, and a full involution) and, under `"error_bound_evidence"`, what
+    the error bound covers.
 
     Args:
         values (np.ndarray | list | tuple): Real diagonal `v` in its physical
@@ -886,18 +924,37 @@ def build_uniform_node_query(recipe: UniformNodeRecipe, *, num_controls: int = 0
                              max_bytes: int | None = None, max_work: int | None = None):
     """Build one query of a uniform-node recipe, with optional controls, as a gate.
 
-    The rotation table is the angle table of `uniform_node_values(recipe)`
-    and `recipe.alpha`, built like `build_diagonal_table_query`. The
-    comparator `B^dagger K B` controls only the involution K, never its
-    uniform superposition or comparison B
-    ([definition](../../algorithms/lchs_derivations.md#node-encodings)). The
-    two Pauli recipes use
-    [`build_block_encoding_query`][nwqlib.subroutines.block_encoding.build_block_encoding_query]
-    of their plan, which controls only SELECT. The block of the query with
-    every ancilla zero and the controls active is
-    `uniform_node_values(recipe) / recipe.alpha`, up to the error bound that
-    `build_uniform_node_encoding` reports, and the inactive control branch
+    The block of the query with every ancilla zero and the controls active
+    is `uniform_node_values(recipe) / recipe.alpha`, up to the error bound
+    that `build_uniform_node_encoding` reports. The inactive control branch
     is the identity on all qubits.
+
+    The construction depends on the recipe:
+
+    - The rotation table is the angle table of
+      `uniform_node_values(recipe)` and `recipe.alpha`, built like
+      `build_diagonal_table_query`.
+    - The comparator `B^dagger K B` controls only the involution K, never
+      its uniform superposition or comparison B
+      ([definition](../../algorithms/lchs_derivations.md#node-encodings)).
+    - The two Pauli recipes use
+      [`build_block_encoding_query`][nwqlib.subroutines.block_encoding.build_block_encoding_query]
+      of their plan, which controls only SELECT.
+
+    `max_bytes`. With r = `recipe.address_qubits`,
+    J = `recipe.half_width` and k = `num_controls`, the known arrays are:
+
+    - the node grid and the table over `2**(r + k)` entries for the
+      rotation table
+    - a few lists of O(log J + k) entries for the comparator
+    - for the Pauli recipes, the terms of the stored plan plus four times
+      the bytes of one copy of the query tables: the tables, their gate
+      copy and the copies Qiskit keeps of the built, reversed and
+      zero-support one-qubit matrices, as `build_block_encoding_query`
+      counts them
+
+    A Pauli recipe's plan is an involution, so its adjoint query is the
+    forward query and needs the same bytes.
 
     Args:
         recipe (UniformNodeRecipe): A recipe from `uniform_node_recipes`.
@@ -906,16 +963,8 @@ def build_uniform_node_query(recipe: UniformNodeRecipe, *, num_controls: int = 0
         adjoint (bool): Default `False`. Build the adjoint, the reversed
             circuit.
         max_bytes (int | None): Default `None`, the physical memory.
-            Limit on the known arrays: the node grid and the table over
-            `2**(r + k)` entries for the rotation table, a few lists of
-            O(log J + k) entries for the comparator, and for the Pauli
-            recipes the terms of the stored plan plus four times the bytes of one copy
-            of the query tables: the tables, their gate copy and the copies
-            Qiskit keeps of the realized, reversed and zero-support one-qubit
-            matrices, as `build_block_encoding_query` counts them. A Pauli
-            recipe's plan is an involution, so its adjoint query is the
-            forward query and needs the same bytes. All are checked before
-            anything is built.
+            Limit on the known arrays. All are checked before anything is
+            built. See `max_bytes` above.
         max_work (int | None): Default `None`, no limit. Limit on the construction
             work.
 
@@ -936,8 +985,8 @@ def build_uniform_node_encoding(recipe: UniformNodeRecipe, *, max_bytes: int | N
                                 max_work: int | None = None) -> BlockEncoding:
     """Build the uncontrolled circuit of a uniform-node recipe as a block encoding of `h j`.
 
-    The ancillas are the recipe's signal and work qubits (or the Pauli
-    address register) and the system register is the node address. The
+    The ancillas are the recipe's signal and work qubits, or the Pauli
+    address register. The system register is the node address. The
     `alpha` is `recipe.alpha`. The target is `h j` on the physical labels
     and the recipe's completion on padding, and the error bound covers
     what the stored data change in it:
@@ -945,17 +994,17 @@ def build_uniform_node_encoding(recipe: UniformNodeRecipe, *, max_bytes: int | N
     * rotation table: the target residual
       `max |v - alpha cos(theta/2)|` of the stored angles, as for
       `build_diagonal_table_encoding`, over the binary64 values
-      `v = fl(h j)`, whose own rounding is not included; a numerical
-      estimate, not an enclosure.
-    * comparator and Pauli recipes: `|h N - alpha|` for the extent N of
+      `v = fl(h j)`, whose own rounding is not included. This residual is a
+      numerical estimate, not an enclosure.
+    * comparator and Pauli recipes: `|h N - alpha|` for the N of
       `UniformNodeRecipe.alpha`, the effect of rounding `h N` on the exact
       block `j / N` of the ideal circuit, computed exactly and rounded up.
 
-    Gate synthesis and the rounding of gate parameters are not included.
-    The metadata records the recipe kind, the mapping, the physical radius,
-    the query census of `build_uniform_node_query`, what the error bound
-    covers (`"error_bound_evidence"`) and the three structural facts, all
-    True.
+    The error bound does not include gate synthesis or the rounding of gate
+    parameters. The metadata records the recipe kind, the mapping, the
+    physical radius, the query counts of `build_uniform_node_query`,
+    what the error bound covers (`"error_bound_evidence"`) and the three
+    structural facts, all True.
 
     Args:
         recipe (UniformNodeRecipe): A recipe from `uniform_node_recipes`.

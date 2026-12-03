@@ -33,18 +33,43 @@ class _ConstructorContext:
     reports them again, while the shared cache of static definitions keeps
     its gates. Only a constructor of a block with arguments may therefore
     report copies. A standalone construction calls ``commit`` at once.
+
+    A constructor whose calls or gates depend on data that the Method keeps
+    in its context, such as the synthesized phases of a QLS phase pass,
+    reports that data's identity with ``report_evidence``. The construction's
+    ``LogicalCircuit.evidence`` lists the identities in report order, and a
+    Run's preparation record keeps them, so analysis can name the data that
+    produced each observation. Such data counts as evidence once a
+    preparation record that names it is committed, and the live context is
+    then only an index of it. ``committed`` gives the constructor what the
+    Run committed, so a constructor that finds no entry in the index reads
+    the committed data again instead of computing different data.
     """
 
-    __slots__ = ("_get", "owner", "copied_work", "_commits")
+    __slots__ = ("_get", "owner", "copied_work", "_commits", "evidence", "_committed")
 
-    def __init__(self, get, commits=None):
+    def __init__(self, get, commits=None, committed=None):
         self._get = get
         self.owner = object()
         self.copied_work = 0
         self._commits = commits
+        self.evidence = []
+        self._committed = committed
 
     def __call__(self, factory, **options):
         return self._get(factory, **options)
+
+    def committed(self):
+        """Return ``(saved, files, evidence)``, the Method data and evidence as the Run last committed them.
+
+        ``saved`` is the Method context as the Method's ``save_run_context``
+        wrote it to the Run's folder at the last commit, and ``files`` reads
+        the files it names. Both are None for a Run without a folder and for
+        a standalone construction. ``evidence`` holds the identities that
+        the Run's committed preparation records name (``report_evidence``),
+        empty for a standalone construction.
+        """
+        return (None, None, frozenset()) if self._committed is None else self._committed()
 
     def report_copies(self, count, commit, withdraw):
         """Add ``count`` copied instructions to this construction's work and register ``commit`` and ``withdraw``."""
@@ -53,6 +78,13 @@ class _ConstructorContext:
             commit()
         else:
             self._commits.append((commit, withdraw))
+
+    def report_evidence(self, identity):
+        """Record, once, that this construction used the Method data named ``identity``."""
+        if not isinstance(identity, str) or not identity:
+            raise ValueError("construction evidence is named by a nonempty string")
+        if identity not in self.evidence:
+            self.evidence.append(identity)
 
 
 def _local_method_context():
@@ -70,11 +102,18 @@ def _local_method_context():
 
 @dataclass(frozen=True)
 class LogicalCircuit:
-    """A Qiskit circuit built from a selected construction, with its register and measurement layouts, before compilation.
+    """A Qiskit circuit built from a `SelectedConstruction`, with its register and measurement layouts, before compilation.
 
     [`lower_qiskit`][nwqlib.blocks.lowering.lower_qiskit] returns it. The fields
-    below are read-only. Bit and qubit indices are little-endian, index 0 being
+    below are read-only. Bit and qubit indices are little-endian, with index 0
     the least significant.
+
+    `construction_work`. The copied instructions are those that constructors
+    report (``_ConstructorContext.report_copies``), at present the definitions
+    of multi-controlled RY gates that the ADAPT-GCiM ``"vacuum_restore"``
+    adjoints copy. An example of a definition with unknown construction work
+    is the controlled query of a supplied gate whose definition was not built
+    at planning.
 
     Attributes:
         construction_id: Content hash of the construction the circuit was built from.
@@ -85,17 +124,18 @@ class LogicalCircuit:
             not a gate count.
         construction_work: Sum of the size rules of the selected definitions,
             plus the instructions that constructors appended by copying
-            existing definitions while building this circuit
-            (``_ConstructorContext.report_copies``, at present the
-            definitions of multi-controlled RY gates that the ADAPT
-            ``"vacuum_restore"`` adjoints copy). It is not measured CPU work
-            or a limit. `None` when a selected definition reached by the
-            circuit has unknown construction work, such as the controlled
-            query of a supplied gate whose definition was not built at
-            planning.
+            existing definitions while building this circuit. It is not
+            measured CPU work or a limit. It is `None` when a selected
+            definition reached by the circuit has unknown construction work.
+            See `construction_work` above.
         defined_selections: Content hashes of the gate definitions used, base
             definitions included. Several calls with different arguments can share
             one definition.
+        evidence: Identifiers of the Method data that the construction of
+            the circuit used, such as the record of the phases that a QLS
+            (quantum linear system solver) phase pass was built with, in the
+            order the constructors reported them. Empty when no constructor
+            reported any.
     """
 
     construction_id: str
@@ -105,6 +145,7 @@ class LogicalCircuit:
     dynamic_visits: int
     construction_work: int | None
     defined_selections: tuple[str, ...]
+    evidence: tuple[str, ...] = ()
 
 
 class _NodeCount(NamedTuple):
@@ -193,6 +234,10 @@ class _Count:
             if stop >= counted.instructions:
                 return counted.lazy
             node = self.nodes[name]
+            if isinstance(node, BlockCall):
+                # A composite fixes the order of its children's calls only
+                # when its constructor runs, so its whole tree bytes count.
+                return counted.lazy
             if isinstance(node, Sequence):
                 total = 0
                 for child in node.children:
@@ -229,46 +274,106 @@ INSTRUCTION_BYTES = 256
 
 def lower_qiskit(construction: SelectedConstruction, *, blocks: tuple[SelectedBlock, ...],
                  max_bytes=None) -> LogicalCircuit:
-    """Build the Qiskit circuit of one experiment of a selected construction, after checking its memory.
+    """Build the Qiskit circuit of one experiment of a `SelectedConstruction`, after checking its memory.
 
     The construction must be one static experiment, a Program that
     describes exactly one circuit, for example from
     [`Program.select_experiment`][nwqlib.ir.records.Program.select_experiment].
-    It supports sequences, bound repeats, block calls, coherent regions,
-    allocation, release, computational measurement and reset. Reallocation and a
-    register lifetime split across jobs are not supported, and there is no
-    OpenQASM fallback. A counting pass first checks every reachable binding
+    The function reads the same Program and selected definitions as the
+    resource estimate, so the circuit and the estimate describe one
+    construction.
+
+    The supported Program nodes are:
+
+    - sequences, bound repeats and block calls
+    - coherent regions
+    - allocation and release
+    - computational measurement and reset
+
+    Reallocation and a register lifetime split across jobs are not supported,
+    and there is no OpenQASM fallback.
+
+    **Memory check.** A counting pass first checks every reachable binding
     and supported node and counts the repeats arithmetically. It also counts
     the instructions that the circuit will hold, one for each block call and
-    one for each register qubit of a measurement or reset, and checks 256
-    bytes for each against the memory limit, so an oversized or unbound
-    construction is rejected before any Qiskit register or gate is built. It reads the same Program and selected definitions
-    as the resource estimate, so the circuit and the estimate describe one
-    construction. Each block call is built by the `SelectedBlock` whose record
-    is the selection the Program names. A final measurement batch gives one
-    circuit, whatever its repetitions or observation kind, and running it is the
-    Run's task.
+    one for each register qubit of a measurement or reset. It checks 256 bytes
+    for each instruction against the memory limit, so an oversized or unbound
+    construction is rejected before any Qiskit register or gate is built.
+
+    Each block call is built by the `SelectedBlock` whose record is the
+    selected definition that the Program names. A final measurement batch
+    gives one circuit, whatever its repetitions or observation kind. Running
+    the circuit is the task of the [Run](../glossary.md#run).
 
     Args:
         construction (SelectedConstruction): The Program and its selected
             definitions.
-        blocks (tuple[SelectedBlock, ...]): The bound blocks of the reachable
-            selections, matched to them by their exact records.
+        blocks (tuple[SelectedBlock, ...]): The [bound](../glossary.md#binding)
+            blocks of the reachable selected definitions, matched to them by
+            their exact records.
         max_bytes (int | None): Default `None`, the physical memory of this
-            computer. Positive limit on the memory of the circuit's
-            instructions, counted as 256 bytes each before any Qiskit gate is built,
-            and of the exact syntheses of dense unitaries that controlling a
-            transformed block makes, checked before they start.
+            computer. Positive limit on two amounts of memory:
+
+            - the instructions of the circuit, counted as 256 bytes each
+              before any Qiskit gate is built
+            - the exact syntheses of dense unitaries made when a transformed
+              block is controlled, checked before they start
 
     Returns:
         circuit (LogicalCircuit): The circuit with its register and measurement layouts.
 
     Raises:
         ValueError: If `max_bytes` is invalid or exceeded, the root is not one static
-            experiment, a block is missing or does not match its selection, or a
-            node is outside the supported subset.
+            experiment, a block is missing or does not match its selected
+            definition, or a node is outside the supported subset.
     """
     return _lower_qiskit(construction, blocks=blocks, max_bytes=max_bytes)
+
+
+def _call_memory(block):
+    """Return ``((lazy, eager), native, unknown)`` of one call of a block that is not composite.
+
+    A direct state preparation gives its tree bytes, lazy when untransformed
+    and eager for a control or adjoint, and nothing else, because those bytes
+    estimate what the backend keeps for it. Another block gives its native
+    bytes, or ``unknown=True`` when it has no estimate.
+    """
+    declared = direct_preparation(block)
+    if declared is not None:
+        from nwqlib._optional import optional_import
+        optional_import("qiskit", extra="qiskit")
+        from nwqlib.subroutines.state_preparation.direct import direct_tree_bytes
+        qubits, transformed = declared
+        tree = direct_tree_bytes(qubits)
+        return ((0, tree) if transformed else (tree, 0)), 0, False
+    if block._native_bytes is None:
+        return (0, 0), 0, True
+    return (0, 0), block._native_bytes, False
+
+
+def _composite_parts(block, arguments=()):
+    """Yield the ``(block, arguments)`` pairs whose gates one call of ``block`` builds.
+
+    A block that is not composite builds its own gate. A composite builds
+    its children's gates instead (``SelectedDefinition.calls``). A child whose
+    parameters the composite's record fixes builds one gate for all its
+    calls. A child with a parameter that circuit building fixes call by call,
+    such as a rotation angle, can build one gate per call, so each of its
+    calls yields a distinct placeholder argument naming the composite, the
+    child and the call.
+    """
+    if not block._calls:
+        yield block, arguments
+        return
+    from nwqlib.ir.expressions import number
+    for index, (call, child) in enumerate(zip(block.record.calls, block._calls)):
+        fixed = {item.parameter: number(item.value) for item in call.arguments}
+        names = tuple(parameter.name for parameter in child.record.signature.parameters)
+        if set(names) <= fixed.keys():
+            yield child, tuple((name, fixed[name]) for name in names)
+        else:
+            for occurrence in range(call.count):
+                yield child, (("composite call", (block.record.content_id, index, occurrence)),)
 
 
 def _definition_closure(selected):
@@ -277,9 +382,11 @@ def _definition_closure(selected):
     ``selected`` holds ``(block, arguments)`` pairs. The key is what lowering
     caches each built gate under: a static gate by its content hash (arguments
     are empty) and a gate with parameters per argument values. A control or
-    adjoint adds its base, which lowering builds first.
+    adjoint adds its base, which lowering builds first. A composite adds its
+    children (``_composite_parts``) and not itself, since its calls are its
+    children's.
     """
-    closure, pending = {}, list(selected)
+    closure, pending = {}, [part for block, arguments in selected for part in _composite_parts(block, arguments)]
     while pending:
         block, arguments = pending.pop()
         key = block.record.content_id, arguments
@@ -314,6 +421,11 @@ def _count_definition(construction, *, blocks, admission=None, definition=None):
     estimate of what the backend keeps for it. Everything is computed from
     the cached body counts, so a huge Repeat costs one multiplication and
     nothing is unrolled.
+
+    A call of a composite block counts its children's calls at the
+    multiplicities of its record: one visit and one instruction each, their
+    work, tree bytes and native bytes multiplied the same way, and an
+    unknown call per child call without a memory estimate.
     """
     program = construction.program
     if admission is None:
@@ -386,21 +498,26 @@ def _count_definition(construction, *, blocks, admission=None, definition=None):
             if arguments and block._base is not None:
                 raise ValueError("parameterized control/adjoint requires its compact native selected implementation")
             selected[name] = block, arguments
-            work, instructions, first = record.construction_work, 1, name
-            declared = direct_preparation(block)
-            if declared is not None:
-                from nwqlib._optional import optional_import
-                optional_import("qiskit", extra="qiskit")
-                from nwqlib.subroutines.state_preparation.direct import direct_tree_bytes
-                qubits, transformed = declared
-                if transformed:
-                    eager = direct_tree_bytes(qubits)
-                else:
-                    lazy = direct_tree_bytes(qubits)
-            elif block._native_bytes is None:
-                unknown, unknown_first = 1, record.signature.name
+            first = name
+            if block._calls:
+                work = record.construction_work
+                for call, child in zip(record.calls, block._calls):
+                    tree, kept_child, unknown_child = _call_memory(child)
+                    work = known_sum(work, None if child.record.construction_work is None
+                                     else call.count * child.record.construction_work)
+                    visits += call.count
+                    instructions += call.count
+                    eager += call.count * tree[1]
+                    lazy += call.count * tree[0]
+                    kept += call.count * kept_child
+                    if unknown_child:
+                        unknown += call.count
+                        unknown_first = unknown_first or child.record.signature.name
             else:
-                kept = block._native_bytes
+                work, instructions = record.construction_work, 1
+                tree, kept, unknown = _call_memory(block)
+                lazy, eager = tree
+                unknown_first = record.signature.name if unknown else None
         elif isinstance(node, (Measure, Reset)):
             work = instructions = widths[node.wire]
             first = name if instructions else None
@@ -419,7 +536,7 @@ def _count_definition(construction, *, blocks, admission=None, definition=None):
 
 def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization_cache=None,
                   method_context=None, record_synthesis=None, definition=None, templates=None,
-                  receipt_commits=None, max_bytes=None, admission=None, counted=None):
+                  receipt_commits=None, committed=None, max_bytes=None, admission=None, counted=None):
     """Build the LogicalCircuit of a selected Program, optionally reusing a live Run's definition caches and method context.
 
     ``definition`` names the Program definition to lower, the Program's root by
@@ -446,7 +563,8 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     It also passes a list as ``receipt_commits``, which collects the
     ``(commit, withdraw)`` callbacks of copies that constructors report,
     for the Run to call when the preparation record is saved or when the
-    preparation ends without one. The Run passes no ``max_bytes``, so its
+    preparation ends without one, and its ``_committed_method_data`` as
+    ``committed`` (``_ConstructorContext.committed``). The Run passes no ``max_bytes``, so its
     lowerings are checked against the physical memory here, after its own
     check against the Method's limit (``_admit_circuit_memory``). A Run's preparation
     also passes ``admission``, the ready ``_Admission`` of this
@@ -454,6 +572,13 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     not checked again here, and ``counted``, the ``_count_definition`` of
     this definition that its direct preparation check made, so it is not
     counted again.
+
+    A call of a composite block appends its children's calls in the order
+    that its constructor returns, each child built by ``gate`` with the same
+    caches and checks as a call in the Program. Calls whose fixed arguments,
+    widths or numbers differ from the composite's record are refused, so the
+    circuit holds the instructions that the counting pass and the resource
+    estimate counted.
     """
     max_bytes = optional_limit(max_bytes, "max_bytes")
     start = construction.program.root if definition is None else definition
@@ -468,7 +593,8 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     # for selected transforms. A transformed law may conservatively include base
     # work too. This is a reservation, never an observed CPU or instruction count.
     closure = _definition_closure(selected.values())
-    if any(block._base is None and not callable(block._constructor) for block in closure.values()):
+    if any(block._base is None and not callable(block._constructor) for block in closure.values()) or any(
+            block._calls and not callable(block._constructor) for block, _ in selected.values()):
         raise ValueError("selected leaf has no bound native constructor")
     unique_work = known_sum(*(block.record.construction_work for block in closure.values()))
     # Detect unsupported repeated lifetimes compactly, without unrolling a Repeat.
@@ -521,7 +647,7 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     if method_context is None:
         method_context = _local_method_context()
     else:
-        method_context = _ConstructorContext(method_context, receipt_commits)
+        method_context = _ConstructorContext(method_context, receipt_commits, committed)
 
     def admit_control(base, name):
         """Check, before they start, the memory of the exact syntheses that controlling ``base`` makes and of Qiskit's control of them, and record their work.
@@ -590,6 +716,44 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     realized = {}
     emitted_empty = set()
 
+    def expand(name, block, arguments):
+        """Return the ``(gate, local qubits)`` calls of one composite call, checked against its record.
+
+        The constructor gives ``(index, arguments, qubits)`` per child call
+        (``SelectedBlock.bind``). Each call must pass the child's parameters
+        in signature order with the values that the record fixes, act on as
+        many distinct composite qubits as the child's ports hold, and the
+        number of calls of each child must equal its declared count. A
+        refusal comes before the circuit receives any of these calls.
+        """
+        from nwqlib.ir.expressions import number
+        calls, children = block.record.calls, block._calls
+        width = sum(port.width for port in block.record.signature.quantum)
+        fixed = [{item.parameter: number(item.value) for item in call.arguments} for call in calls]
+        emitted, result = [0] * len(calls), []
+        for index, values, qubits in block._constructor(block, arguments, method_context):
+            if type(index) is not int or not 0 <= index < len(calls):
+                raise ValueError(f"composite {name!r} called a child that its record does not list")
+            child, values, qubits = children[index], tuple(values), tuple(qubits)
+            given = dict(values)
+            if (tuple(key for key, _ in values) != tuple(p.name for p in child.record.signature.parameters)
+                    or any(given[key] != value for key, value in fixed[index].items())):
+                raise ValueError(f"composite {name!r} called {child.record.signature.name!r} with arguments "
+                                 "other than those its record fixes")
+            if (len(qubits) != sum(port.width for port in child.record.signature.quantum)
+                    or len(set(qubits)) != len(qubits) or any(type(q) is not int or not 0 <= q < width
+                                                              for q in qubits)):
+                raise ValueError(f"composite {name!r} placed {child.record.signature.name!r} on invalid qubits")
+            emitted[index] += 1
+            if emitted[index] > calls[index].count:
+                raise ValueError(f"composite {name!r} called {child.record.signature.name!r} more often than "
+                                 f"the {calls[index].count} times its record declares")
+            result.append((gate(child, values), qubits))
+        if emitted != [call.count for call in calls]:
+            raise ValueError(f"composite {name!r} made {sum(emitted)} child calls, not the "
+                             f"{sum(call.count for call in calls)} its record declares")
+        return result
+
     def emit(name):
         """Append one node's instructions to the circuit in Program order.
 
@@ -601,7 +765,8 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
         registers in signature order, and a zero-width register contributes
         no qubits. A BlockCall node's gate is looked up once and kept in
         ``realized``, so a Repeat body appends the same gate without looking
-        up its selection again.
+        up its selection again. A composite call is expanded once
+        (``expand``) and its child calls are appended in order.
         """
         empty = not memo[name].instructions
         if empty:
@@ -618,10 +783,15 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
         elif isinstance(node, (CoherentRegion, MeasurementBatch)):
             emit(node.body)
         elif isinstance(node, BlockCall):
+            block, arguments = selected[name]
             if name not in realized:
-                realized[name] = gate(*selected[name])
+                realized[name] = expand(name, block, arguments) if block._calls else gate(block, arguments)
             wires = [qubit for port in node.ports for qubit in qregs.get(port.wire, ())]
-            circuit.append(realized[name], wires, copy=False)
+            if block._calls:
+                for child, qubits in realized[name]:
+                    circuit.append(child, [wires[q] for q in qubits], copy=False)
+            else:
+                circuit.append(realized[name], wires, copy=False)
         elif isinstance(node, Measure):
             circuit.measure(qregs[node.wire], cregs[node.result])
             measured_results.add(node.result)
@@ -637,4 +807,5 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
         tuple((name, tuple(circuit.find_bit(q).index for q in reg)) for name, reg in qregs.items()),
         tuple((name, tuple(circuit.find_bit(c).index for c in reg)) for name, reg in cregs.items() if name in measured_results),
         visits, known_sum(work, unique_work, method_context.copied_work), tuple(defined),
+        tuple(method_context.evidence),
     )

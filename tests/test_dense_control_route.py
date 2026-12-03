@@ -177,7 +177,9 @@ def _qls_query(solver, route, controls):
                                       block_encoding="dense_dilation", dense_control_route=route),
                            output=StateVector(normalization="unit", global_phase="modulo_global_phase"),
                            execution="quantum", seed=3)
-    block = next(item for item in selected.blocks if item.record.signature.name == f"original_A_query_c{controls}")
+    # The queries are children of the composite phase pass.
+    block = next(child for item in selected.blocks for child in (item, *item._calls)
+                 if child.record.signature.name == f"original_A_query_c{controls}")
     return selected, block
 
 

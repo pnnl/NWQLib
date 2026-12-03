@@ -43,6 +43,9 @@ def api(monkeypatch):
         failure=None,
         child_status={"child-a": "completed", "child-b": "completed"},
         child_overrides={},
+        jobs=[],
+        histograms={},
+        reported={},
     )
 
     class Response:
@@ -69,6 +72,11 @@ def api(monkeypatch):
     def request(method, url, **kwargs):
         """Route synthetic responses by the original parent/child identity and expose changed
         artifact or lost-ack cases.
+
+        Each POST takes the next (job id, histogram) of `state.jobs` when one is left, so separate
+        single-circuit jobs get their own ids and counts. Otherwise every job has the fixed id
+        original-ionq-job. Every job reports the backend of the request, and `state.reported` adds
+        or replaces fields of each job reply, such as the noise model a simulator job reports.
         """
         assert url.startswith("https://api.ionq.co/v0.4/")
         assert kwargs["timeout"] == 30.0 and kwargs["stream"] and (not kwargs["allow_redirects"])
@@ -78,7 +86,10 @@ def api(monkeypatch):
             state.body = json.loads(kwargs["data"])
             if state.lose_ack:
                 raise requests.ConnectionError("accepted request lost acknowledgement")
-            return Response({"id": "original-ionq-job", "status": "submitted"})
+            job = "original-ionq-job"
+            if state.jobs:
+                job, state.histograms[job] = state.jobs.pop(0)
+            return Response({"id": job, "status": "submitted"})
         if method == "PUT":
             state.status = "canceled"
             return Response({"id": "original-ionq-job"})
@@ -96,19 +107,22 @@ def api(monkeypatch):
             if child_id == "original-ionq-job":
                 return Response(
                     dict(
-                        id=child_id,
-                        backend="qpu.forte-1",
-                        type="ionq.multi-circuit.v1",
-                        status=state.status,
-                        shots=4,
-                        child_job_ids=state.children or ["child-b", "child-a"],
-                        metadata=state.body["metadata"],
+                        dict(
+                            id=child_id,
+                            backend=state.body["backend"],
+                            type="ionq.multi-circuit.v1",
+                            status=state.status,
+                            shots=4,
+                            child_job_ids=state.children or ["child-b", "child-a"],
+                            metadata=state.body["metadata"],
+                        ),
+                        **state.reported,
                     )
                 )
             index = {"child-a": 0, "child-b": 1}[child_id]
             child = dict(
                 id=child_id,
-                backend="qpu.forte-1",
+                backend=state.body["backend"],
                 type="ionq.circuit.v1",
                 parent_job_id="original-ionq-job",
                 name=state.body["input"]["circuits"][index]["name"],
@@ -117,21 +131,27 @@ def api(monkeypatch):
                 settings={"error_mitigation": {"debiasing": False}},
                 results={state.artifact_format: {"id": "raw-" + child_id, "format": state.artifact_format}},
             )
+            child.update(state.reported)
             child.update(state.child_overrides.get(child_id, {}))
             return Response(child)
+        job = url.split("/jobs/")[1].split("/")[0]
+        histogram = state.histograms.get(job, state.histogram)
         if "/artifacts/" in url:
-            return Response(state.histogram)
+            return Response(histogram)
         return Response(
             dict(
-                id="original-ionq-job",
-                backend="qpu.forte-1",
-                type="ionq.circuit.v1",
-                status=state.status,
-                shots=4,
-                child_job_ids=state.children,
-                settings={"error_mitigation": {"debiasing": state.debiasing}},
-                output={"error_mitigation": {"debiasing": {"variants": state.variants}}},
-                results={state.artifact_format: {"id": "raw-artifact", "format": state.artifact_format}},
+                dict(
+                    id=job,
+                    backend=state.body["backend"],
+                    type="ionq.circuit.v1",
+                    status=state.status,
+                    shots=sum(histogram.values()) if job in state.histograms else 4,
+                    child_job_ids=state.children,
+                    settings={"error_mitigation": {"debiasing": state.debiasing}},
+                    output={"error_mitigation": {"debiasing": {"variants": state.variants}}},
+                    results={state.artifact_format: {"id": "raw-artifact", "format": state.artifact_format}},
+                ),
+                **state.reported,
             )
         )
 
@@ -166,6 +186,104 @@ def test_public_counts_reach_finite_pauli_analysis_and_repeat_restore(tmp_path, 
     with load_run(path, backend=backend) as run:
         assert not refresh_submissions(run=run)
         assert len(exchanges) == reads and state.posts == 1 and (run.trace.jobs == 1)
+
+
+def test_detached_booking_of_a_setting_is_resumed_without_a_second_job(tmp_path, api):
+    """A setting booked with `submit_detached` is the reopened Run's acquisition of that setting.
+
+    The fixture's job returns three shots of 0 and one of 1 for <I + Z>, so the Result is 1 + (3 - 1)/4 = 1.5.
+    Resuming reads the original attempt, and later calls send no request to start another job.
+    """
+    state, backend, _ = api
+    _, selected = selection()
+    path = tmp_path / "manual.sqlite"
+    with Run(selected, backend=backend, directory=path) as run:
+        (item,) = submit_detached((handle_for(selected, backend, run),), run=run).items
+    with load_run(path, backend=backend) as run:
+        assert run.resume().result.value == 1.5
+        run.resume()
+        run.wait(timeout=0)
+        (event,) = run.trace.events
+        (chunk,) = run.observations.chunks
+        assert (event.attempt, event.shots, chunk.attempt, chunk.returned_shots) == (item.attempt, 4, item.attempt, 4)
+        assert state.posts == 1 and run.trace.jobs == 1
+
+
+def test_two_detached_bookings_of_one_setting_stop_resume_and_stay_retrievable(tmp_path, api):
+    """Two jobs booked directly for one setting give it no owner, so resume starts no job and keeps both.
+
+    After resume has read both jobs, each attempt's data is still returned by its original attempt.
+    """
+    state, backend, _ = api
+    _, selected = selection()
+    path = tmp_path / "twice.sqlite"
+    with Run(selected, backend=backend, directory=path) as run:
+        for _ in range(2):
+            submit_detached((handle_for(selected, backend, run),), run=run)
+    with load_run(path, backend=backend) as run:
+        for call in (run.resume, lambda: run.wait(timeout=0)):
+            with pytest.raises(RuntimeError, match="2 measurements submitted directly"):
+                call()
+        assert not refresh_submissions(run=run) and state.posts == 2 and run.trace.jobs == 2
+        chunks = [run.completed_observation(event.attempt) for event in run.trace.events]
+        assert [(chunk.attempt, chunk.returned_shots) for chunk in chunks] == [
+            (event.attempt, 4) for event in run.trace.events]
+        assert all(run.collect(chunk) for chunk in chunks)
+
+
+@pytest.mark.parametrize("case", ["raw", "fitted", "compiler_version"])
+def test_two_basis_expectation_combines_ionq_jobs_whose_circuits_use_different_gates(tmp_path, api, monkeypatch,
+                                                                                     case):
+    """<0.25 I + 1.5 Z - 0.5 X> on |0> from one IonQ job per setting, where the Z circuit only measures and X rotates first.
+
+    raw: Z returns 6:2 (mean +1/2) and X 3:5 (mean -1/4), so the value is 1/4 + (3/2)(1/2) - (1/2)(-1/4) = 9/8.
+    Swapping the two histograms gives -3/8, reversing both signs -5/8, and both 7/8. The value stays after
+    reopening the Run and from the saved Result, with every HTTP request refused.
+    fitted: binary readout mitigation with Z 5:3, X 3:5 and calibrations 7:1 (zero) and 2:6 (one). The
+    calibration means 3/4 and -1/2 give contrast 5/8 and offset 1/8, so the corrected means are 1/5 and -3/5
+    and the value is 1/4 + (3/2)(1/5) - (1/2)(-3/5) = 17/20.
+    compiler_version: the X circuit is prepared under another qiskit-ionq version, so the two receipts have
+    different compiler contexts and the analysis refuses after both jobs have returned.
+    """
+    import uuid
+
+    import requests
+    from nwqlib.backends import connection
+    from nwqlib.evidence.binary import BinaryReadoutMitigation
+
+    state, backend, _ = api
+    replies = ([(6, 2), (3, 5)] if case != "fitted" else [(5, 3), (3, 5), (7, 1), (2, 6)])
+    jobs = [str(uuid.uuid5(uuid.NAMESPACE_URL, f"ionq-two-basis-{case}-{index}")) for index in range(len(replies))]
+    state.jobs = [(job, {"0": zero, "1": one}) for job, (zero, one) in zip(jobs, replies)]
+    method = ExpectationMethod(mitigation=BinaryReadoutMitigation(calibration_shots=8) if case == "fitted" else None)
+    selected = nwqlib.plan(problem((("I", .25), ("Z", 1.5), ("X", -.5))), method=method, shots=8, seed=17)
+    prepared = nwqlib.prepare(selected, backend=backend, directory=tmp_path / "run", progress=False)
+    if case == "compiler_version":
+        packages = connection.environment
+        monkeypatch.setattr(connection, "environment", lambda names: tuple(
+            item.revise(version="0.0.1") if item.name == "qiskit-ionq" else item for item in packages(names)))
+    with nwqlib.submit(prepared) as run:
+        if case == "compiler_version":
+            with pytest.raises(ValueError, match="matching actual target/compiler/readout context"):
+                run.wait(timeout=1, poll_interval=0)
+        else:
+            result = run.wait(timeout=1, poll_interval=0)
+        chunks = run.observations.chunks
+        assert [(chunk.job, tuple(chunk.histogram().weights.tolist()), chunk.returned_shots) for chunk in chunks] == [
+            (job, reply, 8) for job, reply in zip(jobs, replies)]
+        receipts = [run.prepared_artifact(chunk.prepared_id) for chunk in chunks[:2]]
+    assert [receipt.native_basis for receipt in receipts] == [("measure",), ("measure", "rx", "ry")]
+    assert state.posts == len(replies)
+    if case == "compiler_version":
+        assert receipts[0].compiler.version != receipts[1].compiler.version == "0.0.1"
+        return
+    expected = 9 / 8 if case == "raw" else 17 / 20
+    assert result.value == pytest.approx(expected, abs=1e-14)
+    if case == "raw":
+        monkeypatch.setattr(requests, "request", lambda *args, **kwargs: pytest.fail("reanalysis contacted IonQ"))
+        with load_run(tmp_path / "run", backend=backend) as run:
+            assert run.wait(timeout=0).value == result.value and run.trace.jobs == 2
+        assert nwqlib.load_result(result.save(tmp_path / "result")).analyze().value == pytest.approx(9 / 8, abs=1e-14)
 
 
 def test_one_post_lost_ack_stays_uncertain_and_never_resubmits(tmp_path, api, monkeypatch):
@@ -291,8 +409,9 @@ def test_public_converter_preserves_units_and_nontrivial_measured_wires(api, gat
             run=run,
         )
         assert dict(zip(*(array.tolist() for array in result.raw_output["counts"]))) == {0b001: 3, 0b100: 1}
+        # A v2 output_all key lists qubit 0 first: decimal 4 (qubit 2) is "001" and decimal 1 (qubit 0) is "100".
         result2 = backend._decode(
-            {"histogram": {"registers": {"output_all": {"100": 3, "001": 1}}}},
+            {"histogram": {"registers": {"output_all": {"001": 3, "100": 1}}}},
             artifact_format="ionq.result.histogram.json.v2",
             native=prep.native,
             shots=4,
@@ -306,6 +425,9 @@ def test_public_converter_preserves_units_and_nontrivial_measured_wires(api, gat
     "change,match",
     [
         ({"artifact_format": "ionq.result.probabilities.json.v2"}, "no raw histogram"),
+        # The documented output mapping with debiasing variants, and debiasing reported as the boolean true.
+        ({"variants": [{"id": "variant-0"}]}, "debiasing=False"),
+        ({"reported": {"output": {"error_mitigation": {"debiasing": True}}}}, "debiasing=False"),
     ],
 )
 def test_foreign_populations_and_probabilities_never_publish_counts(api, change, match, tmp_path):
@@ -334,7 +456,7 @@ def test_batch_reordered_children_partial_failure_and_restore_preserve_populatio
     with Run(selected, backend=backend, directory=path) as run:
         handle = handle_for(selected, backend, run)
         receipt = submit_detached((handle, handle), run=run)
-        assert state.body["settings"]["error_mitigation"]["debiasing"] is False
+        assert state.body["settings"]["error_mitigation"]["debiasing"] is False and "noise" not in state.body
         assert [entry["name"] for entry in state.body["input"]["circuits"]] == [
             f"nwqlib:{receipt.submission_id}:0",
             f"nwqlib:{receipt.submission_id}:1",
@@ -372,6 +494,123 @@ def test_batch_reordered_children_partial_failure_and_restore_preserve_populatio
         assert len(run._state["by_attempt"]) == 2 and run.trace.jobs == 1
     artifact_reads = [url for method, url, _ in exchanges if "/artifacts/" in url]
     assert len(artifact_reads) == 2
+
+
+def test_forte_1_emulator_requests_its_noise_model_and_reads_qubit_0_first(tmp_path, api, monkeypatch):
+    """The Forte 1 emulator receives backend "simulator" with noise model forte-1, and its raw v2 counts reach the Result.
+
+    The reply has the fields of a completed emulator job: the requested model with the seed IonQ chose,
+    debiasing false in the settings and as a boolean in the output, and only the v2 histogram, here 16 shots
+    of "10". A v2 key lists qubit 0 first, so every shot has qubit 0 in |1> and qubit 1 in |0>, and
+    <0.5 IZ + 0.25 ZI> = 0.5 (-1) + 0.25 (+1) = -1/4. Reading qubit 0 last would give +1/4. The reopened Run
+    returns the saved value without contacting IonQ.
+    """
+    import requests
+    from nwqlib import Expectation
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.problems.inputs import ingest_occupation
+
+    state, original, _ = api
+    backend = original.revise(device="simulator", noise_model="forte-1")
+    assert backend.content_id != backend.revise(noise_model="aria-1").content_id
+    state.artifact_format = "ionq.result.histogram.json.v2"
+    state.histogram = {"histogram": {"registers": {"output_all": {"10": 16}}}}
+    state.reported = dict(shots=16, noise={"model": "forte-1", "seed": 1907877745}, output={"error_mitigation": {
+        "debiasing": False, "symmetry_verification": {"applied": False, "num_allowed_states": None}}})
+    two = Expectation(state=ingest_occupation("00", num_qubits=2),
+                      observable=ingest_pauli((("IZ", .5), ("ZI", .25)), num_qubits=2))
+    selected = nwqlib.plan(two, method=ExpectationMethod(), shots=16, seed=7)
+    prepared = nwqlib.prepare(selected, backend=backend, directory=tmp_path / "run", progress=False)
+    with nwqlib.submit(prepared) as run:
+        assert run.wait(timeout=1, poll_interval=0).value == -0.25
+        (chunk,) = run.observations.chunks
+        receipt = run.prepared_artifact(chunk.prepared_id)
+    assert {key: state.body[key] for key in ("type", "backend", "noise", "shots", "settings")} == {
+        "type": "ionq.circuit.v1", "backend": "simulator", "noise": {"model": "forte-1"}, "shots": 16,
+        "settings": {"error_mitigation": {"debiasing": False}}}
+    assert receipt.target.name == "simulator:forte-1" and state.posts == 1
+    assert chunk.returned_shots == 16 and chunk.histogram().weights.tolist() == [16]
+    monkeypatch.setattr(requests, "request", lambda *args, **kwargs: pytest.fail("reopening contacted IonQ"))
+    with load_run(tmp_path / "run", backend=backend) as run:
+        assert run.wait(timeout=0).value == -0.25 and run.trace.jobs == 1
+
+
+def test_an_emulator_batch_names_its_noise_model_once_for_all_its_circuits(tmp_path, api):
+    """A two-circuit emulator job carries the noise model at the top level, and its children, which report the
+    model and the seed of their parent, are both collected."""
+    state, original, _ = api
+    backend = original.revise(device="simulator", noise_model="forte-1")
+    state.reported = {"noise": {"model": "forte-1", "seed": 1907877745}}
+    _, selected = selection()
+    with Run(selected, backend=backend, directory=tmp_path / "batch") as run:
+        handle = handle_for(selected, backend, run)
+        submit_detached((handle, handle), run=run)
+        chunks = refresh_submissions(run=run)
+    assert (state.body["type"], state.body["backend"], state.body["noise"]) == (
+        "ionq.multi-circuit.v1", "simulator", {"model": "forte-1"})
+    assert not any("noise" in circuit for circuit in state.body["input"]["circuits"])
+    assert sorted(chunk.job for chunk in chunks) == ["child-a", "child-b"] and state.posts == 1
+
+
+@pytest.mark.parametrize("device, noise_model, match", [
+    ("qpu.forte-1", "forte-1", "device='simulator'"),
+    ("simulator", None, "ideal simulator ignores shots"),
+    ("simulator", "ideal", "ideal simulator ignores shots"),
+])
+def test_a_noise_model_needs_the_simulator_and_the_ideal_simulator_is_refused_before_any_request(
+        api, tmp_path, device, noise_model, match):
+    _, original, exchanges = api
+    backend = original.revise(device=device, noise_model=noise_model)
+    _, selected = selection()
+    with pytest.raises(ValueError, match=match):
+        nwqlib.prepare(selected, backend=backend, directory=tmp_path / "refused", progress=False)
+    assert not exchanges
+
+
+@pytest.mark.parametrize("reported", [None, "aria-1", "ideal"])
+def test_an_emulator_job_counts_only_under_the_noise_model_it_requested(api, tmp_path, reported):
+    """A reply may omit the optional noise field. A reply that reports another model, ideal included, publishes
+    no counts."""
+    state, original, _ = api
+    backend = original.revise(device="simulator", noise_model="forte-1")
+    if reported is not None:
+        state.reported = {"noise": {"model": reported, "seed": 1619449062}}
+    _, selected = selection()
+    with Run(selected, backend=backend, directory=tmp_path / "reported") as run:
+        submit(handle_for(selected, backend, run), run=run)
+        if reported is None:
+            (chunk,) = refresh_submissions(run=run)
+            assert chunk.returned_shots == 4
+        else:
+            with pytest.raises(ValueError, match=f"reports noise model '{reported}'"):
+                refresh_submissions(run=run)
+            assert run.trace.jobs == 1 and not run._state["by_attempt"]
+
+
+@pytest.mark.parametrize("device, noise_model, notice", [
+    ("qpu.forte-1", None, "IonQ QPUs have offline SDK/API qualification only"),
+    ("simulator", "forte-1", None),
+    ("simulator", "aria-1", "noise model 'aria-1' has offline SDK/API qualification only; live checks used "
+                            "noise model 'forte-1'"),
+])
+def test_only_runs_outside_the_live_checked_noise_model_warn_about_offline_scope(api, tmp_path, device, noise_model,
+                                                                                  notice):
+    """Every public Method ran live on the simulator with forte-1, so its Run gives no scope warning. A QPU Run and
+    a Run with another noise model warn once, at the first of two preparations, about their offline-only checks."""
+    import warnings
+
+    _, original, exchanges = api
+    backend = original.revise(device=device, noise_model=noise_model)
+    _, selected = selection()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with Run(selected, backend=backend, directory=tmp_path / "notice") as run:
+            handle_for(selected, backend, run)
+            handle_for(selected, backend, run)
+            assert run.trace.preparations == 2
+    messages = [str(warning.message) for warning in caught if "IonQ" in str(warning.message)]
+    assert len(messages) == (0 if notice is None else 1) and all(notice in message for message in messages)
+    assert not exchanges
 
 
 def selection():
@@ -430,7 +669,7 @@ def test_restore_admits_before_json_and_keeps_original_measurement_map(monkeypat
     decimal = {"0": 0, "1": 2, "4": 3, "7": 7}
     for artifact, histogram in (("ionq.result.histogram.json.v1", decimal),
                                 ("ionq.result.histogram.json.v2",
-                                 {"histogram": {"registers": {"output_all": {format(int(key), "03b"): count
+                                 {"histogram": {"registers": {"output_all": {format(int(key), "03b")[::-1]: count
                                                                              for key, count in decimal.items()}}}})):
         run.calls.clear()
         result = backend._decode(histogram, artifact_format=artifact, native=tall, shots=12, job_id="tall", run=run)

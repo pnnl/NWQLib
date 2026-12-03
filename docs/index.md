@@ -4,11 +4,11 @@ NWQLib applies quantum algorithms to scientific problems. You state the problem 
 
 | Your scientific problem | Methods and first example |
 | --- | --- |
-| Linear dynamics, `du/dt = -A u` | [LCHS](algorithms/lchs.md), [first result](quickstart.md) |
-| Eigenvalues or phases of an operator | [Lanczos](algorithms/lanczos.md), [GCiM / ADAPT](algorithms/gcim.md), [QFD](algorithms/qfd.md), [QPE](algorithms/qpe.md) |
-| Ground-state energy estimate of a molecule | [GCiM / ADAPT chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies), [QFD with fermionic blocks](algorithms/qfd.md#evolve-with-fermionic-blocks-from-chemistry-integrals) |
-| A linear system, `Ax=b` | [QLS](algorithms/qls.md) |
-| Optimization over a box | [QHD](algorithms/qhd.md) |
+| Linear dynamics, `du/dt = -A u` | [LCHS](algorithms/lchs.md) (linear combination of Hamiltonian simulation), [first result](quickstart.md) |
+| Eigenvalues or phases of an operator | [Lanczos](algorithms/lanczos.md), [GCiM, the generator coordinate inspired method, and ADAPT-GCiM](algorithms/gcim.md), [QFD](algorithms/qfd.md) (quantum filter diagonalization), [QPE](algorithms/qpe.md) (quantum phase estimation) |
+| Ground-state energy estimate of a molecule | [GCiM and ADAPT chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies), [QFD with fermionic blocks](algorithms/qfd.md#evolve-with-fermionic-blocks-from-chemistry-integrals), [QSCI from measured occupations](algorithms/qsci.md) (quantum-selected configuration interaction) |
+| A linear system, `Ax=b` | [QLS](algorithms/qls.md) (quantum linear system solver) |
+| Optimization over a box | [QHD](algorithms/qhd.md) (quantum Hamiltonian descent) |
 | Optimization over a box with equality or inequality constraints | [QHD augmented Lagrangian](algorithms/qhd.md#constrained-problems) |
 | The expectation of an observable | [Expectation](algorithms/expectation.md) |
 
@@ -37,7 +37,9 @@ print(result.solution)
 [ 0.96006038-1.54057280e-12j -0.00513885+3.61491025e-13j]
 ```
 
-With its default settings, LCHS runs a nine-qubit circuit on Aer and returns the physical vector, including its scale and phase. The result comes with bounds on the cutoff and quadrature errors of this finite approximation, and these bounds do not bound the total error ([Install and first result](quickstart.md#check-the-answer)). Replace A, the initial state and the time to use your own input. [Install and first result](quickstart.md) checks this answer against an independent reference and shows a finer construction.
+With its default settings, LCHS runs a nine-qubit circuit on Aer and approximates the solution vector at the requested time, including its scale and phase. The result comes with bounds on the cutoff and [quadrature](glossary.md#quadrature) errors of this finite approximation. These bounds do not bound the total error ([Install and first result](quickstart.md#check-the-answer)).
+
+Replace A, the initial state and the time to use your own input. [Install and first result](quickstart.md) checks this answer against an independent reference and shows a finer construction.
 
 ## Continue your workflow
 

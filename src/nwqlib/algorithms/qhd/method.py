@@ -52,6 +52,24 @@ rounding of the global phase that a kept state (``QHD.keep_state``) carries. Ins
 ``schrodinger`` routine, which ``_host_state_error`` uses. ``_host_state_error`` to
 ``_readout_window`` bound the roundoff of the probabilities that the readout compares. ``_summarize``
 and ``QHD.analyze`` turn observed probabilities or counts into the reported points.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Kushnir, S., Leng, J., Peng, Y., Fan, L., & Wu, X. (2025). QHDOPT: A Software for
+    Nonlinear Optimization with Quantum Hamiltonian Descent. INFORMS Journal on
+    Computing, 37(1), 107–124. arXiv:2409.03121v1 doi:10.1287/ijoc.2024.0587
+
+    Leng, J., Hickman, E., Li, J., & Wu, X. (2023). Quantum Hamiltonian Descent.
+    arXiv:2303.01471v1
+
+    Strang, G. (1968). On the construction and comparison of difference schemes. SIAM
+    Journal on Numerical Analysis, 5(3), 506–517. doi:10.1137/0705041
+
+    Wu, Z., Li, M., Zheng, M., Wang, M., Liu, J., Stein, S., Li, A., Chen, Y., & Liu, C.
+    (2026). Benchmarking and Resource Analysis for Augmented-Lagrangian Quantum
+    Hamiltonian Descent. arXiv:2605.12066v1
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
@@ -2794,31 +2812,48 @@ class QHD(Method):
     Build it with keyword arguments and pass it as `method=` with an `Optimization`, for
     example `solve(problem, method=QHD(num_grid_points=4))`. Every argument is optional.
     The result is a [`QHDAnalysis`][nwqlib.algorithms.qhd.records.QHDAnalysis]. Its
-    `candidate` is the best observed grid point and `objective` the objective there, in
-    the Problem's coordinates and unit, and `most_probable_coordinates` is the grid
-    point where the evolution concentrated probability. QHD is not a global optimizer.
-    Both points belong to a finite grid of the box, and no setting implies a continuous
-    global-optimization guarantee.
+    `candidate` is the best observed grid point and `objective` is the objective there,
+    in the coordinates and unit of the [Problem](../../glossary.md#problem), and
+    `most_probable_coordinates` is the grid point where the evolution concentrated
+    probability.
 
-    The Method evolves `H(t) = a(t) K + b(t) V`, the Hamiltonian of Leng et al.,
-    arXiv:2303.01471v1, Eq. (1), with `a = exp(phi_t)` and `b = exp(chi_t)`, K the
-    kinetic operator `-Delta/2` on the grid and V the objective values, one step per
-    time step, and reads out grid points. Each step is a product formula on the circuit
-    routes and in the `ir_product` and `split_step` classical evaluations, and a
-    numerical evaluation of the exponential of the step's Hamiltonian in the default
-    `schrodinger` classical evaluation.
-    The default quadratic schedule is the example of QHDOPT (Kushnir et al.,
-    arXiv:2409.03121v1, Sec. 2.1), and the one-hot encoding and the shifted-cubic
-    schedule come from Wu et al., arXiv:2605.12066v1. The attributes and notes below say
-    where a setting departs from Leng et al.'s Algorithm 1. Its step 6 measures one grid
-    point, while QHD reports the best observed and the most probable point of the
-    observed outcomes. The [QHD guide](../../algorithms/qhd.md) explains the grids,
-    schedules, initial states and readout, and its
-    [source map](../../algorithms/qhd.md#source-map) gives the paper location of each
-    step or marks it as standard or NWQLib's own.
+    QHD is not a global optimizer. Both points belong to a finite grid of the box, and
+    no setting implies a continuous global-optimization guarantee.
 
-    `max_work` and `max_bytes` limit the work and bytes that planning counts. They do
-    not control undocumented SymPy, SciPy or Qiskit costs.
+    `QHD` evolves `H(t) = a(t) K + b(t) V`, the Hamiltonian of Leng et al. (2023),
+    Eq. (1), with `a = exp(phi_t)` and `b = exp(chi_t)`, K the kinetic operator
+    `-Delta/2` on the grid and V the objective values. It applies one step per time
+    step and reads out grid points. Each step is evaluated in one of two ways:
+
+    - a product formula in the quantum circuits and in the `ir_product` and
+      `split_step` classical evaluations
+    - a numerical evaluation of the exponential of the step's Hamiltonian in the
+      default `schrodinger` classical evaluation
+
+    The default quadratic schedule is the example of Kushnir et al. (2025), Sec. 2.1.
+    The one-hot encoding and the shifted-cubic schedule come from Wu et al. (2026).
+
+    The attributes and notes below say where a setting departs from Algorithm 1 of Leng
+    et al. (2023). Its step 6 measures one grid point, while QHD reports the best
+    observed and the most probable point of the observed outcomes. The
+    [QHD guide](../../algorithms/qhd.md) explains the grids, schedules, initial states
+    and readout, and its [source map](../../algorithms/qhd.md#source-map) gives the
+    paper location of each step or marks it as standard or NWQLib's own.
+
+    `max_work` and `max_bytes` limit the [work units](../../glossary.md#work-units) and
+    bytes that planning counts. They do not control undocumented SymPy, SciPy or Qiskit
+    costs.
+
+    `max_bytes`. Objective evaluation uses blocks sized from their grid, and box
+    refinement reads a kept state on a dense grid or in blocks according to the grid
+    size. The byte limit admits or refuses those workspaces. Binary construction can
+    cache circuit components in the remaining bytes up to its cache limit. A smaller
+    cache can require a component to be built again.
+
+    `max_work`. Symbolic expansion is counted by a nominal number of terms, which bounds
+    the term count only for numeric constants, symbols, sums, products and nonnegative
+    integer powers. It does not bound general SymPy rewriting work or coefficient
+    storage.
 
     Attributes:
         num_grid_points: Default `2`. Grid points K per variable, at least 2. The
@@ -2849,37 +2884,41 @@ class QHD(Method):
             `"integrated"`, the step averages of their interval integrals. The Product
             formula note below explains both.
         trotter_order: Default `2`. Product-formula order, 1 or 2, shared by the
-            compiled circuit and the numerical `ir_product` reference. Classical `split_step`
-            evolution is always symmetric. The Product formula note below gives the factor order.
-        boundary: Default `"dirichlet"`, which accepts the default K = 2 with the
-            one-hot encoding. Boundary condition of the finite-difference kinetic term,
-            `"dirichlet"` or `"periodic"`. The periodic grid takes no boundary points,
-            and with the one-hot encoding it needs an even K of at least 4. The Grids
-            note below gives the grid points.
+            compiled circuit and the numerical `ir_product` reference. Classical
+            `split_step` evolution is always symmetric. The Product formula note below
+            gives the factor order.
+        boundary: Default `"dirichlet"`. Boundary condition of the finite-difference
+            kinetic term, `"dirichlet"` or `"periodic"`. The default `"dirichlet"`
+            accepts the default K = 2 with the one-hot encoding. The periodic grid takes
+            no boundary points, and with the one-hot encoding it needs an even K of at
+            least 4. The Grids note below gives the grid points.
         boundary_points: Default `False`. Place the Dirichlet grid on both box
             endpoints instead of the interior. Not available with the periodic boundary.
-        kinetic_model: Default `"finite_difference"`, which every route applies. Kinetic
-            operator K of each variable: `"finite_difference"`, the three-point stencil
-            of `-Delta/2`, or `"spectral"`, the Fourier operator of `-Delta/2`. The
-            spectral model needs the periodic boundary and a route that applies Fourier
-            energies. The Kinetic models note below gives their eigenvalues and routes.
+        kinetic_model: Default `"finite_difference"`. Kinetic operator K of each
+            variable: `"finite_difference"`, the three-point stencil of `-Delta/2`, or
+            `"spectral"`, the Fourier operator of `-Delta/2`. Every circuit and
+            classical evaluation applies the default. The spectral model needs the
+            periodic boundary and a circuit or classical evaluation that applies Fourier
+            energies. The Kinetic models note below gives their eigenvalues and the
+            circuits and evaluations that apply them.
         rotation_threshold: Default `0.0`, which keeps every computed nonzero angle.
             Angle in radians, nonnegative, below which compiled rotations are omitted.
             The initial-state preparation is never pruned. The Rotation threshold note
-            below says which rotations each encoding omits and how the Plan records
-            them.
-        initial_state: Default `KineticGroundState()`. State that every route starts
-            from, a product of nonnegative per-variable amplitude vectors:
+            below says which rotations each encoding omits and how the
+            [Plan](../../glossary.md#plan) records them.
+        initial_state: Default `KineticGroundState()`. State that every circuit and
+            classical evaluation starts from, a product of nonnegative per-variable
+            amplitude vectors:
             [`KineticGroundState()`][nwqlib.algorithms.qhd.initial_state.KineticGroundState],
             [`UniformState()`][nwqlib.algorithms.qhd.initial_state.UniformState] or
             [`GaussianState(center=..., widths=...)`][nwqlib.algorithms.qhd.initial_state.GaussianState].
-            Leng et al.'s Algorithm 1, step 3, names the uniform and a Gaussian state.
-            The row "QHD Method defaults" of the
+            Algorithm 1, step 3, of Leng et al. (2023) names the uniform and a Gaussian
+            state. The row "QHD Method defaults" of the
             [engineering constants](../../ENGINEERING_CONSTANTS.md#safety-factors-and-workflow-defaults)
             gives the evidence for the default and its limits.
-        init_prep: Default `"structured"`, the library's circuit for the
-            encoding and state, whose CX count the Plan records. How quantum execution
-            prepares the initial state. `"qiskit_state_preparation"` appends a Qiskit
+        init_prep: Default `"structured"`. How quantum execution prepares the initial
+            state. The default is the library's circuit for the encoding and state, and
+            the Plan records its CX count. `"qiskit_state_preparation"` appends a Qiskit
             `StatePreparation`, and `"none"` selects a resource-only construction, which
             classical execution rejects. The State preparation note below describes
             each.
@@ -2897,80 +2936,81 @@ class QHD(Method):
             on the known bytes of state, grid and numerical workspace that planning
             counts, and on a coarse estimate of a circuit's memory, compared when the
             circuit is prepared and before it is built. It does not bound the process
-            memory. The grid determines the
-            evaluation block sizes and how QHD reads probabilities from a state
-            kept during box refinement. A smaller cache can make QHD rebuild the
-            same binary circuit components.
+            memory. See `max_bytes` above.
         max_work: Default `None`, no limit. Optional positive limit on the counted work
-            of objective tables, products and classical evolution, in planning work units,
-            the scalar and array operations that planning declares. A work unit is not a
-            measured CPU operation or a time. Symbolic expansion is counted by a nominal
-            number of terms, which bounds the term count only for numeric constants,
-            symbols, sums, products and nonnegative integer powers. It does not bound
-            general SymPy rewriting work or coefficient storage. A rejection names the stage
-            and the value of `max_work` or `max_bytes` to set
-            ([cost](../../algorithms/qhd.md#cost-and-existing-evidence)).
+            of objective tables, products and classical evolution, in planning work
+            units, the scalar and array operations that planning counts. A work unit is
+            not a measured CPU operation or a time. A rejection names the stage and the
+            value of `max_work` or `max_bytes` to set
+            ([cost](../../algorithms/qhd.md#cost-and-existing-evidence)). See
+            `max_work` above.
 
     Encodings:
         `"one_hot"` places variable j on the K qubits `j K` to `j K + K - 1` with one
-        excitation, the one-hot encoding of Wu et al., arXiv:2605.12066v1, Sec. IV.A,
-        with the occupation operators of their Eqs. (9)-(10).
+        excitation, the one-hot encoding of Wu et al. (2026), Sec. IV.A, with the
+        occupation operators of their Eqs. (9)-(10).
 
-        `"binary"` places it on the b qubits `j b` to `j b + b - 1`, grid index
-        `n_j = sum_l 2**l n_(j,l)`, so every outcome is a grid point. This is the
-        register of Leng et al.'s Algorithm 1, and it applies the kinetic term as
-        `F^dagger exp(-i alpha diag(E)) F` with a QFT on each register, the form of
-        their kinetic step, Eq. (E.4). It requires `boundary="periodic"`, whose kinetic
-        operator the QFT diagonalizes, and `K = 2**b`, the register's state count.
+        `"binary"` places it on the b qubits `j b` to `j b + b - 1`, with grid index
+        `n_j = sum_l 2**l n_(j,l)`, so every outcome is a grid point.
+
+        The `"binary"` encoding uses the register of Algorithm 1 of Leng et al. (2023).
+        It applies the kinetic term as `F^dagger exp(-i alpha diag(E)) F` with a QFT on
+        each register, the form of their kinetic step, Eq. (E.4). It requires
+        `boundary="periodic"` and `K = 2**b`, the register's state count. The QFT
+        diagonalizes the kinetic operator of the periodic grid.
 
     Grids:
         The Dirichlet interior grid, the default, has the vanishing boundary values of
-        Leng et al.'s Eq. (F.4), and the endpoint grid of `boundary_points=True`
-        keeps the endpoint amplitudes, as their Eq. (F.9) does. The periodic grid, the
-        mesh of their Eq. (E.1), is `x_i = lower + i (upper - lower)/K`, i = 0..K-1,
-        with `upper` identified with `lower`, and adds the wrap link between the points
-        K-1 and 0. It takes no boundary points, and with the one-hot encoding it needs
-        an even `num_grid_points` of at least 4. Dirichlet is the default because it
-        accepts the default K = 2 with the one-hot encoding.
+        Eq. (F.4) of Leng et al. (2023). The endpoint grid of `boundary_points=True`
+        keeps the endpoint amplitudes, as their Eq. (F.9) does. Dirichlet is the
+        default because it accepts the default K = 2 with the one-hot encoding.
+
+        The periodic grid, the mesh of Eq. (E.1) of Leng et al. (2023), is
+        `x_i = lower + i (upper - lower)/K`, i = 0..K-1, with `upper` identified with
+        `lower`, and adds the wrap link between the points K-1 and 0. It takes no
+        boundary points, and with the one-hot encoding it needs an even
+        `num_grid_points` of at least 4.
 
     Product formula:
         `coefficient_rule="midpoint"` uses the point values `a(t)` and `b(t)` at each
         step midpoint. `"integrated"` uses the step averages of the interval integrals,
         so each step's kinetic and potential exponents equal `A` and `B` over the step,
-        the first Magnus term. Leng et al.'s Eq. (E.3) and Algorithm 1 take the left
-        endpoint, which leaves the product first order in the step even with symmetric
-        placement, so no left-endpoint rule is offered
+        the first Magnus term. Eq. (E.3) and Algorithm 1 of Leng et al. (2023) take the
+        left endpoint, which leaves the product first order in the step even with
+        symmetric placement, so no left-endpoint rule is offered
         ([Split-step classical evaluation](../../algorithms/qhd.md#split-step-classical-flavor)).
 
-        `trotter_order=1` uses the potential-then-kinetic ordering of Leng et al.'s
-        Algorithm 1. Order 2 uses the symmetric composition of Strang, SIAM J. Numer.
-        Anal. 5 (1968) 506-517, doi:10.1137/0705041, with a potential half on either
-        side of the kinetic factor. The one-hot kinetic factor is itself approximated by
-        a product over links, in increasing link order for order 1 and by an odd-half,
-        even-full, odd-half split for order 2. Binary kinetic factors use Fourier
-        conjugation of their phase diagonal.
+        `trotter_order=1` uses the potential-then-kinetic ordering of Algorithm 1 of
+        Leng et al. (2023). Order 2 uses the symmetric composition of Strang (1968),
+        with a potential half on either side of the kinetic factor. The one-hot kinetic
+        factor is itself approximated by a product over links, in increasing link order
+        for order 1 and by an odd-half, even-full, odd-half split for order 2. Binary
+        kinetic factors use Fourier conjugation of their phase diagonal.
 
     Kinetic models:
         `"finite_difference"` is the three-point stencil of `-Delta/2` from the central
-        difference of Leng et al.'s Eqs. (F.7) and (F.9), with diagonal `1/h**2` and
-        `-1/(2 h**2)` on each link. Its eigenvalues are
+        difference of Eqs. (F.7) and (F.9) of Leng et al. (2023), with diagonal
+        `1/h**2` and `-1/(2 h**2)` on each link. Its eigenvalues are
         `(2/h**2) sin(pi r/(2 (K + 1)))**2`, r = 1..K, on both Dirichlet grids (each
         with its own h), and `(2/h**2) sin(pi k/K)**2`, k = 0..K-1, on the periodic
         grid.
 
-        `"spectral"` is the Fourier operator of `-Delta/2` that Leng et al.'s Eq. (E.4)
-        and Algorithm 1 apply, on the periodic grid of period `L = K h`. Its eigenvalue
-        is `2 pi**2 q**2/L**2` for the Fourier mode k whose signed index q is k below
-        `ceil(K/2)` and `k - K` from there on. The two models agree at low momentum,
+        `"spectral"` is the Fourier operator of `-Delta/2` that Eq. (E.4) and
+        Algorithm 1 of Leng et al. (2023) apply, on the periodic grid of period
+        `L = K h`. Its eigenvalue is `2 pi**2 q**2/L**2` for the Fourier mode k whose
+        signed index q is k below `ceil(K/2)` and `k - K` from there on.
+
+        The two models agree at low momentum,
         `0 <= E_sp - E_FD <= 2 pi**4 q**4 h**2/(3 L**4)`, and differ by the factor
         `pi**2/4` at the Nyquist mode.
 
-        The spectral model requires the periodic boundary and a route that applies the
-        Fourier energies: classical `split_step` evolution, or the binary encoding's
-        quantum circuit and classical `ir_product` evolution. The one-hot circuit,
-        classical one-hot `ir_product` evolution and classical `schrodinger` evolution
-        apply the finite-difference stencil, and planning rejects the spectral model
-        there. The finite-difference model is the default because every route applies it.
+        The spectral model requires the periodic boundary and a circuit or classical
+        evaluation that applies the Fourier energies: classical `split_step` evolution,
+        or the binary encoding's quantum circuit and classical `ir_product` evolution.
+        The one-hot circuit, classical one-hot `ir_product` evolution and classical
+        `schrodinger` evolution apply the finite-difference stencil, and planning
+        rejects the spectral model there. The finite-difference model is the default
+        because every circuit and classical evaluation applies it.
 
     Rotation threshold:
         On the one-hot encoding every compiled hopping or number-projector block whose
@@ -2983,17 +3023,21 @@ class QHD(Method):
         `pruning_error_bound`.
 
     State preparation:
-        `init_prep="structured"` builds the library's structured circuit
-        for the encoding and initial state, and the Plan records its CX count as a
-        cost rule (`ResourceLaw`). On the one-hot encoding it is the nonnegative amplitude chain of
-        O(dK) gates, which for the uniform state is the linear W-state chain. The chain
-        uses computed rotation parameters and ends before a link whose parameter would
-        fall below the normal binary64 range. The error bound of the omitted links is
-        recorded per register in
-        `range_omissions.chains` and included in the `state_preparation` error source.
-        On the binary encoding it is one H per qubit, with no CX, which prepares the
-        uniform state and the periodic kinetic ground state, the same state. Other
-        states need `"qiskit_state_preparation"` there.
+        `init_prep="structured"` builds the library's structured circuit for the
+        encoding and initial state, and the Plan records its CX count as a cost rule
+        (`ResourceLaw`).
+
+        On the one-hot encoding the structured circuit is the nonnegative amplitude
+        chain of O(dK) gates, which for the uniform state is the linear W-state chain.
+        The chain uses computed rotation parameters and ends before a link whose
+        parameter would fall below the normal binary64 range. The error bound of the
+        omitted links is recorded per register in
+        `plan.reconstruction.range_omissions.chains` and included in the
+        `state_preparation` error source.
+
+        On the binary encoding the structured circuit is one H per qubit, with no CX,
+        which prepares the uniform state and the periodic kinetic ground state, the same
+        state. Other states need `"qiskit_state_preparation"` there.
 
         `"qiskit_state_preparation"` appends one Qiskit `StatePreparation` per register,
         of `2**K` one-hot or K binary amplitudes. `"none"` selects a quantum
@@ -3001,25 +3045,29 @@ class QHD(Method):
         circuit and rejects `"none"`.
 
     Classical evaluations:
-        `"schrodinger"` numerically evaluates each step's Hamiltonian exponential with
-        SciPy's `expm_multiply`, whose work grows with the step's kinetic and potential
-        weights and the objective's range. `"ir_product"` evaluates a numerical
-        reference of the compiled product. It applies each one-hot block's analytic
-        restricted action at its stored angle, and for the binary encoding the QFT
-        operations with computed diagonal phase arrays. `"split_step"` applies the
-        symmetric (Strang) product of half potential phases and the kinetic factor,
-        diagonal in the kinetic eigenbasis and evaluated numerically by orthonormal
-        DST-I on the Dirichlet grids and the FFT on the periodic grid. Its work per step
-        depends on neither the schedule weights nor the objective's range, and it adds a
-        splitting error that `"schrodinger"` does not have.
+        - `"schrodinger"` numerically evaluates each step's Hamiltonian exponential
+          with SciPy's `expm_multiply`, whose work grows with the step's kinetic and
+          potential weights and the objective's range.
+        - `"ir_product"` evaluates a numerical reference of the compiled product. It
+          applies each one-hot block's analytic restricted action at its stored angle,
+          and for the binary encoding it applies the QFT operations with computed
+          diagonal phase arrays.
+        - `"split_step"` applies the symmetric (Strang) product of half potential
+          phases and the kinetic factor, diagonal in the kinetic eigenbasis and
+          evaluated numerically by orthonormal DST-I on the Dirichlet grids and the FFT
+          on the periodic grid. Its work per step depends on neither the schedule
+          weights nor the objective's range, and it adds a splitting error that
+          `"schrodinger"` does not have.
 
     Raises:
-        ValueError: If `boundary="periodic"` is combined with
-            `boundary_points=True`, or with the one-hot encoding and an odd
-            `num_grid_points` or one below 4. If `kinetic_model="spectral"` is used with
-            a Dirichlet boundary. If `encoding="binary"` is used without the periodic
-            boundary or with a `num_grid_points` that is not a power of two. If
-            `binary_synthesis` differs from its default with the one-hot encoding.
+        ValueError: If any of these holds:
+
+            - `boundary="periodic"` is combined with `boundary_points=True`, or with
+              the one-hot encoding and an odd `num_grid_points` or one below 4.
+            - `kinetic_model="spectral"` is used with a Dirichlet boundary.
+            - `encoding="binary"` is used without the periodic boundary or with a
+              `num_grid_points` that is not a power of two.
+            - `binary_synthesis` differs from its default with the one-hot encoding.
 
     Examples:
         The minimum of `(x - 0.2)**2 + (y + 0.2)**2` on `[-1, 1]**2` is 0 at (0.2,

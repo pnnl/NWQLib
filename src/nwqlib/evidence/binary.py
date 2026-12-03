@@ -34,6 +34,14 @@ These operations use only the supplied counts, which are sufficient statistics.
 They never take measurements, infer independence from identifiers, or turn a
 statistical model into a total physical guarantee. SciPy is imported only to
 compute the scalar Beta quantiles of the ``beta`` method.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Hoeffding, W. (1963). Probability Inequalities for Sums of Bounded Random Variables.
+    Journal of the American Statistical Association, 58(301), 13–30.
+    doi:10.1080/01621459.1963.10500830
 """
 
 from itertools import product
@@ -74,30 +82,56 @@ class BinaryInferenceOptions(_ConstructorDisplay, Record):
 
     Below, a binary population is the set of zero and one outcomes counted
     for one estimated binary mean
-    ([`BinaryPopulation`][nwqlib.evidence.binary.BinaryPopulation]). It has
-    n0 zero and n1 one outcomes, and `n = n0 + n1`. F is the number of
-    predeclared binary populations. Without mitigation, these are the nonzero
-    nonidentity Pauli labels, including labels that share a measurement
-    setting. With mitigation, they are the science and calibration settings.
-    delta is `failure_probability`, and each interval uses `alpha = delta/F`.
+    ([`BinaryPopulation`][nwqlib.evidence.binary.BinaryPopulation]). The
+    symbols are:
+
+    - n0 and n1, the numbers of zero and one outcomes of a population, with
+      `n = n0 + n1`
+    - F, the number of predeclared binary populations. Without mitigation,
+      these are the nonzero nonidentity Pauli labels, including labels that
+      share a measurement setting. With mitigation, they are the science and
+      calibration settings.
+    - delta, which is `failure_probability`. Each interval uses
+      `alpha = delta/F`.
+
     Hoeffding intervals give simultaneous coverage under their sampling
     assumptions. Beta intervals give posterior credibility under their
     likelihood assumptions.
 
+    `method`. The values other than `"point"` and `"hoeffding"` are:
+
+    - `"anytime_hoeffding"` gives the radius of `"hoeffding"` at
+      `alpha_n = alpha/(n*(n + 1))` for every n, a union bound over n.
+    - `"beta"` gives the posterior `Beta(prior_alpha + n0, prior_beta + n1)`
+      of `p = P(bit = 0)`, mapped to `2*p - 1`, with an equal-tail interval
+      whose credibility is not frequentist coverage. That interval is
+      unavailable when the shape total, the sum of the two posterior shape
+      parameters, exceeds `5e11`, and the posterior mean and variance remain
+      ([Engineering constants](../../ENGINEERING_CONSTANTS.md#binary-inference-representation)).
+
+    `independent_populations`. What the assumption covers depends on the
+    inference:
+
+    - Without mitigation, the empirical variance uses joint counts within
+      each measurement group and this assumption between groups.
+    - With mitigation, the delta-method variance uses this assumption between
+      the science and calibration settings.
+    - A product Beta model, which is available only without mitigation,
+      requires independence of the binary populations, here the individual
+      Pauli labels. Each label's marginal posterior mean can be computed
+      without that assumption.
+
+    Independence between groups alone does not establish independence of
+    labels measured from the same shots. NWQLib does not infer these
+    assumptions from the data, and the aggregate Beta variance stays
+    unavailable when distinct labels share group shots.
+
     Attributes:
         method: Default `"point"`, the empirical mean and variance without an
             interval. `"hoeffding"` gives a fixed-time interval of radius
-            `sqrt(2*log(2/alpha)/n)` (Hoeffding (1963),
-            doi:10.1080/01621459.1963.10500830, Theorem 1, Eq. (2.3), p. 15,
-            rescaled to outcomes in [-1, 1] and made two-sided as in
-            Eq. (1.4), p. 13). `"anytime_hoeffding"` gives the same radius at
-            `alpha_n = alpha/(n*(n + 1))` for every n, a union bound over n.
-            `"beta"` gives the posterior `Beta(prior_alpha + n0, prior_beta + n1)`
-            of `p = P(bit = 0)`, mapped to `2*p - 1`, with an equal-tail
-            interval whose credibility is not frequentist coverage. That
-            interval is unavailable when the shape total exceeds `5e11`, and
-            the posterior mean and variance remain
-            ([Engineering constants](../../ENGINEERING_CONSTANTS.md#binary-inference-representation)).
+            `sqrt(2*log(2/alpha)/n)` (Hoeffding (1963), Theorem 1, Eq. (2.3),
+            p. 15, rescaled to outcomes in [-1, 1] and made two-sided as in
+            Eq. (1.4), p. 13). See `method` above.
         failure_probability: Default `0.05`, strictly between 0 and 1. Family
             failure probability delta, divided equally across the F
             predeclared binary populations defined above.
@@ -106,19 +140,9 @@ class BinaryInferenceOptions(_ConstructorDisplay, Record):
             `"constant_conditional_mean"` or `"unknown"`. `"unknown"` keeps
             the empirical values and gives no interval.
             `"constant_conditional_mean"` does not supply the Beta likelihood.
-        independent_populations: Default `False`. `True` supplies the
-            independence assumptions of the chosen inference. Without
-            mitigation, the empirical variance uses joint counts within each
-            measurement group and this assumption between groups. With
-            mitigation, the delta-method variance uses this assumption
-            between the science and calibration settings. A product Beta
-            model, which is available only without mitigation, requires
-            independence of the binary populations, here the individual
-            Pauli labels. Independence between groups alone does not
-            establish independence of labels measured from the same shots.
-            NWQLib does not infer these assumptions from the data, and the
-            aggregate Beta variance stays unavailable when distinct labels
-            share group shots.
+        independent_populations: Default `False`. `True` asserts the
+            independence assumptions of the chosen inference. See
+            `independent_populations` above.
         prior_alpha: Default `1.0`, positive. Beta prior shape for
             `p = P(bit = 0)`, added to the zero count n0.
         prior_beta: Default `1.0`, positive. Beta prior shape added to the one
@@ -154,23 +178,30 @@ class BinaryReadoutMitigation(_ConstructorDisplay, Record):
     Build it with keyword arguments, for example
     `BinaryReadoutMitigation(calibration_shots=512)`, and pass it as
     `ExpectationMethod(mitigation=...)` together with positive shots.
-    `calibration_shots` is the only required argument. Each non-identity
-    term is then measured by its own parity circuit, which collects the
-    term's parity on its pivot, the highest-index qubit on which the term
-    acts. Each pivot gets two calibration circuits, which prepare 0 and 1.
-    For K terms and P distinct pivots, a complete run uses `K + 2*P`
-    circuits and `K*shots + 2*P*calibration_shots` shots.
+    `calibration_shots` is the only required argument.
+
+    Each non-identity term is then measured by its own parity circuit, the
+    science circuit, which collects the term's parity on its pivot, the
+    highest-index qubit on which the term acts. Each pivot gets two
+    calibration circuits, which prepare 0 and 1. For K terms and P distinct
+    pivots, a complete run uses `K + 2*P` circuits and
+    `K*shots + 2*P*calibration_shots` shots.
 
     The model `z = a*mu + b` maps the parity mean mu to the observed pivot
     mean z. The calibration means z0 and z1 give `a = (z0 - z1)/2` and
-    `b = (z0 + z1)/2`, and the corrected mean is `mu = (z - b)/a`. The model
-    assumes a stationary readout channel, transfer of the calibration to the
-    science circuits and correct calibration preparation, which NWQLib does
-    not verify. Mitigation excludes Beta inference.
+    `b = (z0 + z1)/2`, and the corrected mean is `mu = (z - b)/a`.
+
+    The model makes these assumptions, which NWQLib does not verify:
+
+    - a stationary readout channel
+    - transfer of the calibration to the science circuits
+    - correct calibration preparation
+
+    Mitigation cannot be combined with Beta inference (`method="beta"`).
 
     Attributes:
         calibration_shots: Required. Positive number of shots of each zero
-            and each one calibration circuit. `solve` refuses a number above
+            and each one calibration circuit. The `solve` function rejects a number above
             `2**63 - 1`, the shots one measurement can request.
         minimum_contrast: Default `0.05`, in (0, 1]. Lower limit on
             `abs(a) = abs(z0 - z1)/2`. Below it the correction, and therefore
@@ -250,8 +281,8 @@ class BinaryInterval(Record):
         probability: Family probability `1 - delta`, with `delta` the
             options' `failure_probability`, strictly between 0 and 1.
         status: `"conditional"` with both endpoints, `"unavailable"`, or
-            `"empty"` after a justified intersection with the physical
-            parameter set, which is not missing data.
+            `"empty"` (not missing data) after a justified intersection with
+            the physical parameter set.
         lower: Lower endpoint, `None` unless `status` is `"conditional"`.
         upper: Upper endpoint, `None` unless `status` is `"conditional"`.
         reason: Text recorded with the interval, including why it is
@@ -307,8 +338,9 @@ class BinaryEstimate(Record):
         posterior_variance: Beta posterior variance of `2p - 1`, which is
             not a sampling variance.
         interval: The [`BinaryInterval`][nwqlib.evidence.binary.BinaryInterval]
-            of the selected inference, `None` for point inference. A
-            missing interval keeps its kind and the reason.
+            for the selected inference. Point inference gives `None`. When interval
+            inference cannot supply endpoints, the record gives the interval kind
+            and explains why the endpoints are missing.
         unavailable: Reasons for quantities that could not be formed.
     """
 
@@ -372,7 +404,8 @@ class BinaryCorrection(Record):
         interval_image: Image, under the corrected-mean map, of the joint
             rectangle of the science and the two calibration intervals,
             before intersection with the physical mean domain [-1, 1].
-        interval: That intersection, a
+        interval: The intersection of `interval_image` with the physical mean
+            domain [-1, 1], a
             [`BinaryInterval`][nwqlib.evidence.binary.BinaryInterval].
         unavailable: Reasons for quantities that could not be formed.
         assumptions: The assumptions of the correction.
@@ -449,8 +482,8 @@ def infer_binary(population, *, options, family_size, fixed_time, fixed_time_rea
             the measurements, the assumption of the fixed-time Hoeffding
             interval.
         fixed_time_reason: Why fixed_time holds or fails.
-        applicability_reason: Reason the interval is unavailable for this
-            population, such as missing preparation records, or None.
+        applicability_reason: Reason the sampling model cannot be applied
+            to this population, such as missing preparation records, or None.
 
     Returns:
         BinaryEstimate with the raw mean (n0-n1)/n, the exact sample-mean
@@ -490,9 +523,7 @@ def infer_binary(population, *, options, family_size, fixed_time, fixed_time_rea
         elif options.sampling_model == "unknown":
             reason = "sampling model is unspecified"
         elif options.method == "hoeffding" and not fixed_time:
-            reason = fixed_time_reason
-        elif options.method == "beta" and family_size > 1 and not options.independent_populations:
-            reason = "joint Beta family needs the explicitly selected independent-population/product-prior model"
+            reason = reason or fixed_time_reason
         # alpha=delta/F for delta=failure_probability and F predeclared
         # settings, so all F intervals hold jointly with probability >=1-delta.
         # The exact quotient is rounded once, so a family beyond binary64 gives

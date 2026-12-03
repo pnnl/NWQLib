@@ -1,4 +1,4 @@
-"""Static preparation keeps its original backend seed, and seed-specific calibrations keep their domains."""
+"""Static preparation keeps its original backend seed, seed-specific calibrations keep their domains, and a static Run counts the work it has reserved before it pays for more."""
 
 import numpy as np
 import pytest
@@ -608,3 +608,87 @@ def test_fixed_seed_calibration_and_seed_independent_forecast_keep_their_domains
         "seed_independent",
     )
     assert plan.randomness == state
+
+
+def spent(run):
+    """Preparations, jobs and reserved raw shots of ``run``."""
+    return run.trace.preparations, run.trace.jobs, sum(event.shots for event in run.trace.events)
+
+
+@pytest.mark.parametrize("varies", (True, False), ids=("row-plus-one-shots", "three-shots"))
+def test_a_directly_measured_row_counts_once_before_the_run_pays_for_the_other_rows(tmp_path, varies):
+    """Rows 0 to 3 request row + 1 shots each, 10 in all, or 3 each, 12 in all, and row 3 was measured directly.
+
+    The reopened Run joins that measurement to row 3, whose shots are then reserved, so the other rows request the
+    total less row 3's own shots. One shot under the total refuses before any new preparation or job. A limit equal
+    to the total completes with one preparation and one job for each other row and row 3's direct measurement.
+    """
+    from nwqlib.execution import ExecutionLimits, prepare_experiment, submit_experiment
+    from nwqlib.ir import Binary, Binding, Constant, Expression, ExprRef, ParameterRef
+    from test_selected_runtime import AxisToy, axis_plan, revised_batch
+
+    grid, total, row_3 = axis_plan(4, method=AxisToy()), 12, 3
+    if varies:
+        grid, total, row_3 = revised_batch(grid, repetitions=ExprRef(expression="reps"), expressions=(
+            Expression(id="row", value=ParameterRef(parameter="row")), Expression(id="one", value=Constant(value=1)),
+            Expression(id="reps", value=Binary(op="add", left="row", right="one")))), 10, 4
+    with Run(grid, directory=tmp_path / "grid", progress=False,
+             limits=ExecutionLimits(max_total_shots=total - 1)) as run:
+        direct = submit_experiment(prepare_experiment(
+            grid.resolve("series", bindings=(Binding(parameter="row", value=3),)), run=run), run=run)
+    with nwqlib.load_run(tmp_path / "grid", method=AxisToy, progress=False) as run:
+        with pytest.raises(ValueError, match=rf"max_total_shots={total - 1} cannot admit the requested raw shots "
+                                             rf"\({row_3} counted, {total - row_3} requested"):
+            run.wait(timeout=1, poll_interval=0)
+        assert spent(run) == (1, 1, row_3)
+        run.extend_limits(max_total_shots=total)
+        # AxisToy's value is the number of collected observations, one for each row.
+        assert run.wait(timeout=1, poll_interval=0).value == 4 and spent(run) == (4, 4, total)
+        assert direct.attempt in {chunk.attempt for chunk in run.observations.chunks}
+
+
+@pytest.mark.parametrize("direct", ("submission", "preparation"))
+def test_direct_work_on_an_admitted_run_is_counted_before_its_next_paid_setting(tmp_path, direct):
+    """Three 8-shot settings fit the limit that the Run admitted until direct work on the open Run adds to it.
+
+    The Run measures group_0 and stops. Submitting a circuit of group_0 that was prepared directly before the Run
+    started reserves 8 more shots, so under max_total_shots=24 the two other settings, which need 16 beyond the 16
+    reserved, are refused before they are prepared. Preparing group_0 directly once more is a second preparation of
+    it, so under max_total_circuits=3 the two other settings, which need two more, are refused the same way. With
+    the limit raised by what the direct work used, the Run measures each of them once, leaves the direct work
+    uncollected, and gives the Bell-state value <ZZ> + <XX>/2 + <YY>/4 = 1 + 1/2 - 1/4 from every shot.
+    """
+    from nwqlib import Expectation
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import ExecutionLimits, prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
+
+    bell = nwqlib.plan(Expectation(state=[1., 0., 0., 1.], observable=ingest_pauli(
+        [("ZZ", 1.), ("XX", .5), ("YY", .25)], num_qubits=2)), method=ExpectationMethod(), shots=8, seed=7)
+    first = bell.resolve(bell.experiments[0].name)
+    limit, start, used, refusal, final = {
+        "submission": ("max_total_shots", 24, 8, r"raw shots \(16 counted, 16 requested", (4, 4, 32)),
+        "preparation": ("max_total_circuits", 3, 1, r"circuit preparations \(2 counted, 2 requested", (4, 3, 24)),
+    }[direct]
+    stops = []
+
+    def stop_after_the_first_collection(stage, done, total):
+        if stage == "collect" and not stops:
+            stops.append(stage)
+            raise KeyboardInterrupt
+
+    with Run(bell, directory=tmp_path / "run", progress=stop_after_the_first_collection,
+             limits=ExecutionLimits(**{limit: start})) as run:
+        early = prepare_experiment(first, run=run) if direct == "submission" else None
+        with pytest.raises(KeyboardInterrupt):
+            run.resume()
+        extra = prepare_experiment(first, run=run) if early is None else submit_experiment(early, run=run)
+        before = spent(run)
+        with pytest.raises(ValueError, match=rf"{limit}={start} cannot admit the requested {refusal}"):
+            run.wait(timeout=1, poll_interval=0)
+        assert spent(run) == before
+        run.extend_limits(**{limit: start + used})
+        assert run.wait(timeout=1, poll_interval=0).value == 1.25 and spent(run) == final
+        if early is not None:
+            assert extra.attempt not in {chunk.attempt for chunk in run.observations.chunks}
+            assert run.completed_observation(extra.attempt).returned_shots == 8

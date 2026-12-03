@@ -98,9 +98,16 @@ def test_multiple_ranks_cannot_launch_independent_simulations(tmp_path):
     assert "--ntasks=8" in selected.script(str(uuid4()), max_input_bytes=100)
     transport = Transport()
     launcher = SlurmLauncher(selected, transport=transport, max_response_bytes=1024)
-    with pytest.raises(ValueError, match="only the MPI backend"):
+    with pytest.raises(ValueError, match="multiple cooperating ranks"):
         launcher.launch(b"{}", submission_id=str(uuid4()), max_input_bytes=100, run=run)
     assert transport.calls == [] and list(tmp_path.iterdir()) == []
+
+
+def test_mpi_plugin_is_selected_in_the_job_step(tmp_path):
+    selected = profile(tmp_path, backend="MPI").revise(nodes=2, mpi_type="cray_shasta")
+    script = SlurmProfile.model_validate_json(selected.model_dump_json()).script(str(uuid4()), max_input_bytes=100)
+    assert "--mpi=cray_shasta" in script.split("exec srun ")[1].split()
+    assert "--mpi=" not in profile(tmp_path).script(str(uuid4()), max_input_bytes=100)
 
 
 def test_ambiguous_accounting_never_selects_first_job(tmp_path):
@@ -111,6 +118,28 @@ def test_ambiguous_accounting_never_selects_first_job(tmp_path):
     with pytest.raises(ValueError):
         launcher.cancel(launcher._locator("73", sid).revise(cluster="other"), run=run)
     assert len(transport.calls) == 1
+
+
+def test_refresh_finished_job_after_squeue_purges_its_id(tmp_path):
+    import subprocess
+
+    purged = subprocess.CalledProcessError(1, "squeue", output=b"",
+        stderr=b"slurm_load_jobs error: Invalid job id specified\n")
+    denied = subprocess.CalledProcessError(1, "squeue", output=b"", stderr=b"Permission denied\n")
+    transport = Transport(purged, "73|COMPLETED|0:0\n", denied)
+    launcher = SlurmLauncher(profile(tmp_path), transport=transport, max_response_bytes=1024)
+    sid = str(uuid4())
+    locator = launcher._locator("73", sid)
+    (tmp_path / sid).mkdir()
+    packet = tmp_path / sid / "result.json"
+    packet.write_bytes(b"{}")
+    status = launcher.refresh(locator, run=run)
+    assert (status.state, status.exit_code, status.result_path) == ("COMPLETED", "0:0", packet)
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        launcher.refresh(locator, run=run)
+    assert caught.value is denied
+    assert [call[0] for call in transport.calls] == ["squeue", "sacct", "squeue"]
+    assert all(call[-2:] == ("--clusters=perlmutter", "--jobs=73") for call in transport.calls)
 
 
 def test_local_transport_separates_streams_and_preserves_cli_error(monkeypatch):

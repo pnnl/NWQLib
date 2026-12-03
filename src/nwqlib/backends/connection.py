@@ -158,7 +158,7 @@ class NativePreparation:
         native: The prepared input in the backend SDK's own form, not an executable rebuilt from metadata.
         target: Source identifying the chosen device or simulator target.
         compiler: Source identifying the preparation or compiler operation that was performed.
-        native_basis: The backend's gate names after preparation.
+        native_basis: Gate names after preparation, those of the target or, as IonQ records, those this circuit uses.
         environment: Versions recorded from the preparation process.
         quantum_layout: Ordered quantum registers of the prepared circuit and their global bit indices.
         classical_layout: Ordered classical registers of the prepared circuit and their global bit indices.
@@ -358,26 +358,31 @@ class AerBackend(Record):
     `AerBackend.from_noise_model(model)` for a Qiskit Aer noise model, and pass
     it as `backend=` to [`solve`][nwqlib.scientist.solve] or
     [`prepare`][nwqlib.scientist.prepare]. It needs the `aer` extra
-    (`pip install "nwqlib[aer]"`) and no credentials. A noise model acts on
-    sampled counts only. An exact expectation, probability or amplitude would
-    describe neither the noiseless circuit nor the noisy samples, so those readouts
-    reject a noisy backend before any circuit is built.
+    (`pip install "nwqlib[aer]"`) and no credentials.
+
+    A noise model acts on sampled counts only. An exact expectation,
+    probability or amplitude would describe neither the noiseless circuit nor
+    the noisy samples, so NWQLib rejects those readouts on a noisy backend
+    before any circuit is built.
 
     The backend holds the caller's `NoiseModel` object without copying or
     serializing it, so keep that model unchanged while this backend or its
-    prepared circuits are in use. `Run.save` saves the model as the SDK's
-    dictionary with NumPy array files, and `load_run` attaches the rebuilt model
-    to the reopened Run's own copy of this configuration (`run.backend`), leaving
-    the backend passed to `load_run` unchanged. `revise` keeps the attached
-    model while `noise_model_id` is unchanged. The [Aer guide](../aer.md) covers
-    readouts, noise and circuit inspection.
+    prepared circuits are in use.
+
+    `Run.save` saves the model as the SDK's dictionary with NumPy array files.
+    `load_run` attaches the rebuilt model to the reopened Run's own copy of
+    this configuration (`run.backend`) and leaves the backend passed to
+    `load_run` unchanged. `revise` keeps the attached model while
+    `noise_model_id` is unchanged. The [Aer guide](../aer.md) covers readouts,
+    noise and circuit inspection.
 
     Attributes:
         kind: Fixed `"qiskit_aer"`, the backend type.
-        noise_model_id: Default `None`, no noise model. `from_noise_model` sets
-            it to a fresh UUID that identifies the model object this backend
-            holds, not the model's contents. A configuration rebuilt from JSON with this field set
-            holds no model and raises when used.
+        noise_model_id: Default `None`, no noise model. The method
+            `from_noise_model` sets it to a fresh UUID that identifies the
+            model object this backend holds, not the model's contents. A
+            configuration rebuilt from JSON with this field set holds no model
+            and raises when used.
     """
 
     kind: Literal["qiskit_aer"] = "qiskit_aer"

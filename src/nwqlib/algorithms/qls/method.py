@@ -1,4 +1,22 @@
-"""QLS Method: input checks, planning, the classical polynomial model and analysis on the original A and b."""
+"""QLS Method: input checks, planning, the classical polynomial model and analysis on the original A and b.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Dalzell, A. M. (2024). A shortcut to an optimal quantum linear system solver.
+    arXiv:2406.12086v2
+
+    Ehlich, H., & Zeller, K. (1964). Schwankung von Polynomen zwischen Gitterpunkten.
+    Mathematische Zeitschrift, 86, 41–44. doi:10.1007/BF01111276
+
+    Gilyén, A., Su, Y., Low, G. H., & Wiebe, N. (2019). Quantum singular value
+    transformation and beyond: exponential improvements for quantum matrix arithmetics.
+    STOC 2019. arXiv:1806.01838v1
+
+    Martyn, J. M., Rossi, Z. M., Tan, A. K., & Chuang, I. L. (2021). Grand unification
+    of quantum algorithms. PRX Quantum, 2, 040203. arXiv:2105.02859v5
+"""
 
 from nwqlib._limits import ResourceLimitError, byte_allowance, exceeds, memory_limit
 
@@ -202,46 +220,122 @@ class QLS(Method):
 
     The default `solver="qsvt_inverse"` applies an odd Chebyshev polynomial
     P to `A/alpha`, through a Hermitian dilation when A is not Hermitian, by
-    quantum singular value transformation (QSVT, Gilyén et al.,
-    arXiv:1806.01838v1, Theorem 17, in the conventions of Martyn et al.,
-    arXiv:2105.02859v5). Here alpha is the normalization of the block
-    encoding of A, and the polynomial domain parameter `polynomial_kappa` is
-    at least 1.01 and at least the encoded inverse-gap parameter
-    `kappa_be`, which is `max(1, alpha/sigma_min(A))` or the supplied
-    `kappa`. All three are
-    recorded in `plan.reconstruction`. P approximates
-    `1/(polynomial_kappa x)` with
+    the quantum singular value transformation (QSVT) of Gilyén et al. (2019),
+    Theorem 17, in the conventions of Martyn et al. (2021).
+
+    Here alpha is the normalization of the block encoding of A. The
+    polynomial domain parameter `polynomial_kappa` is at least 1.01 and at
+    least the encoded inverse-gap parameter `kappa_be`, which is
+    `max(1, alpha/sigma_min(A))` or the supplied `kappa`. All three are
+    recorded in `plan.reconstruction`.
+
+    P approximates `1/(polynomial_kappa x)` with
     `|polynomial_kappa x P(x) - 1| <= epsilon_inv` for
-    `1/polynomial_kappa <= |x| <= 1`. P is the relative minimax polynomial of
-    the smallest odd degree that meets `epsilon_inv`, built in closed form
-    from a Chebyshev polynomial. NWQLib bounds the residual of its stored
-    coefficients in binary64 at Chebyshev zeros (Ehlich and Zeller,
-    doi:10.1007/BF01111276, Satz 2) and takes one degree refinement when
+    `1/polynomial_kappa <= |x| <= 1`. P is the relative minimax polynomial
+    of the smallest odd degree that meets `epsilon_inv`, built in closed
+    form from a Chebyshev polynomial. NWQLib bounds the residual of its
+    stored coefficients in binary64 at Chebyshev zeros
+    (Ehlich and Zeller (1964), Satz 2) and takes one degree refinement when
     rounding leaves too little room below `epsilon_inv`
-    ([QLS guide](../../algorithms/qls.md)). Physical recovery multiplies the success branch of the circuit,
-    or of the classical model, by `||b|| polynomial_kappa s / alpha`, with s
-    the polynomial's rescale.
-    The two shortcut solvers implement Dalzell's kernel-reflection method
-    (arXiv:2406.12086v2, Algorithm 1) and return only the unit direction of
-    x, modulo global phase.
+    ([QLS guide](../../algorithms/qls.md)).
+
+    Physical recovery multiplies the success branch of the circuit, or of
+    the classical model, by `||b|| polynomial_kappa s / alpha`, with s the
+    polynomial's rescale, the positive factor that keeps `|P(z)/s| <= 1` for
+    z in [-1, 1].
+
+    The two shortcut solvers implement the Dalzell kernel shortcut
+    (Dalzell (2024), Algorithm 1) and return only the unit direction of x,
+    modulo global phase. The
+    [QLS guide](../../algorithms/qls.md#methods-and-outputs) defines their
+    augmented matrix `G_t`.
 
     `epsilon_inv` sets the accuracy of the polynomial approximation. It does
-    not bound the total error of x, which also depends on the spectral assumptions, the
-    phase synthesis, the circuit execution and sampling. The phase synthesis
-    has its own target, `phase_tol`. Vector outputs
-    (`Solution`, `StateVector`) need exact readout, in which the amplitudes
-    are computed without shot sampling, subject to numerical rounding, so
-    they take no `shots`, and `Samples` needs positive `shots` with quantum execution.
-    `execution="classical"` evaluates the chosen polynomial model
-    classically, without circuits. It needs a dense A, a vector, product
-    or occupation b and, for an observable output, a dense observable, and
-    it takes no `shots`.
+    not bound the total error of x, which also depends on the spectral
+    assumptions, the phase synthesis, the circuit execution and sampling.
+    The phase synthesis has its own target, `phase_tol`.
+
+    Outputs and execution have these requirements:
+
+    - Vector outputs (`Solution`, `StateVector`) need exact readout, in
+      which the amplitudes are computed without shot sampling, subject to
+      numerical rounding, so they take no `shots`.
+    - `Samples` needs positive `shots` with quantum execution.
+    - `execution="classical"` evaluates the chosen polynomial model
+      classically, without circuits. It needs a dense A, a b given as a
+      vector, a product state or an occupation-number state and, for an
+      observable output, a dense observable, and it takes no `shots`.
+
     `result.analyze()` takes no settings, so another polynomial needs a new
-    Plan. `result.verify(checks=...)` takes a
+    [Plan](../../glossary.md#plan). `result.verify(checks=...)` takes a
     [`QLSVerification`][nwqlib.algorithms.qls.verification.QLSVerification].
     The [QLS guide](../../algorithms/qls.md) explains physical outputs,
     normalization, spectral assumptions and the shortcut restrictions, and
     its source map gives every equation and its code.
+
+    `epsilon_inv`. For `"qsvt_inverse"`, when every eigenvalue of a
+    Hermitian `A/alpha`, or every singular value through the dilation, lies
+    in the polynomial domain, the vector y after the polynomial step
+    satisfies
+
+        ||y - (polynomial_kappa A/alpha)^-1 b|| <= epsilon_inv ||(polynomial_kappa A/alpha)^-1 b||
+
+    `phase_tol`. A number is used as given and can be above or below the
+    default, which also lowers or raises the phase-solve memory and time.
+    With `None`, `"qsvt_inverse"` takes
+    `max(1e-12, 0.1 * epsilon_inv / (polynomial_kappa * s))` once the
+    polynomial is chosen, and a shortcut solver takes `1e-12`.
+
+    When the second argument of that maximum decides, the phase term
+    `polynomial_kappa * s * delta / ||y||` of the relative inverse error,
+    with delta the actual coefficient residual of the QSP phases, is at most
+    `0.1 * epsilon_inv`, because `||y|| >= 1` for
+    `y = (A/alpha)^-1 b/||b||` under the spectral assumptions.
+
+    The statement on the phase term is nominal, because delta has no
+    arithmetic enclosure. The statement is not a bound on the total error.
+    When `1e-12` decides, the statement does not hold, and `print(result)`
+    gives the actual values. For a shortcut solver, `print(result)` gives
+    the effect of delta on the unit direction instead.
+
+    Planning, estimates and `compare` fix the phase target without computing
+    phases. The first circuit preparation of a [Run](../../glossary.md#run)
+    computes the phases, before anything is submitted, and the Run reuses
+    them for its other circuits, also after it is reopened. A residual above
+    the target raises `ValueError` at that preparation, with the attempted
+    transform lengths.
+
+    `alpha`. Supplied `alpha` and `kappa` do not force an extra spectral
+    computation. When planning or a classical evaluation computes the
+    original singular endpoints anyway, an assumption that misses them by
+    more than a relative window of `1e-12` is rejected with
+    `ApplicabilityError`.
+
+    `kappa`. Pauli A, and a non-dense A with a supplied `encoding`, need a
+    number at least `alpha/sigma_min(A)`, because QLS computes no singular
+    values for them. The polynomial domain parameter `polynomial_kappa` is
+    at least `kappa_be` and at least 1.01.
+
+    `dense_control_route`. `"gatewise"` synthesizes the dilation and lets
+    Qiskit control each synthesized gate, `"whole_matrix"` synthesizes the
+    controlled dilation, and `"auto"` takes `"whole_matrix"` for one control
+    and `"gatewise"` for more. With the default limits, `"auto"` accepts a
+    controlled dense dilation of at most 64 padded coordinates. A supplied
+    encoding and a supplied circuit that prepares b are controlled gate-wise
+    with every value of `dense_control_route`.
+
+    `max_work`. The limit includes the exact synthesis of a dense dilation,
+    or of the dense unitaries in a supplied encoding or in a supplied
+    circuit that prepares b, that a controlled query needs, and Qiskit's
+    control of the synthesized gates.
+    [Work units](../../glossary.md#work-units) count quantities such as
+    matrix-size products and circuit-construction steps. Their relation
+    to elapsed time depends on the operation and the implementation.
+
+    `max_bytes`. `prepare` also compares this limit with a coarse estimate
+    of the circuit's memory before building the circuit. That estimate is
+    not a bound on memory. A rejection names any calls the estimate could
+    not count, such as a controlled query of a banded or Pauli encoding.
 
     Examples:
         The exact solution of this system is `(25/28, 5/28)`, about
@@ -258,106 +352,65 @@ class QLS(Method):
 
     Attributes:
         solver: Default `"qsvt_inverse"`, which recovers the physical
-            solution. `"shortcut_native_svp"` (Dalzell's kernel reflection
+            solution. `"shortcut_native_svp"` (the Dalzell kernel shortcut
             on the right singular vectors of the augmented matrix `G_t`,
-            Dalzell Eqs. (8)-(11)) and `"shortcut_dilation"` (an even
-            polynomial on the Hermitian dilation of `G_t`) give only a unit
-            `StateVector` modulo global phase, a `NormalizedExpectation` or
-            `Samples`, and need `norm_estimate`.
+            Dalzell (2024), Eqs. (8)-(11)) and `"shortcut_dilation"` (an
+            even polynomial on the Hermitian dilation of `G_t`) give only a
+            unit `StateVector` modulo global phase, a
+            `NormalizedExpectation` or `Samples`, and need `norm_estimate`.
         epsilon_inv: Default `0.01`, strictly between 0 and 1. Accuracy
             target of the polynomial. For `"qsvt_inverse"` it bounds
             `|polynomial_kappa x P(x) - 1|` on the polynomial domain
-            `1/polynomial_kappa <= |x| <= 1`. When every eigenvalue of a
-            Hermitian `A/alpha`, or every singular value through the
-            dilation, lies in that domain, the vector y after the polynomial
-            step satisfies
-            `||y - (polynomial_kappa A/alpha)^-1 b|| <= epsilon_inv ||(polynomial_kappa A/alpha)^-1 b||`.
-            For the shortcuts it is `sqrt(2)` times the kernel-reflection
-            parameter `eta`. It does not bound the total error of the
-            physical output.
+            `1/polynomial_kappa <= |x| <= 1`. For the shortcuts it is
+            `sqrt(2)` times the kernel-reflection parameter `eta`. It does
+            not bound the total error of the physical output. See
+            `epsilon_inv` above.
         phase_tol: Default `None`. Positive limit on the
             actual coefficient residual delta of the QSP phases of quantum
-            execution, relative to the rescaled polynomial `P/s`. A number
-            is used as given and can be above or below the default, which
-            also lowers or raises the phase-solve memory and time. With
-            `None`, `"qsvt_inverse"` takes
-            `max(1e-12, 0.1 * epsilon_inv / (polynomial_kappa * s))` once
-            the polynomial is chosen, and a shortcut solver takes `1e-12`.
-            When the second argument of that maximum decides, the phase term
-            `polynomial_kappa * s * delta / ||y||` of the relative inverse
-            error is at most `0.1 * epsilon_inv`, because `||y|| >= 1`
-            for `y = (A/alpha)^-1 b/||b||` under the spectral assumptions.
-            This statement is nominal, because delta has no arithmetic
-            enclosure, and it is not a bound on the total error. When `1e-12`
-            decides, it does not hold, and `print(result)` gives the actual
-            values. For a shortcut solver, `print(result)` gives the effect
-            of delta on the unit direction instead. A residual above the
-            target raises `ValueError` with the attempted transform lengths.
-            Classical execution has no phase synthesis, so the value has no
-            effect on it.
+            execution, measured as the absolute coefficient one-norm residual
+            for the rescaled polynomial `P/s`. Classical execution has no phase
+            synthesis, so the value has no effect on it. See `phase_tol` above.
         alpha: Default `"auto"`, which takes the normalization of the chosen
             block encoding, for Pauli input the coefficient 1-norm. A
-            positive number is the caller's assumption. Supplied `alpha` and
-            `kappa` do not force an extra spectral computation. When planning
-            or a classical evaluation computes the original singular endpoints
-            anyway, an assumption that misses them by more than a relative
-            window of `1e-12` is rejected with `ApplicabilityError`.
+            positive number is the caller's assumption. See `alpha` above.
         kappa: Default `"auto"`, which uses `kappa_be = alpha/sigma_min(A)`
             from the original singular endpoints, at least 1. A number at
             least 1 is the caller's bound on `kappa_be`, the encoded
             inverse-gap parameter, which is not the condition number
-            `sigma_max/sigma_min`. Pauli A, and a non-dense A with a
-            supplied `encoding`, need a number at least
-            `alpha/sigma_min(A)`, because QLS computes no singular values
-            for them. The polynomial domain parameter `polynomial_kappa` is
-            at least `kappa_be` and at least 1.01.
+            `sigma_max/sigma_min`. See `kappa` and `alpha` above.
         block_encoding: Default `"auto"`, which chooses among
             the banded, Pauli and dense encodings that apply to the input.
             `"pauli_lcu"`, `"multiplexed_pauli"`, `"banded"` and
             `"dense_dilation"` request one family, which the input must
             support.
         encoding: Default `None`. A `SelectedBlock` block encoding of the
-            original A, with its declared operator, for example one composed
-            as [Compose blocks](../../blocks.md) shows. For its projected
+            original A, with its declared operator. For example, it can be one
+            composed as [Compose blocks](../../blocks.md) shows. For its projected
             block B, the relation `||A - alpha B|| <= epsilon`, with epsilon
             the encoding's error bound in the units of A, is the caller's
             assumption, which QLS does not test against a dense matrix.
         dense_control_route: Default `"auto"`. How a controlled query
-            controls a dense-dilation encoding. `"gatewise"` synthesizes the
-            dilation and lets Qiskit control each synthesized gate,
-            `"whole_matrix"` synthesizes the controlled dilation, and
-            `"auto"` takes the whole-matrix route for one control and the
-            gate-wise route for more. With the default limits, `"auto"`
-            accepts a controlled dense dilation of at most 64 padded
-            coordinates. A supplied encoding and a supplied RHS circuit are
-            controlled gate-wise on every route.
-        norm_estimate: Default `None`. Dalzell's norm
-            parameter t of a shortcut, a number with
-            `1 <= t <= polynomial_kappa`, which quantum shortcuts require.
-            Classical shortcuts also accept `"grid"`,
-            `"noisy_binary_search"` or `"linear_kappa_sequence"` (Dalzell
-            Secs. 5.1-5.3), which evaluate the classical probability model
-            of that search. t is not the recovered physical norm.
-            `"qsvt_inverse"` rejects any value.
+            controls a dense-dilation encoding, `"gatewise"`,
+            `"whole_matrix"` or `"auto"`. See `dense_control_route` above.
+        norm_estimate: Default `None`. The norm parameter t of a shortcut
+            (Dalzell (2024)), a number with `1 <= t <= polynomial_kappa`,
+            which quantum shortcuts require. Classical shortcuts also accept
+            `"grid"`, `"noisy_binary_search"` or `"linear_kappa_sequence"`
+            (Dalzell (2024), Secs. 5.1-5.3), which evaluate the classical
+            probability model of that search. t is not the recovered
+            physical norm. `"qsvt_inverse"` rejects any value with
+            `ValueError`.
         max_work: Default `None`, no limit. Optional upper limit on the
             counted classical work, applied separately to each planning
             phase, for example spectral selection (computing the extreme
             singular values of A), dense completion (completing `A/alpha` to
             the unitary of the dense dilation), encoding construction and
-            the grouping of sampled Pauli terms. It
-            includes the exact synthesis of a dense
-            dilation, or of the dense unitaries in a supplied encoding or
-            RHS circuit, that a controlled query needs, and Qiskit's control
-            of the synthesized gates. Work units are operation counts, not
-            timings.
+            the grouping of sampled Pauli terms. See `max_work` above.
         max_bytes: Default `None`, the physical memory of this computer.
-            Upper limit on the known bytes of numerical arrays, including those
-            syntheses. It excludes the undocumented internal workspace of
-            external libraries. `prepare` also compares this limit with a
-            coarse estimate of the circuit's memory before building the
-            circuit. That estimate is not a bound on memory, and the refusal
-            names any calls it could not count, such as a controlled query
-            of a banded or Pauli encoding.
+            Upper limit on the known bytes of numerical arrays, including the
+            exact syntheses that a controlled query needs. It excludes the
+            undocumented internal workspace of external libraries. See
+            `max_bytes` above.
 
     Raises:
         ValueError: If `norm_estimate` is set with
@@ -368,6 +421,8 @@ class QLS(Method):
     schema_version: Literal[2] = 2
     result_type: ClassVar[type] = QLSAnalysis
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
+    # Each experiment has exactly one collected acquisition (`quantum._acquisitions`, `_analyze_classical`).
+    _one_acquisition_per_point: ClassVar[bool] = True
     solver: Literal["qsvt_inverse", "shortcut_native_svp", "shortcut_dilation"] = "qsvt_inverse"
     epsilon_inv: Annotated[Real, Field(gt=0, lt=1)] = 0.01
     phase_tol: Annotated[Real, Field(gt=0)] | None = None
@@ -410,8 +465,6 @@ class QLS(Method):
     def plan(self, problem, *, output, execution, shots, rng):
         """Choose the encoding, the inverse or reflection polynomial and the physical recovery before declaring execution.
         """
-        from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError
-
         _admit(problem, self, output, execution, shots)
         encoding, encoded_operator, rhs, svd, spectrum = select_inputs(
             problem, self, execution=execution
@@ -419,11 +472,8 @@ class QLS(Method):
         try:
             return self._plan_from_inputs(problem, output, execution, shots, rng, encoding, encoded_operator,
                                           rhs, svd, spectrum)
-        except _QSPPhaseConvergenceError:
-            # plan_quantum put the conditioning into the message, and the class and evidence stay.
-            raise
         except ResourceLimitError as error:
-            # The polynomial and its phases depend on polynomial_kappa, so a singular or
+            # The polynomial depends on polynomial_kappa, so a singular or
             # nearly singular A can first show up here as a limit. compare's row keeps
             # str(error), so the context goes into the message and not into a note.
             note = conditioning_note(spectrum["polynomial_kappa"], spectrum["sigma_min"], spectrum["sigma_max"],
@@ -560,32 +610,62 @@ class QLS(Method):
         return verify(plan, result, checks=checks)
 
     def save_run_context(self, context, files):
-        """Save the Run's built base-query gates as QPY instructions.
+        """Save the Run's phase records and built base-query gates.
 
-        ``_query_circuit`` in ``quantum.py`` caches one built gate per
-        chosen encoding or RHS preparation, and its inverse, under
-        ``qls_base_gates``. Saving them lets a loaded Run reuse the same gates
-        instead of synthesizing the encodings again.
+        ``quantum._phase_record`` keeps one `QLSPhaseRecord` per recipe under
+        ``qls_phases``. Its phases are written once as an NPY array and its
+        other fields as JSON, so a reopened Run or a saved Result has the
+        phases that its circuits used without a new synthesis.
+        ``quantum._query_circuit`` caches one built gate per chosen encoding or
+        RHS preparation, and its inverse, under ``qls_base_gates``, saved as
+        QPY instructions, so a loaded Run reuses them instead of synthesizing
+        the encodings again. A Result's context holds the phase records only
+        (``snapshot_result_context``).
         """
         return dict(
+            phases=tuple(
+                dict(identity=record.identity, recipe_id=record.recipe_id,
+                     phases=files.write_array(f"qls-phases-{i}.npy", record.phases),
+                     residual=record.residual, fft_lengths=list(record.fft_lengths),
+                     residuals=list(record.residuals), solver=record.solver.model_dump(mode="json"),
+                     environment=[source.model_dump(mode="json") for source in record.environment])
+                for i, record in enumerate(context.get("qls_phases", {}).values())
+            ),
             gates=tuple(
                 (key, files.write_instruction(f"qls-query-{i}.qpy", gate))
                 for i, (key, gate) in enumerate(context.get("qls_base_gates", {}).items())
-            )
+            ),
         )
 
     def load_run_context(self, data, files):
-        """Restore the ``qls_base_gates`` cache written by ``save_run_context``.
+        """Restore the ``qls_phases`` records and the ``qls_base_gates`` cache written by ``save_run_context``.
 
-        JSON stores an adjoint key ``(base_id, "adjoint", native_ucg)`` as a
-        list, so it is turned back into a tuple.
+        The phases are read by ``quantum._saved_phase_records``, which a
+        live Run also uses to read a committed record again. JSON stores an
+        adjoint key ``(base_id, "adjoint", native_ucg)`` as a list, so it is
+        turned back into a tuple.
         """
+        from .quantum import _saved_phase_records
+
         return dict(
+            qls_phases=_saved_phase_records(data["phases"], files),
             qls_base_gates={
                 tuple(key) if isinstance(key, list) else key: files.read_instruction(name)
                 for key, name in data["gates"]
-            }
+            },
         )
+
+    @staticmethod
+    def snapshot_result_context(context):
+        """Return the context that a Result keeps: the Run's phase records, read-only, without the gate cache.
+
+        Analysis binds the residual of these records to the observations
+        whose preparation records name them (``quantum._phase_evidence``),
+        and a saved Result keeps them, so its verification needs no Run.
+        """
+        from types import MappingProxyType
+
+        return MappingProxyType(dict(qls_phases=MappingProxyType(dict(context.get("qls_phases", {})))))
 
 
 def _classical_plan(method, problem, *, output, rng, rec, svd):

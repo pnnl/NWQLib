@@ -90,12 +90,17 @@ class LogicalPreparationReceipt(Record):
     measured CPU time or memory. defined_selections are the native definition templates actually
     built, including cached bases, and are not counts of specializations or
     operations. The exact call arguments remain in the Realization that
-    planning chose.
+    planning chose. evidence names the Method data that the construction
+    used and that the Method keeps in its context, such as the identity of
+    the QLS phase record whose angles the circuit holds, so analysis can
+    tell which data produced an observation. It is empty when the
+    construction used none.
     """
 
     dynamic_visits: Count
     reserved_work: Count | None
     defined_selections: tuple[ContentID, ...]
+    evidence: tuple[Text, ...] = ()
 
 
 class CountsSampling(Record):
@@ -205,12 +210,12 @@ _ROUNDOFF_PER_OPERATION = {
 
 
 class TemplateBinding(Record):
-    """The parameter values that bind a compiled template circuit to one point of a static Plan.
+    """The parameter values that bind a compiled template circuit to one point of a Plan whose experiments are fixed in advance.
 
     A point is an experiment, or one combination of values of an
     experiment's range axes. A backend that binds parameterized circuits
-    (IBM Runtime and Aer) compiles one template for each group of points of a
-    static Plan whose circuits differ only in rotation angles
+    (IBM Runtime and Aer) compiles one template for each group of points of
+    such a Plan whose circuits differ only in rotation angles
     (`Method.row_templates`). Each point keeps its own preparation record
     with this binding, and the records of one template share its `snapshot`
     and saved circuit (`payload`).
@@ -222,8 +227,12 @@ class TemplateBinding(Record):
     ([`IBMRuntimeBackend`][nwqlib.backends.ibm_runtime.IBMRuntimeBackend],
     `use_fractional_gates`). The points that need the same correction
     gates (`correction`) share one such circuit, its `snapshot` and its
-    saved copy (`payload`), and the compiled template is saved once
-    (`base`).
+    saved copy (`payload`). The compiled template is saved once (`base`).
+
+    `correction`. It holds one digit `2c + b` for each distinct
+    parameterized RZZ angle. For this point's angle θ = kπ + r with
+    -π/2 ≤ r ≤ π/2, b is 1 when r < 0 (an X gate before and after RZZ(|r|))
+    and c is k mod 2 (an RZ(π) gate on each of the two qubits).
 
     Attributes:
         key: The Method's identifier of the template's gate sequence and
@@ -240,17 +249,14 @@ class TemplateBinding(Record):
         compiled: Whether this record's preparation compiled the template.
             The other records of the template use that compiled circuit,
             bound directly or through a circuit folded from it, without
-            compiling or lowering again, so their
+            compiling or building it again, so their
             `construction_work_reserved` is zero.
         correction: Default `None`. For a compiled template with
             parameterized RZZ angles, one digit `2c + b` for each distinct
             such angle, in the order of its first gate in the compiled
-            template. For this point's angle θ = kπ + r with
-            -π/2 ≤ r ≤ π/2, b is 1 when r < 0 (an X gate before and after
-            RZZ(|r|)) and c is k mod 2 (an RZ(π) gate on each of the two
-            qubits). `None` when the compiled template has no parameterized
-            RZZ angle, and then the point binds the compiled template
-            itself.
+            template. It is `None` when the compiled template has no
+            parameterized RZZ angle, and then the point binds the compiled
+            template itself. See `correction` above.
         base: Default `None`. Where the compiled template is saved, from
             which a later preparation builds the circuit of a correction not
             yet used, for records with a `correction` in a Run saved to a
@@ -278,13 +284,84 @@ class PreparedArtifact(Record):
     """The preparation record of one circuit or classical computation: what was built, for which target, and its roundoff bounds.
 
     `run.data.receipts` and `result.data.receipts` hold one per preparation.
-    It describes the prepared circuit and holds no executable bytes.
+    The record describes the prepared circuit and holds no executable bytes.
+    Reading this record loads no circuit data. The fields below are
+    read-only.
+
     `snapshot` names a circuit built in this process and is not a verified
-    file digest. `target` and `compiler` are recorded when the circuit is
-    prepared. The concrete parameter values (`realization`) survive failed
-    attempts and the reopening of a saved Run, so recovering them needs no
-    completed observation and no guess of a default point. Reading this
-    record loads no circuit data. The fields below are read-only.
+    hash of a file. `target` and `compiler` are recorded when the circuit is
+    prepared. The concrete parameter values (`realization`) are kept through
+    failed attempts and the reopening of a saved Run. Recovering them
+    therefore needs no completed observation and no guess of a default
+    point.
+
+    `native_operations`. For a coherent statevector readout on Aer,
+    including a trajectory, the count is the number of backend evolution
+    operations that execute. This includes every executed operation of a
+    readout view (a basis change applied before a point's readout) and of
+    its inverse.
+
+    The count includes no save instruction, because a save evaluates or
+    copies the current state and adds no state error to the continuing
+    state. It is not multiplied by the number of saved labels or points, and
+    one whole-trajectory count gives a conservative window for every point.
+
+    On Aer, for a body with control flow and for sampled counts, it counts
+    every instruction of the prepared backend circuit. Other adapters state
+    their own count.
+
+    `population`. The values mean:
+
+    - For an exact readout, `"unconditional"` means that no measurement or
+      reset precedes it.
+    - `"native_conditioned"`, possible only for Pauli expectation and
+      probability readouts, marks a preceding measurement or reset that can
+      condition the simulator state from which the readout is computed.
+    - `"unknown"` means that the conditioning could not be established, for
+      example after unresolved control flow.
+
+    Every other readout kind, including sampled counts, and every classical
+    routine use `"unconditional"`.
+
+    `statevector_roundoff`. For a state ``z`` before correction and its
+    saved value ``z_saved``, the pair ``(t, e)`` bounds their 2-norm
+    distance modulo one global phase by ``t * ||z||_2 + e``. Thus ``t`` is
+    relative to the input norm, and ``e`` is an absolute 2-norm allowance.
+    The bound is included in the error of every user of this execution's
+    saved statevectors (``saved_state_error`` and
+    ``saved_state_probability_window``).
+
+    ``(0.0, 0.0)`` denotes an assessed zero-error operation, including no
+    product or multiplication by the represented factor ``(1.0, ±0.0)`` under
+    the classical arithmetic model.
+
+    `initial_state_error`. Aer sets the state vector ``v`` directly as its
+    initial state on a noiseless statevector target when a direct state
+    preparation is the circuit's first instruction and is executed, that is,
+    the readout observes the state after it. The value bounds both the
+    2-norm distance from ``v`` to the unit state ``v/||v||_2`` and the
+    deviation of its total probability from one.
+
+    ``probability_window`` and ``state_error`` add ``initial_state_error``
+    to their bounds for the other operations. The value is computed from
+    ``v`` with exact rational arithmetic and rounded upward
+    ([Engineering constants](../ENGINEERING_CONSTANTS.md#probability-windows-of-exact-execution)).
+
+    `native_depth`. IBM Runtime records it for its compiled circuit, and the
+    depth is [qualified](../ibm.md#native-two-qubit-depth) only for counts
+    that keep the provider's dynamical decoupling and twirling off
+    (`IBMRuntimeBackend.options_json`). The other backends record `None`.
+    With a requested native-depth limit, a circuit is rejected before
+    submission when its depth is not qualified, or when a package version in
+    `environment` differs from the installed one
+    (`nwqlib.backends.inspection.check_native_depth_cap`).
+
+    `template`. With a template, `snapshot`, `payload`, `native_operations`,
+    `native_depth` and `environment` describe the circuit that this
+    experiment runs. That circuit is the compiled template, or with
+    `template.correction` the circuit folded from it for that correction.
+    The target, compiler, native layouts and options are those of the
+    compilation, and `runtime` is the seed that compiled the template.
 
     Attributes:
         schema_version: Fixed `10`. Version of the saved record format.
@@ -296,38 +373,31 @@ class PreparedArtifact(Record):
             even before any result exists.
         construction_id: Content hash of the construction used for this
             preparation.
-        snapshot: Name of the circuit built in this process, not a digest of
+        snapshot: Name of the circuit built in this process, not a hash of
             its bytes.
         target: The backend target (`Source`) when the circuit was prepared.
         compiler: The compiler or preparation code (`Source`).
         runtime: The runtime seed and backend preparation options in effect.
-        observation: The readout ([`ObservationSpec`][nwqlib.core.planning.ObservationSpec]).
+        observation: The readout
+            ([`ObservationSpec`][nwqlib.core.planning.ObservationSpec]).
         quantum_layout: Layout of the logical quantum registers.
         classical_layout: Layout of the logical classical registers.
-        native_basis: The backend's gate names after preparation.
+        native_basis: Gate names after preparation. Most backends record the
+            gates of their target. IonQ records the gates that this circuit
+            uses, so two circuits of one IonQ configuration can differ here.
         environment: Versions of the packages used by the preparation
             (`Source` records).
         preparation_time: Time of the preparation.
         construction_work_reserved: Circuit construction work counted before
             execution, in work units: `logical.reserved_work` of the record
-            that built the circuit, the definitions its own construction
-            copied included (`LogicalPreparationReceipt`), and zero for a
-            record that binds an already compiled template. `None` when that
-            work is unknown.
+            that built the circuit, including the definitions that its own
+            construction copied (`LogicalPreparationReceipt`), and zero for a
+            record that binds an already compiled template. It is `None` when
+            that work is unknown.
         logical: Record of how the logical circuit was built, or None for a
             classical preparation.
         native_operations: Prepared operation count, or None when unavailable.
-            For a coherent statevector readout on Aer, a trajectory included,
-            it counts the backend evolution operations that execute, including
-            every executed operation of a readout view (a basis change applied
-            before a point's readout) and of its inverse. It counts no save
-            instruction, because a save evaluates or copies the current state
-            and adds no state error to the continuing state. It is not
-            multiplied by the number of saved labels or points, and one
-            whole-trajectory count gives a conservative window for every
-            point. On Aer, for a body with control flow and for sampled
-            counts, it counts every instruction of the prepared backend
-            circuit. Other adapters state their own count.
+            See `native_operations` above.
         host_preparation_work_reserved: Setup work of the classical
             computation counted for this preparation.
         selected_kernel_id: Content hash of the classical computation's
@@ -338,15 +408,7 @@ class PreparedArtifact(Record):
             the simulator computes probabilities, Pauli expectation values or
             amplitudes without shot sampling, subject to numerical rounding.
             The value is `"unconditional"`, `"native_conditioned"` or
-            `"unknown"`. For an exact readout, `"unconditional"` means that
-            no measurement or reset precedes it. `"native_conditioned"`,
-            possible only for Pauli expectation and probability readouts,
-            marks a preceding measurement or reset that can condition the
-            simulator state from which the readout is computed. `"unknown"`
-            means that the conditioning could not be established, for example
-            after unresolved control flow. Every other readout kind, sampled
-            counts included, and every classical routine use
-            `"unconditional"`.
+            `"unknown"`. See `population` above.
         payload: Where the backend's circuit bytes are saved, or None. It
             holds no bytes itself.
         native_quantum_layout: Layout of the compiled quantum registers.
@@ -364,64 +426,34 @@ class PreparedArtifact(Record):
         probability_window_exclusions: Labels of the backend operations,
             readout path, simulator version or non-default compiler
             optimization level whose effect the derivation of
-            ``probability_window`` does not bound. An empty tuple means the
-            whole execution lies inside it. None means the preparing backend
-            did not assess it.
+            ``probability_window`` does not bound. An empty tuple means that
+            the derivation covers the whole execution. None means the
+            preparing backend did not assess these labels.
         body_length: Number of bound logical operations of the planned
             body, the largest trajectory boundary, recorded for a trajectory,
             and None otherwise.
         boundaries: Resolved boundary of each trajectory point in declaration
             order, with the end-position shorthand resolved before backend
             preparation, and empty for other readouts.
-        statevector_roundoff: The bound ``(t, e)`` on the error of the classical
-            phase correction of this execution's saved statevectors, the
-            componentwise maxima over the record's saved states. It is
-            included in the error of every user of those statevectors
-            (``saved_state_error`` and ``saved_state_probability_window``).
-            For a state ``z`` before correction and its saved value
-            ``z_saved``, the pair bounds their 2-norm distance modulo one
-            global phase by ``t * ||z||_2 + e``. Thus ``t`` is relative to
-            the input norm and ``e`` is an absolute 2-norm allowance.
-            ``(0.0, 0.0)`` denotes an assessed zero-error operation,
-            including no product or multiplication by the represented
-            factor ``(1.0, ±0.0)`` under the classical arithmetic model.
-            ``None`` means the classical correction was not assessed.
+        statevector_roundoff: The bound ``(t, e)`` on the error of the
+            classical phase correction of this execution's saved
+            statevectors, the componentwise maxima over the record's saved
+            states. It is ``None`` when the classical correction was not
+            assessed. See `statevector_roundoff` above.
         initial_state_error: Upper bound on ``| ||v||_2**2 - 1 |`` for the
             state vector ``v`` that the simulator set directly as its initial
             state, in place of building the circuit of a direct state
-            preparation, or `None` when no state was set directly. Aer sets
-            it on a noiseless statevector target when such a preparation is
-            the circuit's first instruction and is executed, that is, the
-            readout observes the state after it. It bounds both the 2-norm
-            distance from ``v`` to the unit state ``v/||v||_2`` and the
-            deviation of its total probability from one, and
-            ``probability_window`` and ``state_error`` add it to their
-            bounds for the other operations. It is computed from ``v`` with
-            exact rational arithmetic and rounded upward
-            ([Engineering constants](../ENGINEERING_CONSTANTS.md#probability-windows-of-exact-execution)).
+            preparation, or `None` when no state was set directly. See
+            `initial_state_error` above.
         native_depth: The native two-qubit depth of the prepared circuit on
             the backend's target (`NativeDepth`), computed once at preparation
-            and kept unchanged after the Run is reopened. `None` means the
-            backend did not compute it. IBM Runtime records it for its compiled
-            circuit, qualified only for counts that keep the provider's dynamical
-            decoupling and twirling off (`IBMRuntimeBackend.options_json`).
-            The other backends record `None`.
-            A requested native-depth limit refuses a circuit before submission
-            when its depth is not qualified, or when a package version in
-            `environment` differs from the installed one
-            (`nwqlib.backends.inspection.check_native_depth_cap`).
+            and kept unchanged after the Run is reopened. It is `None` when
+            the backend did not compute it. See `native_depth` above.
         template: The values that bind this point (an experiment, or one
             combination of its range-axis values) to a compiled template
             circuit shared with other points
             ([`TemplateBinding`][nwqlib.execution.TemplateBinding]), or `None`
-            for a circuit prepared for this point alone. With a
-            template, `snapshot`, `payload`, `native_operations`,
-            `native_depth` and `environment` describe the circuit that this
-            experiment runs:
-            the compiled template, or with `template.correction` the circuit
-            folded from it for that correction. The target, compiler, native
-            layouts and options are those of the compilation, and `runtime`
-            is the seed that compiled the template.
+            for a circuit prepared for this point alone. See `template` above.
     """
 
     schema_version: Literal[10] = 10
@@ -466,12 +498,17 @@ class PreparedArtifact(Record):
     def probability_window(self) -> float:
         """The allowed absolute difference between one and the sum of the probabilities in one complete distribution from this execution's exact readout.
 
-        It is ``max(1e-12, (c*G + 2**(n+1) + 10)*u)`` for G backend operations,
-        the circuit width n, the executing simulator's per-instruction
-        constant c and ``u = 2**-53``, as [Engineering
-        constants](../ENGINEERING_CONSTANTS.md) derives, plus
-        ``initial_state_error`` when the initial state was set directly. A
-        target without a derived constant of its own uses Aer's, the larger
+        The window is
+
+            max(1e-12, (c*G + 2**(n+1) + 10)*u)
+
+        plus ``initial_state_error`` when the initial state was set directly.
+        Here G is the number of backend operations, n the circuit width, c the
+        executing simulator's per-instruction constant and ``u = 2**-53``.
+        [Engineering constants](../ENGINEERING_CONSTANTS.md) derives the
+        formula.
+
+        A target without a derived constant of its own uses Aer's, the larger
         one. Classical preparations and unknown counts keep the fixed floor
         ``1e-12``.
         """
@@ -482,31 +519,44 @@ class PreparedArtifact(Record):
     def state_error(self, resolved=()):
         """Return ``(delta, None)`` for this execution's final-state budget, or ``(None, reason)``.
 
-        delta is ``native_state_error`` of the backend operation count with the
-        target's derived per-instruction constant, a first-order bound on
-        ``||psi_hat - exp(i phi) psi||_2`` against the unitary backend circuit,
-        plus ``initial_state_error`` when the initial state was set directly.
-        Here ``psi_hat`` is the computed state, ``psi`` is the ideal unit
-        state of that circuit and ``phi`` is one common global phase.
-        It describes distance modulo one common global phase. It does not
+        delta is the [state budget](../glossary.md#state-budget) of the final
+        state. It is ``native_state_error`` of the backend operation count
+        with the target's derived per-instruction constant, a first-order
+        bound on
+
+            ||psi_hat - exp(i phi) psi||_2
+
+        against the unitary backend circuit, plus ``initial_state_error`` when
+        the initial state was set directly. Here ``psi_hat`` is the computed
+        state, ``psi`` is the ideal unit state of that circuit and ``phi`` is
+        one common global phase.
+
+        delta describes distance modulo one common global phase. It does not
         bound the exact prefix phase, the summation that accumulates the
         prefix phase of a saved state, the subtraction forming its correction
         angle, or a phase-defined amplitude. The users of a saved statevector
-        use ``saved_state_error``. It exists only
-        when the derivation covers the whole execution, that is, for a
-        circuit on a target with a derived constant, a known operation count
-        and assessed ``probability_window_exclusions`` that are all in
-        ``resolved``, the labels whose effect the caller's own readout bounds.
+        use ``saved_state_error``.
+
+        delta exists only when the derivation covers the whole execution, that
+        is, when all of these hold:
+
+        - the preparation is a circuit on a target with a derived constant
+        - the operation count is known
+        - ``probability_window_exclusions`` are assessed and all in
+          ``resolved``, the labels whose effect the caller's own readout
+          bounds
+
         Unlike ``probability_window``, an unknown count or target gets no
         default constant and no floor. The budget enters the bound on
         differences of point probabilities, which QHD uses for the tie window
-        of its most probable point. The Aer constant that
-        ``probability_window`` takes for an unknown target has no derivation
-        for that target. When the count is unknown, its ``1e-12`` floor
-        sets the allowed absolute difference between one and the sum of the
-        probabilities in one exact-readout distribution. That floor is a
-        validation convention, not a derived state-error bound, so neither
-        fallback supplies delta.
+        of its most probable point.
+
+        The Aer constant that ``probability_window`` takes for an unknown
+        target has no derivation for that target. When the count is unknown,
+        the ``1e-12`` floor of ``probability_window`` sets the allowed absolute
+        difference between one and the sum of the probabilities in one
+        exact-readout distribution. That floor is a validation convention, not
+        a derived state-error bound, so neither fallback supplies delta.
         """
         per_operation = _ROUNDOFF_PER_OPERATION.get(self.target.name)
         if self.execution != "quantum_circuit" or per_operation is None:
@@ -523,16 +573,20 @@ class PreparedArtifact(Record):
     def saved_state_error(self, resolved=()):
         """Return ``(delta_saved, reason)``: ``state_error(resolved)`` after the classical correction of a saved state.
 
-        ``delta_saved = delta + t (1 + delta) + e`` with ``(t, e)`` the
-        record's ``statevector_roundoff``. Like ``state_error`` it
-        is a distance modulo one common global phase, conditional on the
-        backend's first-order model. It returns the unavailable reason of
-        ``state_error`` unchanged when delta is unavailable, and an
-        unavailable reason for the missing assumption when the classical
-        correction was not assessed. Code that reads a saved statevector uses
-        it. Probability and Pauli readouts that the backend saves directly
-        keep ``state_error``, since their buffers undergo no classical
-        correction.
+        With ``(t, e)`` the record's ``statevector_roundoff``,
+
+            delta_saved = delta + t (1 + delta) + e
+
+        Like ``state_error``, it is a distance modulo one common global phase,
+        conditional on the backend's first-order model.
+
+        It returns the unavailable reason of ``state_error`` unchanged when
+        delta is unavailable. It returns an unavailable reason for the missing
+        assumption when the classical correction was not assessed.
+
+        Code that reads a saved statevector uses it. Probability and Pauli
+        readouts that the backend saves directly keep ``state_error``, since
+        their buffers undergo no classical correction.
         """
         if self.statevector_roundoff is None:
             return None, "saved-state host correction was not assessed"
@@ -543,11 +597,13 @@ class PreparedArtifact(Record):
     def saved_state_probability_window(self):
         """``probability_window`` propagated through the classical correction of a saved state, or None.
 
-        ``omega_saved = omega + (2t + t**2)(1 + omega) + 2(1 + t)(1 + omega) e
-        + e**2`` with ``omega`` equal to this record's ``probability_window``
-        and ``(t, e)`` its ``statevector_roundoff``. An unassessed correction
-        gives None, not the uncorrected window, so it yields no finite
-        allowance for the check of a total probability.
+        With ``omega`` equal to this record's ``probability_window`` and
+        ``(t, e)`` its ``statevector_roundoff``, the window is
+
+            omega_saved = omega + (2t + t**2)(1 + omega) + 2(1 + t)(1 + omega) e + e**2
+
+        An unassessed correction gives None, not the uncorrected window, so
+        the check of a total probability gets no finite allowance.
         """
         if self.statevector_roundoff is None:
             return None
@@ -624,10 +680,10 @@ class EstimateValue(Record):
     It answers an `ObservableEstimateSpec`, and `ExpectationAnalysis.estimates`
     holds the estimates of an Expectation run. The `standard_error` is the
     uncertainty value that the provider reported. NWQLib does not verify its
-    statistical interpretation, and NWQLib's error budget excludes provider
-    processing and hardware error, so it is not total physical error or a
-    certified bound. Settings that the provider applied without reporting
-    them, extra shots and billing remain unknown.
+    statistical interpretation. NWQLib's error budget excludes provider
+    processing and hardware error, so the standard error is not total
+    physical error or a certified bound. Settings that the provider applied
+    without reporting them, extra shots and billing remain unknown.
 
     Attributes:
         kind: Fixed `"estimate"`.
@@ -795,22 +851,24 @@ class VerificationReceipt(Record):
     `result.verify(checks=...)` returns it as the first element of
     `(receipt, facts)`, and so do `verify_projected`, `verify_energy_shift`
     and `verify_number_sector`. The raw values sit in the `facts` of each
-    entry of `applications`. Each returned fact
-    with a value cites this verification record through its
-    `fact.evidence.artifact`, which equals `receipt.content_id`. Loading a saved
-    verification record creates no new invocation and repeats no computation.
-    A missing verification record does not show whether a reference ran, and
-    two verification records do not show that their calls were statistically
-    independent. The fields below are read-only.
+    entry of `applications`. Each returned fact with a value cites this
+    verification record through its `fact.evidence.artifact`, which equals
+    `receipt.content_id`.
+
+    Loading a saved verification record makes no new `verify` call and
+    repeats no computation. A missing verification record does not show
+    whether a reference ran. Two verification records do not show that their
+    calls were statistically independent. The fields below are read-only.
 
     Attributes:
         schema_version: Format version of the record, 2.
         plan_id: Content hash of the Plan of the checked Result.
         invocation_id: Identifier of the `verify` call that produced the
-            record, which tells two calls with equal inputs apart. `None`
-            for a record built by hand or of unknown origin.
+            record, which tells two calls with equal inputs apart. It is
+            `None` for a record built by hand or of unknown origin.
         result_id: Content hash of the checked Result.
-        construction_id: Content hash of the construction of that Plan.
+        construction_id: Content hash of the construction of the Plan of the
+            checked Result.
         artifact_ids: Content hashes of the saved arrays that the check
             read, distinct. Empty when it read none.
         reference: The [`Source`][nwqlib.core.records.Source] of the
@@ -956,19 +1014,24 @@ class Histogram:
       the least significant 64 bits and the padding bits above w are zero.
     - ``index_list()``: the outcome indices as Python integers, for every w.
 
-    Entries keep the order in which the chunk stores them, and nothing is sorted.
-    A probability chunk stores a dense marginal by outcome position, every
-    outcome including exact zeros, or a sparse marginal with strictly
-    increasing indices of its nonzero values (``ProbabilityArrays``), so its
-    entries are in increasing index order. A dense marginal's indices are
-    formed when they are first requested. For a histogram obtained from a
-    validated count chunk, every weight and the exact total are in
-    ``[0, 2**63 - 1]``, and the total equals ``returned_shots`` and does not
-    exceed the requested shots. Because the weights are nonnegative, an int64
-    sum of this single chunk's weights cannot overflow. Totals combined across
-    measurements require an overflow-safe accumulation. An empty chunk gives
-    ``indices()`` of shape ``(0,)`` and ``packed_indices()`` of shape
-    ``(0, words)``.
+    Entries keep the order in which the chunk stores them, and nothing is
+    sorted. A probability chunk stores one of two marginals
+    (``ProbabilityArrays``), so its entries are in increasing index order:
+
+    - a dense marginal by outcome position, every outcome including exact
+      zeros, whose indices are formed when they are first requested
+    - a sparse marginal with strictly increasing indices of its nonzero
+      values
+
+    For a histogram obtained from a validated count chunk, every weight and
+    the exact total are in ``[0, 2**63 - 1]``, and the total equals
+    ``returned_shots`` and does not exceed the requested shots. Because the
+    weights are nonnegative, an int64 sum of this single chunk's weights
+    cannot overflow. Totals combined across measurements require an
+    overflow-safe accumulation.
+
+    An empty chunk gives ``indices()`` of shape ``(0,)`` and
+    ``packed_indices()`` of shape ``(0, words)``.
 
     Code that builds a Histogram directly must supply inputs that already
     follow this layout. The constructor converts the integers to packed words
@@ -1105,42 +1168,80 @@ class ObservationChunk(Record):
     can be sampled counts, an exact readout (probabilities, Pauli
     expectation values or amplitudes that a simulator computes without shot
     sampling, subject to numerical rounding), a provider's estimate of an
-    expectation value, or the results of a classical routine. A chunk keeps their sufficient statistics, never one
-    record per shot. Chunks of different attempts stay distinct even when their values
-    are equal. Their identifiers record where the data came from and are not
+    expectation value, or the results of a classical routine.
+
+    A chunk keeps their sufficient statistics, never one record per shot.
+    Chunks of different attempts stay distinct even when their values are
+    equal. Their identifiers record where the data came from and are not
     evidence that random measurements are independent.
 
     Read probabilities and counts with `histogram()`, whose layout
     [`Histogram`][nwqlib.execution.Histogram] states, and build such a chunk
-    with `from_histogram`. Counts are stored as JSON `CountBin` records.
-    Every count, the exact total and the requested shots are at most
-    `2**63 - 1`, the int64 maximum of the count weights that the reader
-    returns, and a chunk outside that range is rejected. A probability
-    marginal stores its values in binary arrays. The chunk holds one
-    `ProbabilityArrays` record with the array manifests and the summary
-    values computed when the arrays were saved. The arrays live in the array
-    store of the Run or Result that holds the chunk. A chunk from a Run, from
-    `load_run` or `load_result`, or a revision or copy of such a chunk reads
-    them from that store. A chunk rebuilt from JSON in any other way cannot
-    read its arrays, and its `histogram()` raises an error
-    that names the loader to use.
+    with `from_histogram`.
 
-    A trajectory stores one chunk per observation point. The
-    chunk names its `point` and resolved `boundary`, so a saved value maps to
-    its body, point and preparation record after reloading. A trajectory
-    stores one full declaration in its preparation record and one row per
-    point, with only that point's readout declaration and the content hash
-    of the shared declaration on the row. Storage and validation are linear
-    in the total size of the declarations and payloads, with no per-point copy
-    or rescan of the full schedule. The chunk's `observation` is
-    `ObservationSpec.point_observation` of the point, and `trajectory_id` is
-    the content hash of the full declaration. Joining the chunk to its
-    preparation record, in `validate_unit_bound` and when the Run records the
-    chunk, checks both. Point chunks share the completion, preparation,
-    shots and backend work of the execution that produced them. The chunks
-    of one execution share its run, attempt and job, and differ in `chunk`. A missing point makes
+    Counts are stored as JSON `CountBin` records. Every count, the exact
+    total and the requested shots are at most `2**63 - 1`, the int64 maximum
+    of the count weights that `histogram()` returns. A chunk outside that
+    range is rejected.
+
+    A probability marginal stores its values in binary arrays. The chunk
+    holds one `ProbabilityArrays` record with the array manifests and the
+    summary values computed when the arrays were saved. The arrays live in
+    the array store of the Run or Result that holds the chunk.
+
+    A chunk from a Run, from `load_run` or `load_result`, or a revision or
+    copy of such a chunk reads them from that store. A chunk rebuilt from
+    JSON in any other way cannot read its arrays, and its `histogram()`
+    raises an error that names the loader to use.
+
+    **Trajectories.** A trajectory stores one chunk per observation point.
+    The chunk names its `point` and resolved `boundary`, so a saved value
+    maps to its body, point and preparation record after reloading. The
+    chunk's `observation` is `ObservationSpec.point_observation` of the
+    point, and `trajectory_id` is the content hash of the full declaration.
+    Joining the chunk to its preparation record, in `validate_unit_bound`
+    and when the Run records the chunk, checks both `observation` and
+    `trajectory_id`.
+
+    Point chunks share the completion, preparation, shots and backend work
+    of the execution that produced them. The chunks of one execution share
+    its run, attempt and job, and differ in `chunk`. A missing point makes
     the quantity that depends on it incomplete. It never causes the shared
     prefix to be run again in analysis or loading.
+
+    A trajectory stores one full declaration in its preparation record and
+    one row per point, with only that point's readout declaration and the
+    content hash of the shared declaration on the row. Storage and
+    validation are linear in the total size of the declarations and
+    payloads, with no per-point copy or rescan of the full schedule.
+
+    `population`. The values mean:
+
+    - For an exact readout, `"unconditional"` means that no measurement or
+      reset precedes it.
+    - `"native_conditioned"`, possible only for Pauli expectation and
+      probability readouts, marks a preceding measurement or reset that can
+      condition the simulator state from which the readout is computed.
+    - `"unknown"` means that the conditioning could not be established, for
+      example after unresolved control flow.
+
+    Every other readout kind, including sampled counts, and the results of
+    every classical routine use `"unconditional"`.
+
+    `physical_scale`. Its meaning for each Method:
+
+    - For LCHS and the QLS ``qsvt_inverse`` solver, it is the norm of the
+      output vector, and analysis multiplies the unit solution direction by
+      it.
+    - For Expectation, Lanczos and QPE, it is the norm of the supplied input
+      state. Expectation's physical quadratic form uses it, and the
+      eigenvalue Methods record it with the input, since an energy does not
+      depend on the state's norm.
+    - QHD, FixedGCIM and ADAPT classical chunks carry None, because their
+      scalars need no recovery.
+    - A QLS shortcut chunk carries None, because the shortcut recovers no
+      physical norm.
+    - Quantum circuit chunks other than amplitude readout carry None.
 
     Attributes:
         schema_version: Fixed `3`. Version of the saved record format.
@@ -1163,21 +1264,13 @@ class ObservationChunk(Record):
             execution that produced the data.
         job: Identifier of the job that produced the data, not of a later
             reduction.
-        chunk: Position of this part within that job.
+        chunk: Position of this part within the job that produced the data.
         observation: The readout against which the returned statistics are
             checked. For a trajectory point, it is that point's single-point
             readout.
         population: The recorded conditioning of an exact readout,
-            `"unconditional"`, `"native_conditioned"` or `"unknown"`. For an
-            exact readout, `"unconditional"` means that no measurement or
-            reset precedes it. `"native_conditioned"`, possible only for
-            Pauli expectation and probability readouts, marks a preceding
-            measurement or reset that can condition the simulator state from
-            which the readout is computed. `"unknown"` means that the
-            conditioning could not be established, for example after
-            unresolved control flow.
-            Every other readout kind, sampled counts included, and the
-            results of every classical routine use `"unconditional"`.
+            `"unconditional"`, `"native_conditioned"` or `"unknown"`. See
+            `population` above.
         returned_shots: Total of the returned counts, or None when no shot
             total is available.
         trajectories: Number of trajectories, or None when unavailable or
@@ -1192,16 +1285,7 @@ class ObservationChunk(Record):
             declaration, or None for a circuit.
         physical_scale: Positive factor that restores physical magnitude to
             this chunk's unit-normalized data, or None. Its meaning belongs to
-            the Method. For LCHS and the QLS ``qsvt_inverse`` solver it is the
-            norm of the output vector, and analysis multiplies the unit
-            solution direction by it. For Expectation, Lanczos and QPE it is
-            the norm of the supplied input state. Expectation's physical
-            quadratic form uses it, and the eigenvalue Methods record it with
-            the input, since an energy does not depend on the state's norm.
-            QHD, FixedGCIM and ADAPT classical chunks carry None, because their
-            scalars need no recovery, a QLS shortcut chunk carries None
-            because the shortcut recovers no physical norm, and quantum
-            circuit chunks other than amplitude readout carry None.
+            the Method. See `physical_scale` above.
         physical_scale_unavailable: Why ``physical_scale`` is None, because the
             scale is unavailable or no recovery applies. Classical and
             amplitude chunks set exactly one of the two fields.
@@ -1210,7 +1294,8 @@ class ObservationChunk(Record):
         unavailable: Named outputs that could not be produced.
         point: ID of the trajectory point whose values this chunk holds, or
             None for a readout without a point schedule.
-        boundary: Resolved boundary of that point in the planned body, or None.
+        boundary: Resolved boundary of the trajectory point in the planned
+            body, or None.
         trajectory_id: Content hash of the trajectory declaration that the
             point belongs to, held by the preparation record, or None.
     """
@@ -1377,24 +1462,28 @@ class ObservationChunk(Record):
     def from_histogram(cls, outcomes, /, **fields):
         """Build a probabilities or counts chunk from its outcomes.
 
-        Validation is that of every other construction path, including the
-        count range ``0`` to ``2**63 - 1``. A probability chunk keeps its
-        arrays in memory, with manifests that carry the digest of their
+        The chunk is validated as a chunk built in any other way, including
+        the count range ``0`` to ``2**63 - 1``. A probability chunk keeps its
+        arrays in memory, with manifests that carry the content hash of their
         bytes. Its stored encoding, dense or sparse, and its sorted order are
         those of every saved probability readout.
 
+        `outcomes`. Mapping keys are spelled as the chunk stores them
+        (rightmost character bit 0, no register separators). A pair
+        ``(indices, weights)`` follows the layout of ``Histogram``: 1-D
+        indices for a width of at most 64 or ``(entries, words)`` packed
+        indices for every width, and integer counts or float64
+        probabilities. Empty arrays of shape ``(0,)`` or ``(0, words)``
+        describe an empty chunk whatever their dtype.
+
         Args:
-            outcomes (Mapping | tuple): Either a mapping from bit-string key to weight, with keys
-                spelled as the chunk stores them (rightmost character bit 0,
-                no register separators), or a pair ``(indices, weights)`` in the
-                layout of ``Histogram``: 1-D indices for a width of at most 64
-                or ``(entries, words)`` packed indices for every width, integer
-                counts or float64 probabilities. Empty arrays of shape ``(0,)``
-                or ``(0, words)`` describe an empty chunk whatever their dtype.
-            **fields (object): The other ObservationChunk fields except ``values``.
-                ``observation`` selects counts or probabilities. The width is
-                the number of its qubits (probabilities) or of the bits of
-                ``classical_layout`` (counts).
+            outcomes (Mapping | tuple): Either a mapping from bit-string key
+                to weight or a pair ``(indices, weights)`` in the layout of
+                ``Histogram``. See `outcomes` above.
+            **fields (object): The other ObservationChunk fields except
+                ``values``. ``observation`` selects counts or probabilities.
+                The width is the number of its qubits (probabilities) or of
+                the bits of ``classical_layout`` (counts).
 
         Raises:
             TypeError: When ``values`` is also supplied.
@@ -1450,8 +1539,9 @@ class ObservationChunk(Record):
 
         The chunk builds its Histogram on the first call and returns the same
         read-only object afterwards. The cached Histogram is not a field, so
-        equality, content hashing and serialization never see it. A
-        probability chunk rebuilt from stored JSON returns a Histogram whose
+        equality, content hashing and serialization never see it.
+
+        A probability chunk rebuilt from stored JSON returns a Histogram whose
         ``width`` and ``entries`` come from its summaries. Its arrays are read
         through the array store of its Run or Result on the first access to
         the weights or indices, once per payload for the store's lifetime,
@@ -1701,28 +1791,32 @@ class ObservationChunk(Record):
         record, so this check joins the chunk to its own preparation record.
         Alone, the chunk accepts nonnegative probabilities and masses and
         finite expectations. Counts and classical scalars have no roundoff
-        endpoint here.
+        endpoint here. [Engineering constants](../ENGINEERING_CONSTANTS.md)
+        defines the window in its ``exact_probability_window`` paragraph.
 
-        The window is derived from the preparation record, so each place
-        where a new chunk meets its record calls this method: the decoding of
-        backend output and the validation of a standalone Result before it is
-        saved. Reopening a Run or loading a Result reads chunks that passed
-        one of them and does not call it again. A Method's Result validation
-        may add its own checks, as QLS does for its masses
-        (`_quantum_readout.validate_saved_masses`). Code that creates
-        chunks outside these two places must call this method.
-        [Engineering constants](../ENGINEERING_CONSTANTS.md) defines the
-        window in its ``exact_probability_window`` paragraph.
+        The window is derived from the preparation record, so this method is
+        called in each place where a new chunk meets its record:
+
+        - the decoding of backend output
+        - the validation of a standalone Result before it is saved
+
+        Code that creates chunks outside these two places must call this
+        method. Reopening a Run or loading a Result reads chunks that passed
+        one of these checks and does not call it again. A Method's Result
+        validation may add its own checks, as QLS does for its masses
+        (`_quantum_readout.validate_saved_masses`).
 
         A trajectory point chunk also joins its record's trajectory
         declaration: the same ``trajectory_id``, the declared point's
         single-point readout and its resolved boundary. A reduction point has
         no endpoint here, because classical contractions of saved states have
         their own accumulated error, which the record's probability and Pauli
-        readout term does not bound. Amplitude-derived masses use the
-        record's ``saved_state_probability_window``, which includes the classical
-        correction of the saved state, and are checked for nonnegativity only
-        when that correction was not assessed.
+        readout term does not bound.
+
+        Amplitude-derived masses use the record's
+        ``saved_state_probability_window``, which includes the classical
+        correction of the saved state. They are checked for nonnegativity
+        only when that correction was not assessed.
 
         Args:
             receipt (PreparedArtifact): The chunk's preparation record.
@@ -1831,44 +1925,51 @@ class ExecutionLimits(Record):
     `ExecutionLimits(max_total_shots=10_000_000)`. Every argument is
     optional, and every limit is inclusive. The `max_total_*` limits and
     `max_data_bytes` count totals over the whole Run. Planning does not use
-    these limits. A Method checks its own
-    planning limits, such as `Lanczos.max_bytes`. Raise a limit of an
-    existing Run with `Run.extend_limits`.
+    these limits. A Method checks its own planning limits, such as
+    `Lanczos.max_bytes`. Increase a limit of an existing Run with
+    `Run.extend_limits`.
+
+    `simulator_memory_mb`. It is an upper limit that the memory needs of a
+    simulation are checked against, not memory set aside in advance, and it
+    does not bound the memory of the Python process. When the physical
+    memory cannot be read, NWQLib makes no check of its own and Aer applies
+    its own default.
+
+    `max_data_bytes`. Before a circuit or classical computation runs, the
+    Run sets aside room for its declared results. Preparation records,
+    arrays, checkpoints, caches and results are counted when they are saved.
+    Records about work that has already started, such as its status, timing,
+    provider messages, failure text and the descriptive data saved with its
+    results, are always saved and counted at their actual size.
+
+    The saved total can therefore exceed `max_data_bytes`, by an amount that
+    depends on those records. The Run then starts no new work, saves no new
+    results and cannot be saved to a new folder until
+    `run.extend_limits(max_data_bytes=...)` increases the limit above the
+    saved total. A Run whose saved total exceeds the limit can still be
+    reopened and read. The limit does not bound the memory of the Python
+    process.
 
     Attributes:
         simulator_memory_mb: Default `None`, the physical memory of the
             computer that runs the simulation. Memory allowance of the local
             simulator for the quantum state and its known working arrays. Aer
-            receives it as `max_memory_mb`. It is an upper limit that the
-            memory needs of a simulation are checked against, not memory set
-            aside in advance, and it does not bound the memory of the Python
-            process. When the physical memory cannot be read, NWQLib makes no
-            check of its own and Aer applies its own default.
+            receives it as `max_memory_mb`. See `simulator_memory_mb` above.
         max_total_circuits: Default `None`, no limit on a local simulator and
             `512` on any other backend. Largest number of circuit
-            preparations, and separately of circuit execution attempts.
+            preparations and, as a separate limit, largest number of circuit
+            execution attempts.
         max_total_shots: Default `None`, no limit on a local simulator and
             `1_000_000` on any other backend. Largest total of shots reserved
             for circuit executions, including attempts whose outcome is
             uncertain. A Run on a backend other than Aer or the local NWQ-Sim
-            backend sets these two budgets when the given limits leave them
-            `None`, and `run.extend_limits(max_total_shots=None)` removes one.
+            backend sets `max_total_circuits` and `max_total_shots` to these
+            defaults when the given limits leave them `None`.
+            `run.extend_limits(max_total_shots=None)` removes the shot budget.
         max_data_bytes: Default `None`, no limit. Size of recorded data and
             numerical arrays beyond which the Run starts no new work. It
             counts what the Run stores, in its folder when it has one, not the
-            memory of the computer. Before a circuit or classical computation runs,
-            the Run sets aside room for its declared results, and preparation
-            records, arrays, checkpoints, caches and results are counted when
-            they are saved. Records about work that has already started, such
-            as its status, timing, provider messages, failure text and the
-            descriptive data saved with its results, are always saved and
-            counted at their actual size. The saved total can therefore exceed
-            `max_data_bytes`, by an amount that depends on those records. The
-            Run then starts no new work, saves no new results and cannot be
-            saved to a new folder until `run.extend_limits(max_data_bytes=...)`
-            raises the limit above the saved total. A Run whose saved total
-            exceeds the limit can still be reopened and read. The limit does
-            not bound the memory of the Python process.
+            memory of the computer. See `max_data_bytes` above.
     """
 
     schema_version: Literal[6] = 6
@@ -1929,30 +2030,31 @@ def _unbounded(value):
 
 
 class LimitAmendment(Record):
-    """One raise of a Run's limits, with the Run's counts just before it.
+    """One increase of a Run's limits, with the Run's counts just before it.
 
     `Run.extend_limits` records one in `run.limit_amendments` for each call
-    that raises a limit, and no other code makes one. That call raises at
-    least one limit, lowers none, and refuses a raise whose `max_data_bytes`
-    is below the data bytes the Run has counted. The Run checks new work
-    against its limits before it starts, so the counts of circuits and
-    shots recorded here lie within the old limits. The data
-    bytes lie within the new `max_data_bytes` and can exceed the old one,
-    because records of work that had already started can be saved beyond
-    that limit. The fields below are read-only.
+    that increases a limit, and no other code makes one. That call increases
+    at least one limit and lowers none. It rejects an increase whose
+    `max_data_bytes` is below the data bytes the Run has counted.
+
+    The Run checks new work against its limits before it starts, so the
+    counts of circuits and shots recorded here lie within the old limits.
+    The data bytes lie within the new `max_data_bytes` and can exceed the
+    old one, because records of work that had already started can be saved
+    beyond that limit. The fields below are read-only.
 
     Attributes:
-        sequence: Position in the Run's history of raises, from 1.
-        recorded_at: Time-zone-aware wall-clock time of the raise. It is a
-            timestamp, not a measure of elapsed time.
+        sequence: Position in the Run's history of increases, from 1.
+        recorded_at: Time-zone-aware wall-clock time of the increase. It is
+            a timestamp, not a measure of elapsed time.
         old: The complete
             [`ExecutionLimits`][nwqlib.execution.ExecutionLimits] before the
-            raise.
-        new: The complete `ExecutionLimits` after the raise.
-        circuit_preparations: Circuit preparations so far, failed and unused
-            ones included.
-        circuit_attempts: Circuit execution attempts so far, reserved and
-            uncertain ones included.
+            increase.
+        new: The complete `ExecutionLimits` after the increase.
+        circuit_preparations: Circuit preparations so far, including failed
+            and unused ones.
+        circuit_attempts: Circuit execution attempts so far, including
+            reserved and uncertain ones.
         raw_shots: Shots requested explicitly so far. Unknown sampling inside
             an estimate that a provider manages is not included.
         stored_data_bytes: Bytes of the Run's saved data, without
@@ -2221,28 +2323,39 @@ class ExecutionTrace(Record):
     """The attempts of a Run and the work counted against its limits.
 
     `run.trace` and `result.data.trace` return it. It includes failed and
-    uncertain attempts and unused preparations, so a Result built from it
-    accounts for all the work of the Run, not only the measurements it uses.
+    [uncertain](../glossary.md#uncertain) attempts and unused preparations,
+    so a Result built from it accounts for all the work of the Run, not only
+    the measurements it uses.
+
     `local_prepared_ids` names the successful preparations made in this Run.
     A saved preparation that this Run uses may instead come from another
-    Run that is allowed to use it, and using it counts as execution work,
-    not as a new local preparation. `limits` and `limit_amendments` are the
-    limits and their history when the trace was taken, so raising the
-    Run's limits later does not change an earlier Result. The fields below
-    are read-only.
+    Run that is allowed to use it. Using such a preparation counts as
+    execution work, not as a new local preparation.
+
+    `limits` and `limit_amendments` are the limits and their history when
+    the trace was taken, so increasing the Run's limits later does not
+    change an earlier Result. The fields below are read-only.
+
+    `synthesis_work`. Each distinct matrix counts once while the Run object
+    is open, and again when a reopened Run synthesizes it again. A
+    preparation that failed or was interrupted before its built circuit was
+    saved counts none. For a controlled transformed block, the syntheses are
+    also part of `construction_work_reserved` when that is known, so the
+    two fields overlap and are not added.
 
     Attributes:
         run_id: Identifier of the Run.
         plan_id: Content hash of the Run's Plan.
-        preparations: Number of preparation attempts in this Run, failed and
-            interrupted ones included. It includes the setups of the classical
-            computations that the Method runs on this computer, counted in
-            `host_preparations`.
+        preparations: Number of preparation attempts in this Run, including
+            failed and interrupted ones. It includes the setups of the
+            classical computations that the Method runs on this computer,
+            counted in `host_preparations`.
         construction_work_reserved: Circuit construction work counted in this
             Run, in work units, the sum of `construction_work_reserved` over
-            its saved preparation records. `None` once one of them is `None`.
-        events: Every attempt (`ConsumptionEvent` records), in order, failed
-            and uncertain ones included.
+            its saved preparation records. It is `None` once one of them is
+            `None`.
+        events: Every attempt (`ConsumptionEvent` records), in order,
+            including failed and uncertain ones.
         submissions: The circuit submissions (`SubmissionRecord` records),
             with the attempts of each.
         host_preparations: Number of setup attempts of the classical
@@ -2250,7 +2363,7 @@ class ExecutionTrace(Record):
         host_preparation_work_reserved: Work of the setups of classical
             computations counted in this Run.
         host_invocations: Number of classical computations started,
-            interrupted ones included.
+            including interrupted ones.
         host_work_reserved: Work of classical computations, counted before
             each starts.
         data_bytes_reserved: Bytes set aside for outputs, summed over the
@@ -2260,13 +2373,8 @@ class ExecutionTrace(Record):
             `limits.max_data_bytes`.
         synthesis_work: Work of the exact syntheses of dense unitaries that
             the Run's saved preparations made, in the work units of the dense
-            synthesis size rule, not measured operations or time. Each distinct
-            matrix counts once while the Run object is open, and again when a
-            reopened Run synthesizes it again. A preparation that failed or
-            was interrupted before its lowering result was saved counts none.
-            For a controlled transformed block the syntheses are also part of
-            `construction_work_reserved` when that is known, so the two
-            fields overlap and are not added.
+            synthesis size rule, not measured operations or time. See
+            `synthesis_work` above.
         local_prepared_ids: Content hashes of the successful preparations
             made in this Run.
         cancel_requested: The reason given to `Run.cancel`, or `None`. A
@@ -2275,7 +2383,7 @@ class ExecutionTrace(Record):
         limits: The [`ExecutionLimits`][nwqlib.execution.ExecutionLimits]
             when the trace was taken, or `None` for a trace recorded without
             them.
-        limit_amendments: Every raise of the limits so far
+        limit_amendments: Every increase of the limits so far
             ([`LimitAmendment`][nwqlib.execution.LimitAmendment] records), in
             order.
     """
@@ -2363,18 +2471,24 @@ class RunFailed(RuntimeError):
     """Raised when a run fails, or when the outcome of an attempt cannot be recovered.
 
     `submit`, `Run.resume` and `Run.wait` raise it. `stage` and `status`
-    describe the outcome. A recovery error (`stage="recovery"`) reports an
-    attempt whose outcome is unavailable, with status `"uncertain"`, even
-    when its submission has ended because its output cannot be retrieved.
-    Status `"uncertain"` does not claim that the execution failed. `locator`
-    and `directory` locate the original job and the saved Run, and `failure`
-    is the recorded failure text. `trace` and `exposure` capture the attempts
-    and counted work without another backend call, and `attempt` names the
-    original attempt of a recovery error, whose record and counted work are
-    in `trace` and `exposure`. The message names each of these. For a
-    recovery error, it also tells you to inspect the saved data or cancel the
-    Run, and to start a new Run to execute the Plan again, because nothing is
-    resubmitted in this Run and the attempt stays uncertain and counted.
+    describe the outcome.
+
+    A recovery error (`stage="recovery"`) reports an attempt whose outcome
+    is unavailable, with status `"uncertain"`, even when its submission has
+    ended because its output cannot be retrieved. Status `"uncertain"` does
+    not claim that the execution failed (see
+    [uncertain](../glossary.md#uncertain) in the glossary).
+
+    `locator` and `directory` locate the original job and the saved Run, and
+    `failure` is the recorded failure text. `trace` and `exposure` capture
+    the attempts and counted work without another backend call. `attempt`
+    names the original attempt of a recovery error, whose record and counted
+    work are in `trace` and `exposure`.
+
+    The message names each of these. For a recovery error, it also tells you
+    to inspect the saved data or cancel the Run, and to start a new Run to
+    execute the Plan again, because nothing is resubmitted in this Run and
+    the attempt stays uncertain and counted.
 
     Attributes:
         stage: `"prepare"`, `"execute"` or `"recovery"`.

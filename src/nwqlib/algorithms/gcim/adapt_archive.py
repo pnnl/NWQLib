@@ -103,6 +103,32 @@ def _read_compilers(rows, files):
     )
 
 
+def _read_commutators(names, rec, files):
+    """Map the saved ``[H, A_i]`` arrays read-only and check their headers against the reconstruction.
+
+    The dtypes and shapes must be those of ``AdaptCommutatorTable`` for this
+    reconstruction's width, labels, rows and pool size. No value is read, so
+    reopening a Plan does not bring the rows into memory until a query uses
+    them. None when the Plan forms no commutator.
+    """
+    import numpy as np
+
+    from .adapt_inputs import CommutatorTable
+
+    shape = rec.commutators
+    if shape is None:
+        return None
+    arrays = {name: files.read_array(names[name]) for name in ("keys", "offsets", "rows", "coefficients")}
+    expected = dict(keys=(np.uint64, (shape.labels, (rec.num_qubits + 31) // 32)),
+                    offsets=(np.int64, (len(rec.pool) + 1,)), rows=(np.int64, (shape.rows,)),
+                    coefficients=(np.float64, (shape.rows,)))
+    for name, (dtype, size) in expected.items():
+        if arrays[name].dtype != dtype or arrays[name].shape != size:
+            raise ValueError(f"saved ADAPT commutator {name} array has {arrays[name].dtype} {arrays[name].shape}, "
+                             f"not the {np.dtype(dtype)} {size} of its Plan")
+    return CommutatorTable(rec.num_qubits, **arrays)
+
+
 def save(plan, files):
     """Save original and processed inputs together with the generator compiler data built so far.
 
@@ -115,11 +141,14 @@ def save(plan, files):
     writes this archive before any selection, so the plans it builds later
     are saved with its checkpoints (``save_context``).
 
-    The archive format is ``adapt/9``. Its saved reconstruction carries the
+    The archive format is ``adapt/10``. Its saved reconstruction carries the
     Hamiltonian action allowance (``hamiltonian_action_work``) computed at
     planning under this format's work formula and the effective energy
     thresholds that the run reads. Loading reuses both without recomputing
-    them, so an archive of an earlier format, which lacks those thresholds, is
+    them. A quantum Plan of the default growth writes its ``[H, A_i]`` rows
+    (``adapt_inputs.CommutatorTable``) once, as four NPY files of label keys,
+    member offsets, row positions and coefficients, which the reconstruction's
+    ``commutators`` record describes. An archive of an earlier format is
     rejected. A classical Plan's packed
     action tables are not saved. Loading packs them again and checks their
     cost again (``adapt_actions.build_action_tables``).
@@ -136,9 +165,13 @@ def save(plan, files):
             for i, g in enumerate(method.pool)
         ]
     )
+    table = inputs.commutators
     return dict(
-        format="adapt/9",
+        format="adapt/10",
         plan=plan.to_record(),
+        commutators=None if table is None else {
+            name: files.write_array(f"adapt-commutator-{name}.npy", getattr(table, name))
+            for name in ("keys", "offsets", "rows", "coefficients")},
         problem=files.write_problem(plan.problem),
         output=files.write_output(plan.output),
         method=method.model_dump(mode="json", exclude_computed_fields=True),
@@ -161,8 +194,8 @@ def load(saved, files):
     """Reopen saved generator data and bind the saved query construction without rerunning selection."""
     from .adapt import ADAPT, CompilerPlans
 
-    if saved.get("format") != "adapt/9":
-        raise unsupported_archive_format("ADAPT archive", saved.get("format"), "adapt/9")
+    if saved.get("format") != "adapt/10":
+        raise unsupported_archive_format("ADAPT archive", saved.get("format"), "adapt/10")
     fields = dict(saved["method"])
     original = saved["original_pool"]
     fields["pool"] = (
@@ -201,6 +234,7 @@ def load(saved, files):
         processing_source=rec.processing_source,
         host_identity_shift=rec.host_identity_shift,
         offset_free_requirements=(rec.offset_free_action_bytes, rec.offset_free_action_work),
+        commutators=_read_commutators(saved["commutators"], rec, files),
     )
     if plan.execution == "classical":
         from .adapt_actions import build_action_tables

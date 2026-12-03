@@ -1,6 +1,14 @@
 """Block encodings selected for a given operator input.
 
 The Qiskit circuit of an encoding is constructed only when the Program's circuit is built.
+
+References:
+    Equation, theorem, section and page numbers in this module refer to the version that
+    each entry names first, unless the text names another version.
+
+    Gilyén, A., Su, Y., Low, G. H., & Wiebe, N. (2019). Quantum singular value
+    transformation and beyond: exponential improvements for quantum matrix arithmetics.
+    STOC 2019. arXiv:1806.01838v1
 """
 
 from dataclasses import replace
@@ -84,7 +92,7 @@ def _encoding_record(name, *, operator, alpha, error, ancillas, system_qubits,
     # has no content identity here and keeps a fresh label, as a supplied
     # preparation does, so an encoding with equal metadata cannot attach another
     # circuit to a selected Program.
-    # ponytail: a supplied-encoding Plan gets a new id per selection; a canonical
+    # shortcut: a supplied-encoding Plan gets a new id per selection; a canonical
     # digest of the snapshot circuit would make that id reproducible.
     choice = str(uuid4()) if implementation == "encoding.native" else family
     fields = dict(signature=_signature(name, implementation, (("ancillas",ancillas),("system",system_qubits))),
@@ -162,31 +170,39 @@ def select_block_encoding(name, encoding, *, operator, max_bytes=None):
 
     Pass a `BlockEncoding`, for example from
     [`build_block_encoding`][nwqlib.subroutines.block_encoding.build_block_encoding],
-    and the operator input A it encodes. The block promises the
-    `(alpha, a, epsilon)` block encoding of Gilyén, Su, Low and Wiebe,
-    arXiv:1806.01838v1, Sec. 4.1, Definition 43 (p. 41),
-    `||A - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= epsilon`, with alpha
-    and epsilon in the units of A. The formula writes the ancillas first, as the
-    paper does. NWQLib's encodings place them on the low-order qubits, so in a
-    Qiskit dense matrix the block is `(I tensor <0_a|) U (I tensor |0_a>)`. The
-    relation and error are the caller's assertion. Selection checks the widths,
-    alpha and the error's domain, and does not extract or verify the dense block.
-    The circuit is copied once, so an encoding with equal shapes or metadata
-    cannot attach another circuit later. When the encoding's family and gate
-    counts are known (dense dilation, banded, Pauli LCU or multiplexed Pauli),
-    the block carries a CX-per-query estimate from them, recorded as the
-    caller's assertion rather than a verified gate count. Qiskit is imported only
+    and the operator input A it encodes. The block declares the
+    `(alpha, a, epsilon)` block encoding of Gilyén et al. (2019), Sec. 4.1,
+    Definition 43 (p. 41), with alpha and epsilon in the units of A:
+
+        ||A - alpha (<0_a| tensor I) U (|0_a> tensor I)|| <= epsilon
+
+    The formula writes the ancillas first, as the paper does. NWQLib's
+    encodings place them on the low-order qubits, so in a Qiskit dense matrix
+    the block is `(I tensor <0_a|) U (I tensor |0_a>)`.
+
+    The relation and the error are the caller's assertion. This function
+    checks the widths, alpha and the domain of the error, and does not extract
+    or verify the dense block. The circuit is copied once, so an encoding with
+    equal shapes or metadata cannot attach another circuit to the block later.
+
+    When the family and gate counts of the encoding are known (dense
+    dilation, banded, Pauli LCU or multiplexed Pauli), the block carries an
+    estimate of CX gates per query from them. The estimate is recorded as the
+    caller's assertion, not as a verified gate count. Qiskit is imported only
     by this call.
 
-    Of the encoding's metadata the block keeps only three structural facts,
-    each True, False or None (unknown): `"target_operator_is_hermitian"`
-    (A is Hermitian), `"encoded_operator_is_hermitian"` (the encoded block
-    is Hermitian) and `"full_unitary_involution"` (the whole circuit unitary
-    U satisfies `U = U^dagger`, so `U @ U = I`). The builders of
-    `nwqlib.subroutines.block_encoding` derive them from the construction.
-    For a circuit you supply they are your assertion, as the relation is.
-    QSP Hamiltonian evolution reads the first two, and a direct quantum
-    walk on U needs the third.
+    The block keeps only three structural properties from the metadata of the
+    encoding, each True, False or None (unknown):
+
+    - `"target_operator_is_hermitian"`: A is Hermitian.
+    - `"encoded_operator_is_hermitian"`: the encoded block is Hermitian.
+    - `"full_unitary_involution"`: the whole circuit unitary U satisfies
+      `U = U^dagger`, so `U @ U = I`.
+
+    The builders of `nwqlib.subroutines.block_encoding` derive them from the
+    construction. For a circuit you supply, they are your assertion, as the
+    relation is. QSP Hamiltonian evolution reads the first two, and a direct
+    quantum walk on U needs the third.
 
     Args:
         name (str): Signature name of the block.
@@ -203,11 +219,15 @@ def select_block_encoding(name, encoding, *, operator, max_bytes=None):
 
     Raises:
         TypeError: If `encoding` is not a `BlockEncoding`.
-        ValueError: If the circuit width is not ancillas plus system qubits, the
-            system width is not log2 of A's power-of-two dimension, alpha is not
-            finite and positive, a given error bound is not finite and
-            nonnegative, a structural fact is not True, False or None, or the
-            facts declare an involution whose encoded block is not Hermitian.
+        ValueError: If any of these holds:
+
+            - the circuit width is not ancillas plus system qubits
+            - the system width is not log2 of A's power-of-two dimension
+            - alpha is not finite and positive
+            - a given error bound is not finite and nonnegative
+            - a structural property is not True, False or None
+            - the properties declare an involution whose encoded block is not
+              Hermitian
     """
     from nwqlib.subroutines.block_encoding.core import STRUCTURE_FACT_KEYS, BlockEncoding
     from ._qiskit_intake import snapshot_circuit

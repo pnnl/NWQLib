@@ -35,18 +35,21 @@ class Evidence(Record):
     """The basis of a value (proof, bound, estimate, assertion or observation) and the record that produced it.
 
     `Fact.evidence` holds it. `kind` is a declaration, and validating the
-    record never turns it into a verified result. A value is witnessed only
-    when `status` is `"witnessed"` and the evidence names the record of the
-    computation that produced the value (`artifact`), its scope and its
-    subject. Without that, even a declared `proved_relation` stays an
-    unverified declaration. A user assertion can be witnessed, meaning it
-    was received, without becoming proof of the asserted value. Evidence
-    from a verification also names the options record that produced the
-    value, and the value answers only those options. When it answers a
-    check, `check_id` names that exact `CheckSpec`, so a check revised
-    afterwards, for example with another threshold, is not answered by it.
-    A verification value that answers no check, such as an output-error
-    component, has no `check_id`.
+    record never turns it into a verified result.
+
+    A value is witnessed only when `status` is `"witnessed"` and the evidence
+    names the record of the computation that produced the value
+    (`artifact`), its scope and its subject. Without that, even a declared
+    `proved_relation` stays an unverified declaration. A user assertion can
+    be witnessed, meaning it was received, without becoming proof of the
+    asserted value.
+
+    Evidence from a verification also names the options record that
+    produced the value, and the value answers only those options. When the
+    value answers a check, `check_id` names that exact `CheckSpec`, so a
+    check revised afterwards, for example with another threshold, is not
+    answered by it. A verification value that answers no check, such as an
+    output-error component, has no `check_id`.
 
     Build it with keyword arguments to state the basis of a value you
     supply, for example `Evidence(kind="user_assertion", source=source)`.
@@ -65,12 +68,12 @@ class Evidence(Record):
         status: Default `"declared"`, a declaration alone. `"witnessed"`
             means the evidence names the record of the computation that
             produced the value.
-        artifact: Default `None`. Identifier of that record, set exactly
-            when witnessed.
-        artifact_kind: Default `None`. `"verification_receipt"` when that
-            record is a verification record.
-        witnessed_scope: Default `None`. Scope that the record covers, set
-            exactly when witnessed.
+        artifact: Default `None`. Identifier of the record of the computation
+            that produced the value, set exactly when witnessed.
+        artifact_kind: Default `None`. `"verification_receipt"` when the
+            record named by `artifact` is a verification record.
+        witnessed_scope: Default `None`. Scope that the record named by
+            `artifact` covers, set exactly when witnessed.
         subject_id: Default `None`. Content hash of the witnessed subject,
             such as a Result or an operator input, set exactly when
             witnessed.
@@ -135,7 +138,7 @@ class Fact(Record):
         symbol: Default `None`. Symbol naming an expression, set exactly
             when symbolic.
         reason: Default `None`. Why the value is unknown or not applicable,
-            set exactly then.
+            set exactly in those two cases.
         evidence: Default `None`. Required for a concrete value, absent when
             the value is unknown or not applicable.
         assumptions: Default `()`. Open assumptions the value depends on.

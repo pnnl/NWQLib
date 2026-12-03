@@ -22,20 +22,25 @@ class MethodCase:
     """One small test case for a new Method: a problem, how to run it, an independent check of the answer and a deliberately wrong answer.
 
     Build it with keyword arguments, usually in a `case()` function next to the
-    Method, and pass it to [`check_method`][nwqlib.algorithms.authoring.check_method]
-    or run `python -m nwqlib check-method my_methods:case`. `method`, `problem`,
-    `evaluate`, `accepts` and `invalid_result` are required. The checker computes
-    no reference answer of its own. `accepts` holds the independent expected
-    relation, and `evaluate` decides whether the case prepares and submits
-    circuits or analyzes data supplied with it. The Method's archive hooks are
-    trusted code and run under the ordinary archive byte limits. The reference
+    [Method](../glossary.md#method), and pass it to
+    [`check_method`][nwqlib.algorithms.authoring.check_method] or run
+    `python -m nwqlib check-method my_methods:case`. `method`, `problem`,
+    `evaluate`, `accepts` and `invalid_result` are required. The reference
     Hadamard Method, `tests/_hadamard_method.py`, defines such a `case()`.
+
+    `accepts` holds the independent expected relation. The checker computes no
+    reference answer of its own. `evaluate` decides whether the case prepares
+    and submits circuits or analyzes data supplied with it.
+
+    The Method's archive hooks (`save_archive` and `load_archive`) are trusted
+    code and run under the ordinary archive byte limits.
 
     Args:
         method: The configured Method under test.
         problem: The problem of this case.
-        evaluate: Called with the Plan, returns that Plan's attached Result, for
-            example by `prepare`, `submit` and `run.wait()`.
+        evaluate: Called with the [Plan](../glossary.md#plan), returns that
+            Plan's attached [Result](../glossary.md#result), for example by
+            `prepare`, `submit` and `run.wait()`.
         accepts: Called with the Result, returns `True` when the independent
             expected relation holds, for example `abs(result.value - 1.0) < 1e-12`.
         invalid_result: Called with the Result, returns a Result of the same class
@@ -77,19 +82,30 @@ def _saved_content(result):
 def check_method(case: MethodCase) -> dict:
     """Check a new Method against its test case: the expected answer, the Plan checks and a saved-result round trip.
 
-    The check plans the case through the public `plan`, evaluates the Plan with
-    the case's callback, and requires the case's independent relation to accept
-    the Result. The Method's `error_model` must equal the Plan's, and its
-    `result_type` must name the Result class. The wrong Result from
-    `invalid_result` must be a valid record that the Method's `validate_plan`
-    rejects. The original Result must save, reload unchanged and still pass the
-    relation. The wrong-answer step shows that the Method's own Plan and Result
-    check catches a scientifically wrong answer under the same Plan, which a
-    record's own field checks cannot do. Nothing beyond the case's callback is
-    computed, neither a reference solve nor extra circuits. `"CONFORMANT"` means this
-    one case passed. It does not certify other inputs, physical accuracy,
-    backend support or cost. The example at the top of
-    [Extending NWQLib](extending.md) runs it on the reference Hadamard Method.
+    The check plans the case through the public `plan` function and evaluates
+    the [Plan](../glossary.md#plan) with the case's callback. It then requires
+    the following:
+
+    - The case's independent expected relation accepts the
+      [Result](../glossary.md#result).
+    - The `error_model` of the [Method](../glossary.md#method) equals the
+      Plan's.
+    - The Method's `result_type` names the Result class.
+    - The wrong Result from `invalid_result` is a valid record that the
+      Method's `validate_plan` rejects.
+    - The original Result saves, reloads unchanged and still passes the
+      relation.
+
+    The wrong-answer step shows that the Method's own Plan and Result check
+    catches a scientifically wrong answer under the same Plan, which a
+    record's own field checks cannot do.
+
+    `"CONFORMANT"` means this one case passed. It does not certify other
+    inputs, physical accuracy, backend support or cost. Nothing beyond the
+    case's callback is computed, neither a reference solve nor extra circuits.
+
+    The example at the top of [Extending NWQLib](extending.md) runs it on the
+    reference Hadamard Method.
 
     Args:
         case (MethodCase): The test case.

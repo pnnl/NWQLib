@@ -35,12 +35,9 @@ from .adapt_records import (
     ADAPTResult,
     AdaptRound,
     BoundedCandidate,
-    active_screen_labels,
     chain,
-    commutator_index,
     energy_labels,
     label_cache,
-    screen_labels,
 )
 from . import pencil_workflow
 from .fixed_basis import (
@@ -868,8 +865,8 @@ def construct_adapt(block, arguments, method_context):
         # The Program owns measurements. Only SHOTS requests these QWC rotations.
         if block.record.choice.startswith(name + ":shots:"):
             if name == "screen":
-                ordered, groups = screen_labels(inputs.members, inputs.cache), inputs.groups
-                active = active_screen_labels(inputs.members, inputs.cache, {i for i, _ in right})[1]
+                ordered, groups = inputs.commutators.labels(), inputs.groups
+                active = inputs.commutators.active_labels({i for i, _ in right})[1]
             else:
                 ordered = energy_labels((label for label, _ in inputs.nonidentity), inputs.cache)
                 groups, active = inputs.energy_groups, frozenset(ordered)
@@ -3147,8 +3144,9 @@ def drive_adapt(plan, *, run, prepare_only=False):
                     measured = _read_values(plan, point, acquire(point))
                     gradients = {i: measured[f"g_{i}"] for i in remaining}
                 else:
-                    active = active_screen_labels(reconstruction.pool, label_cache(plan), state["selected"])[1]
-                    ordered = screen_labels(reconstruction.pool, label_cache(plan))
+                    table = plan._native["inputs"].commutators
+                    active = table.active_labels(state["selected"])[1]
+                    ordered = table.labels()
                     measured = {}
                     groups = (
                         tuple(
@@ -3163,15 +3161,11 @@ def drive_adapt(plan, *, run, prepare_only=False):
                     for group in groups:
                         point = _point(plan, "screen", right=selected, group=group)
                         measured.update(_read_values(plan, point, acquire(point)))
-                    # [H, A_i] = sum_t c_t P_t (adapt_inputs), so its expectation
-                    # is the coefficient-weighted sum of the measured labels.
+                    # [H, A_i] = sum_r b_ir P_(k_ir) (adapt_inputs.CommutatorTable), so its
+                    # expectation is the coefficient-weighted sum of the measured labels.
                     # Every label of a remaining member is active and measured.
-                    labels, indices = commutator_index(reconstruction.pool, label_cache(plan))
-                    values = np.array([measured[label] if label in active else 0.0 for label in labels])
-                    gradients = {
-                        i: fsum(reconstruction.pool[i].commutator.coefficients.array * values[indices[i]])
-                        for i in remaining
-                    }
+                    values = np.array([measured[label] if label in active else 0.0 for label in ordered])
+                    gradients = {i: table.gradient(i, values) for i in remaining}
                 norm = stable_vector_norm(np.array(tuple(gradients.values())))
                 if not isfinite(norm):
                     raise _PartialData(("gradient norm is not representable in binary64",))
