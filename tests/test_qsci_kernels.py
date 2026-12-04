@@ -9,6 +9,7 @@ the determinant-space entries the kernel must reproduce.
 
 from collections import Counter
 from itertools import combinations, permutations, product
+from math import comb
 import tracemalloc
 
 import numpy as np
@@ -362,6 +363,18 @@ def test_correction_and_residual_checks_bound_what_they_store_at_the_byte_bounda
         kernels._residuals(action, core.states, core.vector, None, limit - 1)
 
 
+@pytest.mark.parametrize("block_size", [kernels.SLAB, 12])
+def test_mixed_spin_residue_pairs_across_blocks(monkeypatch, block_size):
+    # Removing one electron of each spin from the full (3, 3) sector on seven orbitals
+    # leaves (2, 2). Each residue has five choices of parent orbital for each spin.
+    residues = _sector(7, 2, 2)
+    parents = 5 * 5
+    keys = np.tile(residues, parents)
+    # A 25-key run can cross the normal block boundary and spans at least three 12-key blocks.
+    monkeypatch.setattr(kernels, "SLAB", block_size)
+    assert kernels._residue_pairs(keys) == len(residues) * comb(parents, 2)
+
+
 def test_each_source_stores_at_most_its_counted_singles_and_doubles():
     # Dense Hermitian integrals of every spin combination, including strings that move an electron
     # between spins, give each canonical pair and quartet a nonzero coefficient. A source then reaches
@@ -384,6 +397,10 @@ def test_each_source_stores_at_most_its_counted_singles_and_doubles():
         distance = kernels.popcount(labels[:, None] ^ labels[None, :])
         expected = (na + nb) * np.sum(distance == 2, axis=1) + np.sum(distance == 4, axis=1)
         assert np.array_equal(np.bincount(row[keep], minlength=len(labels)), expected)
+        subset = labels[::2]
+        internal = np.isin(labels[row], subset) & np.isin(x, subset) & (labels[row] != x)
+        ceiling = len(subset) * len(table)
+        assert kernels._measured_entries(subset, (na, nb), n, len(table), 1_000_000, ceiling) == int(internal.sum())
         assert np.all(expected == kernels._source_contributions(m, na, nb, len(labels) - 1))
         # A single target receives N contributions, a double one.
         pairs, multiplicity = np.unique(np.stack([row[keep], target[keep]]), axis=1, return_counts=True)
@@ -405,6 +422,18 @@ def test_each_source_stores_at_most_its_counted_singles_and_doubles():
     forecast = kernels.stage_bytes(table, dimension=1, eligible=len(labels), populations=(2, 2), measured_space=True)
     core = kernels.nested_aci(action, reference, (1,), admit=kernels.SortedAdmission(labels), max_bytes=forecast)
     kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9, max_bytes=forecast)
+
+
+def test_enrichment_bound_counts_distinct_substitutions_from_each_source():
+    labels = _sector(8, 4, 4)
+    distances = kernels.popcount(labels ^ labels[0])
+    neighbors = int(np.count_nonzero((distances == 2) | (distances == 4)))
+    # Each of four core determinants can nominate at most this many distinct external labels.
+    args = (4, 4, 700, 8)
+    expected = kernels.enrichment_bytes(*args, num_modes=16, eligible=4 * neighbors)
+    forecast = kernels.enrichment_bytes(*args, num_modes=16, eligible=len(labels), populations=(4, 4))
+    written = kernels.enrichment_bytes(*args, num_modes=16, eligible=len(labels), integral_form=False)
+    assert forecast == expected < written
 
 
 def test_written_strings_keep_the_row_bound_per_source():

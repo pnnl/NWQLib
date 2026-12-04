@@ -205,12 +205,11 @@ class QSCIReconstruction(Record):
         max_dimension: Upper bound on the dense dimension for nested
             selection and, with enrichment, for the final Ritz solve. The
             latter includes one direction for the whole measured state.
-        workspace_bytes: Worst-case upper limit on the analysis's largest
-            allocation checked against `max_bytes`, at `max_dimension` and
-            E and with every connection that H and the electron numbers
-            allow, including one connection pass. It is not an expected
-            allocation. The analysis usually reaches smaller sizes and
-            fewer connections, and it checks the sizes it reaches.
+        workspace_bytes: Upper bound on the largest workspace the analysis
+            checks against `max_bytes`. Before measurement it uses the
+            electron numbers and shot budget. Supplied counts also determine
+            the measured set and can bound its internal connections. Process
+            memory includes other allocations, such as the input counts.
         string_applications: Upper bound on the strings of H applied to
             determinants by the projections, by the passes that find the
             candidates coupled to the selected determinants and by the
@@ -239,13 +238,16 @@ class QSCIReconstruction(Record):
         return f"total_shots={sum(shots)}, settings={len(shots)}, shots_per_setting={per_setting}"
 
     def _plan_summary_lines(self):
-        source = (_count(len(self.settings), "measured preparation") if self.acquisition is None
-                  else "supplied occupation counts")
+        if self.acquisition is None:
+            source = _count(len(self.settings), "measured preparation")
+            forecast = "Further workspace depends on the occupations in the counts."
+        else:
+            source = "supplied occupation counts"
+            forecast = "The workspace forecast uses the supplied counts."
         return (f"QSCI from {source}. At most {_count(self.eligible_bound, 'candidate determinant')}, "
                 f"with dense projected dimension at most {self.max_dimension}.",
                 "Planning checked the Hamiltonian action and the reference projection. "
-                "Further workspace depends on the occupations in the counts. "
-                "The analysis checks max_bytes at the sizes it reaches. "
+                f"{forecast} The analysis checks max_bytes at the sizes it reaches. "
                 "See plan.reconstruction.workspace_bytes for the worst-case ceiling on a checked allocation.")
 
 

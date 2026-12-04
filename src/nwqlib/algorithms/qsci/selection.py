@@ -148,6 +148,15 @@ def _spin_partner_decision(skew, requested, spin_orbitals, n_alpha, n_beta, hart
     return False, record | {"reason": reason}
 
 
+def _sector_halves(labels, m, n_alpha, n_beta):
+    alpha, beta = _halves(labels, m)
+    return alpha, beta, popcount(alpha) == n_alpha, popcount(beta) == n_beta
+
+
+def _measured_set(measured, partners, reference):
+    return np.union1d(np.union1d(measured, partners), reference)
+
+
 def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candidates, spin_partners, spin_orbitals,
                   exchange_skew, caps, hartree, half_source=None, prior=None, recovery_seed=None, solver="nested",
                   max_bytes=None, exact_hermitian=False):
@@ -213,8 +222,7 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     ref_alpha, ref_beta = _halves(reference, m)
     if popcount(ref_alpha)[0] != n_alpha or popcount(ref_beta)[0] != n_beta:
         raise ValueError(f"the reference determinant must hold {n_alpha} alpha and {n_beta} beta electrons")
-    alpha, beta = _halves(labels, m)
-    alpha_valid, beta_valid = popcount(alpha) == n_alpha, popcount(beta) == n_beta
+    alpha, beta, alpha_valid, beta_valid = _sector_halves(labels, m, n_alpha, n_beta)
     valid = alpha_valid & beta_valid
     measured = labels[valid]
     partners_on, partner_record = _spin_partner_decision(exchange_skew, spin_partners, spin_orbitals, n_alpha, n_beta,
@@ -223,7 +231,7 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     recovery, corrected = None, None
     admitted, alpha_strings, beta_strings = None, None, None
     if candidates == "measured" or solver == "measured_space":
-        admitted = np.union1d(np.union1d(measured, partners), reference)
+        admitted = _measured_set(measured, partners, reference)
         measured_rule = SortedAdmission(admitted)
         admit = measured_rule
     if candidates == "spin_strings":

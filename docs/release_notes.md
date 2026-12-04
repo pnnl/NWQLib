@@ -1,5 +1,11 @@
 # Release notes
 
+## v1.0.5.post3 (unreleased)
+
+- QSCI reports the exact depth of each listed gate sequence before compilation. The workload depth also includes measurement and repetitions.
+- QSCI uses the number of distinct single and double substitutions to bound the memory needed to search for additional determinants. With supplied counts it also uses the measured determinants to forecast classical workspace. See [memory checks and forecast](algorithms/qsci.md#memory-checks-and-forecast).
+- QSCI saves Plans, Runs and Results in `qsci/6`. To open a `qsci/5` archive, use 1.0.5.post2. Its measured counts and measurement-basis Hamiltonian can be analyzed with the current version.
+
 ## v1.0.5.post2 (unreleased)
 
 - With [Hamiltonian-guided QSCI](algorithms/qsci.md#guided-ground-state), `solve(problem, method=QSCI(reference=...), shots=...)` builds measurement circuits from an active-space Hamiltonian and a paired reference determinant. It distributes the total shot budget across all excitation groups, each with four circuits. `plan.problem` holds the original Hamiltonian, and `plan.reconstruction.measurement_problem` gives it in the orbitals used for the measurements. IBM Runtime groups the circuits by shots while recording the result of each circuit separately.

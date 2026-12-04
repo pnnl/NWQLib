@@ -414,10 +414,16 @@ Before any shot, planning checks the two allocations that every analysis makes a
 | --- | --- |
 | `eligible_bound` | Upper bound $E$ on the candidates, the reference included, from the number of distinct outcomes that the shots or the supplied counts can contain and from the size of the sector |
 | `max_dimension` | Upper bound on the dense projected dimension. With enrichment it covers both the measured core and the trial of at most one plus the last cap |
-| `workspace_bytes` | Worst-case upper limit on the largest allocation that the analysis checks at those sizes. It assumes the most connections between determinants that $H$ and the electron numbers allow, so it is not an expected allocation |
+| `workspace_bytes` | Upper bound on the largest workspace checked by the classical analysis. Before measurement it uses the maximum connectivity allowed by $H$ and the electron numbers. With supplied counts the measured set is known. Process RSS also includes the inputs, libraries and other allocations |
 | `string_applications` | Upper bound on the strings of $H$ that the analysis applies to determinants |
 
 The analysis checks the Hamiltonian, projection, ACI selection and measured-space solver workspaces against `max_bytes` at the sizes it reaches. Pooling counts and recovering occupations also use memory outside this forecast. If a workspace exceeds the limit after measurement, [`run_counts`](#save-reopen-and-reanalyze) returns the measured counts.
+
+For a one- and two-body Hamiltonian in integral form, a core determinant can reach at most $d$ other determinants in the spin sector, where $d$ counts the allowed single and double substitutions. A core of size $c$ can therefore nominate at most $cd$ distinct determinants in the enrichment search. Several Hamiltonian terms can contribute to the same target. [Slater–Condon rules, Eqs. 3–4](https://arxiv.org/pdf/1311.6244v1#page=1)
+
+With supplied counts, the measured set includes the distinct outcomes of the requested sector, the reference and any verified spin partners. Let $N$ be the electron number and $E_1,E_2$ the numbers of unordered pairs in this set differing by one and two substitutions. A directed single substitution receives at most one one-body term and $N-1$ occupied-spectator terms. A double receives at most one canonical two-body term. The sparse matrix construction therefore stores at most $2(NE_1+E_2)$ off-diagonal contributions before summing terms for the same matrix element.
+
+To count these contributions, delete one or two occupied bits from each determinant. Among the resulting bitstrings, count pairs with equal values, once for each unordered pair of occurrences. One deletion gives $A=E_1$. Two deletions give $B=(N-1)E_1+E_2$, because a singly substituted pair has $N-1$ shared occupied orbitals that can supply the second deletion. This gives the bound $2(A+B)$. Counting uses $|M|[N+\binom{N}{2}]$ bitstrings for a measured set $M$. Planning counts residues on labels of up to 64 bits when the estimated sorting work fits one pass over the Hamiltonian strings and the temporary arrays fit within both one connection tile and the workspace for measured-space vectors. An explicit `max_bytes` also limits these temporary arrays. Outside these conditions the Plan uses the sector connectivity bound. The memory forecast covers the workspaces checked during reduction. [Tubman et al., residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
 
 The measured two-site example allows for all four determinants of the sector, and its analysis reached one:
 
@@ -448,7 +454,7 @@ For the measured two-site example, $K=6$ and $B=4$, so the bound is $6\times10=6
 
 Diagonal evaluations, candidate construction, dense eigensolves, sparse matrix products and other CPU time are not counted. For counts analyzed with `analyze_counts`, the resource estimate reports the bound as `classical_work`, an upper bound with these exclusions in its conditions. It reports `workspace_bytes` as host memory, labeled `estimate` because a declared size is not an observed allocation.
 
-For a Plan that measures preparations, the resource estimate counts the settings and shots, and the gates of each `LogicalPreparation` once for every shot, before compilation and routing. Its analysis runs after the measurements, outside the planned program, so the estimate does not include it and `plan.reconstruction` holds the forecast.
+For a Plan that measures preparations, the resource estimate counts the settings and shots, and the gates of each `LogicalPreparation` once for every shot, before compilation and routing. Each gate occupies the first layer after the previous gates on its qubits. The maximum layer gives the depth of one preparation. Workload depth also includes the measurement layer and repetitions across settings. Classical analysis runs after the measurements, and `plan.reconstruction` holds its forecast.
 
 A Hamiltonian whose terms cancel to zero is accepted. It has no string to apply, so its forecast and count are zero, and its energy is 0 at the reference determinant. For a Hamiltonian of a scalar alone, the analysis also applies no string and counts zero, but the scalar, written as the empty string, is one of the $K$ written strings, so the forecast is positive.
 

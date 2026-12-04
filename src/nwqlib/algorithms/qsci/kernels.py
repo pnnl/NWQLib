@@ -28,6 +28,7 @@ bound on the correlation that the space misses.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations, product
 from math import comb
 
 import numpy as np
@@ -265,6 +266,14 @@ def native_phase(labels, alpha_modes, beta_modes):
     return np.where(parity % 2, -1, 1).astype(np.int8)
 
 
+def _excitation_counts(m, n_alpha, n_beta):
+    """Numbers of distinct spin-preserving single and double substitutions from one determinant."""
+    ua, ub = m - n_alpha, m - n_beta
+    singles = n_alpha * ua + n_beta * ub
+    doubles = comb(n_alpha, 2) * comb(ua, 2) + comb(n_beta, 2) * comb(ub, 2) + n_alpha * ua * n_beta * ub
+    return singles, doubles
+
+
 def _source_contributions(m, n_alpha, n_beta, others):
     """Return the most off-diagonal contributions an integral-form action gives from one determinant to ``others`` others of its sector.
 
@@ -295,11 +304,60 @@ def _source_contributions(m, n_alpha, n_beta, others):
     ``others >= T1 + T2``. It counts contributions, not distinct targets,
     because a single can receive N of them.
     """
-    ua, ub = m - n_alpha, m - n_beta
-    singles = min(n_alpha * ua + n_beta * ub, others)
-    doubles = min(comb(n_alpha, 2) * comb(ua, 2) + comb(n_beta, 2) * comb(ub, 2) + n_alpha * ua * n_beta * ub,
-                  others - singles)
-    return (n_alpha + n_beta) * singles + doubles
+    singles, doubles = _excitation_counts(m, n_alpha, n_beta)
+    singles = min(singles, others)
+    return (n_alpha + n_beta) * singles + min(doubles, others - singles)
+
+
+def _residue_pairs(residues):
+    """Count unordered pairs of equal keys, including runs crossing a block boundary."""
+    keys = residues.ravel()
+    keys.sort()
+    pairs, previous, run_length = 0, None, 0
+    for start in range(0, len(keys), SLAB):
+        part = keys[start:start + SLAB]
+        lengths = np.diff(np.r_[0, np.flatnonzero(part[1:] != part[:-1]) + 1, len(part)])
+        pairs += int(lengths @ (lengths - 1)) // 2
+        shared = run_length if previous == part[0] else 0
+        pairs += shared * int(lengths[0])
+        run_length = int(lengths[-1]) + (shared if len(lengths) == 1 else 0)
+        previous = part[-1]
+    return pairs
+
+
+def _measured_entries(labels, populations, num_modes, width, allowance, ceiling):
+    """Bound stored raw contributions among known sector labels, using the residue counts in the QSCI guide."""
+    n = len(labels)
+    na, nb = populations
+    electrons = na + nb
+    if n <= 1 or electrons == 0:
+        return 0
+    if electrons == 1:
+        return min(ceiling, n * (n - 1))
+    pair_counts = (comb(na, 2), na * nb, comb(nb, 2))
+    dtype = np.dtype(np.uint32 if num_modes <= 32 else np.uint64)
+    # Occupied bits, two work vectors, the larger residue array and the run lengths in one sorted block.
+    rows = max(electrons, *pair_counts)
+    scratch = dtype.itemsize * n * (electrons + rows + 4) + 64 * min(SLAB, n * rows)
+    if wide(num_modes) or (electrons + sum(pair_counts)) * (n * rows).bit_length() > width or scratch > allowance:
+        return ceiling
+    labels = labels.astype(dtype, copy=False)
+    occupied = np.empty((electrons, n), dtype=dtype)
+    remaining = labels.copy()
+    for row in occupied:
+        row[:] = remaining & -remaining
+        remaining ^= row
+    one_deletion = _residue_pairs(labels ^ occupied)
+    # Removing two alpha, one of each, or two beta electrons produces disjoint residue sets.
+    alpha, beta = range(na), range(na, electrons)
+    groups = (combinations(alpha, 2), product(alpha, beta), combinations(beta, 2))
+    two_deletions = 0
+    residues = np.empty((max(pair_counts), n), dtype=dtype)
+    for count, pairs in zip(pair_counts, groups, strict=True):
+        for index, (i, j) in enumerate(pairs):
+            residues[index] = labels ^ occupied[i] ^ occupied[j]
+        two_deletions += _residue_pairs(residues[:count])
+    return min(ceiling, 2 * (one_deletion + two_deletions))
 
 
 def _projection_bytes(r, itemsize, width, num_modes):
@@ -368,8 +426,9 @@ def _measured_space_bytes(n, entries, itemsize, width, num_modes, diagonal=0):
             + max(diagonal, (44 + 3 * itemsize) * entries + _pass_bytes(min(TILE, n), width, num_modes)))
 
 
-def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_space=False):
-    """Return a worst-case ceiling on the largest byte figure any reduction stage checks, from the written table alone.
+def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_space=False, measured_labels=None,
+                max_bytes=None):
+    """Bound the largest workspace checked by nested selection and measured-space correction.
 
     ``dimension`` is the largest projected dimension the reduction can reach
     (at most the largest cap, the sector dimension and the eligible size
@@ -386,7 +445,9 @@ def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_s
     other ``eligible - 1``. The diagonal figures assume nonzero one-body
     and pair terms. A frontier can stop earlier, a cap need not be reached
     and most connections can fall outside the admitted labels, so the
-    figure is a ceiling for display, not an expected allocation.
+    figure is a ceiling for display, not an expected allocation. When the
+    measured labels are known, their common one- and two-electron residues
+    bound the stored contributions as derived in the QSCI guide.
     """
     width, num_modes = len(table.coefficients), int(table.num_modes)
     itemsize = 16 if _complex(table) else 8
@@ -401,8 +462,16 @@ def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_s
         per_source = width
         if written is None:
             per_source = min(width, _source_contributions(num_modes // 2, *populations, eligible - 1))
-        figures.append(_measured_space_bytes(eligible, eligible * per_source, itemsize, width, num_modes,
-                                             _diagonal_bytes(eligible, itemsize, num_modes, written=written)))
+        entries = eligible * per_source
+        diagonal = _diagonal_bytes(eligible, itemsize, num_modes, written=written)
+        coarse = _measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal)
+        if measured_labels is not None and written is None and coarse > max(figures):
+            allowance = min(_pass_bytes(min(TILE, eligible), width, num_modes),
+                            _measured_space_bytes(eligible, 0, itemsize, 0, num_modes))
+            if max_bytes is not None:
+                allowance = min(max_bytes, allowance)
+            entries = _measured_entries(measured_labels, populations, num_modes, width, allowance, entries)
+        figures.append(_measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal))
     return max(figures)
 
 
@@ -1129,16 +1198,21 @@ def _frontier_ritz_bytes(measured, added, strings, itemsize, num_modes):
             + _pass_bytes(min(TILE, added), strings, num_modes) + (32 + 2 * (e + itemsize)) * pairs)
 
 
-def enrichment_bytes(measured, cap, string_count, itemsize, *, num_modes, eligible=None, integral_form=True):
+def enrichment_bytes(measured, cap, string_count, itemsize, *, num_modes, eligible=None, integral_form=True,
+                     populations=None):
     """Forecast the largest workspace checked by frontier enrichment, in bytes.
 
     Up to ``min(measured, cap)`` core sources nominate at most one new
-    label per written string and source. Product membership can bound this
-    number further. The runtime checks the reached frontier and addition
+    label per written string and source. In integral form only spin-preserving
+    singles and doubles can reach a new product. Product membership can bound
+    this number further. The runtime checks the reached frontier and addition
     counts. No matrix with a row and column for every product is built.
     """
     core = min(measured, cap)
-    targets = core * string_count
+    per_source = string_count
+    if integral_form and populations is not None:
+        per_source = min(per_source, sum(_excitation_counts(num_modes // 2, *populations)))
+    targets = core * per_source
     if eligible is not None:
         targets = min(targets, eligible)
     added = min(targets, cap)

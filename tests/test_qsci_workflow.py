@@ -420,6 +420,16 @@ def test_plan_counts_known_preparation_gates_and_other_eigen_methods_are_inappli
     assert known.quantity("single_qubit").fact.value.numerator == 2 * 100
     assert unknown.quantity("single_qubit").fact.availability == "unknown"
     assert known.quantity("shots").fact.value.numerator == unknown.quantity("shots").fact.value.numerator == 100
+    gates = LogicalPreparation(label="layers", operations=(("x", (0,), None), ("x", (1,), None),
+                               ("cx", (0, 2), None), ("xx_plus_yy", (1, 3), 0.2), ("cp", (2, 3), 0.3)))
+    layered = nwqlib.plan(problem, method=QSCI.from_preparations((gates,), reference=(0, 2)), shots=7)
+    depth = circuit_of(gates.operations, 4).depth()
+    assert depth == 3
+    reported = estimate(layered).quantity("logical_depth")
+    assert reported.fact.value.numerator == 7 * (depth + 1)
+    block_depth = next(law for law in layered.construction.selections[0].resource_laws
+                       if law.metric == "logical_depth")
+    assert (block_depth.value, block_depth.interpretation) == (depth, "exact")
     others = (Lanczos(), ADAPT(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),)),
               QFD(initial_state=ingest_product([[2**-0.5, 2**-0.5]]), time_step=0.5, powers=(0, 1)), QCELS())
     rows = compare(problem, methods=(caller_method, *others), shots=100)

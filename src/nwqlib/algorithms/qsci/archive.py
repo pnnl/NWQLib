@@ -7,7 +7,7 @@ from .acquisition import read_counts, write_counts
 from .method import _LOGICAL, QSCI, ReductionSummary, _host_blocks, _logical_block, _logical_input, _validated
 from .records import LogicalPreparation, QSCIReconstruction
 
-FORMAT = "qsci/5"
+FORMAT = "qsci/6"
 
 
 def save(plan, files):

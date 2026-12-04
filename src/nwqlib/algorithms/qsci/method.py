@@ -279,7 +279,10 @@ class QSCI(Method):
         (`_string_applications`). Planning refuses nothing on this forecast,
         because the reached dimension depends on the counts; the analysis
         checks `max_bytes` as it builds the projection, selection and solver
-        workspaces at the sizes it reaches.
+        workspaces at the sizes it reaches. Supplied counts determine the
+        size of the measured set for the measured-space solver. For integral
+        Hamiltonians their single and double substitutions can further bound
+        its sparse workspace.
         When that fails after the measurements, `run_counts` returns the
         Run's counts for `analyze_counts`.
 
@@ -348,16 +351,33 @@ class QSCI(Method):
         built = action_bytes(terms)
         check_memory(built, self.max_bytes, "the QSCI action of H")
         check_memory(reference_projection_bytes(terms), self.max_bytes, "the QSCI projection of the reference")
+        canonical = admitted = None
+        if acquisition is not None and correction:
+            from .acquisition import canonical_counts
+            from .kernels import label_array
+            from .selection import _measured_set, _partner, _sector_halves, _spin_partner_decision
+            canonical = canonical_counts(measured, acquisition)
+            _, _, alpha_valid, beta_valid = _sector_halves(canonical.labels, m, problem.n_alpha, problem.n_beta)
+            observed = canonical.labels[alpha_valid & beta_valid]
+            partners, _ = _spin_partner_decision(measured._exchange_skew, self.spin_partners, measured.spin_orbitals,
+                                                 problem.n_alpha, problem.n_beta, hartree)
+            admitted = _measured_set(observed, _partner(observed, m) if partners else observed[:0],
+                                     label_array([reference], q))
+            core_bound = len(admitted)
+            largest = min(self.caps[-1], core_bound)
+            if not hybrid:
+                eligible = core_bound
         workspace = max(built, stage_bytes(terms, dimension=largest, eligible=core_bound,
                                             populations=(problem.n_alpha, problem.n_beta),
-                                            measured_space=correction))
+                                            measured_space=correction, measured_labels=admitted,
+                                            max_bytes=self.max_bytes))
         work = _string_applications(self.caps, core_bound, strings, correction)
         if hybrid:
             from .kernels import _complex, _integral_form, enrichment_bytes
             added = min(self.caps[-1], eligible - 1)
             workspace = max(workspace, enrichment_bytes(core_bound, self.caps[-1], strings,
                             16 if _complex(terms) else 8, num_modes=q, eligible=eligible,
-                            integral_form=_integral_form(terms)))
+                            integral_form=_integral_form(terms), populations=(problem.n_alpha, problem.n_beta)))
             work += strings * (largest + (2 + int(measured._hermitian_skew != 0)) * added)
             largest = max(largest, added + 1)
         fields = dict(problem=problem, method=self, output=output, execution=execution, shots=None if guided else shots,
@@ -391,7 +411,7 @@ class QSCI(Method):
         plan = Plan(**fields, construction=construction, experiments=experiments,
                     reconstruction=QSCIReconstruction(**common, acquisition=acquisition.reference))
         plan = plan.revise(error_model=eigen_error_model(plan, METHOD))
-        return plan._bind(blocks=_host_blocks(plan, acquisition), acquisition=acquisition)
+        return plan._bind(blocks=_host_blocks(plan, acquisition, canonical), acquisition=acquisition)
 
     def _check_premises(self, problem, hartree):
         """Refuse an explicit request whose premise the Problem fails, before any measurement.
@@ -691,7 +711,7 @@ def _logical_block(name, preparation, problem):
     with determinant bit k on the qubit of its mode of H, so the counts below
     describe the circuit before compilation: operations, one- and two-qubit
     gates, CX, controlled gates (CX and CP) and no global phase, Toffoli or
-    CCZ. The serial gate count bounds the depth. Clifford, T and rotation
+    CCZ. Depth is the longest chain of gates sharing wires in circuit order. Clifford, T and rotation
     counts are not declared, because they depend on the angles. The record is
     rebuilt identically from the same Method and Problem, which is how a
     saved Plan rebinds it (`archive.load`).
@@ -707,16 +727,19 @@ def _logical_block(name, preparation, problem):
     q = len(problem.alpha_modes) + len(problem.beta_modes)
     wires = list(problem.alpha_modes) + list(problem.beta_modes)
     gates = preparation.logical_counts
-    counted = dict(operations=len(preparation.operations), single_qubit=gates.get("x", 0) + gates.get("ry", 0),
+    layers = [0] * q
+    for _, bits, _ in preparation.operations:
+        layer = 1 + max(layers[i] for i in bits)
+        for i in bits:
+            layers[i] = layer
+    counted = dict(operations=len(preparation.operations), logical_depth=max(layers, default=0),
+                   single_qubit=gates.get("x", 0) + gates.get("ry", 0),
                    two_qubit=gates.get("cx", 0) + gates.get("cp", 0) + gates.get("xx_plus_yy", 0),
                    cx=gates.get("cx", 0), controlled=gates.get("cx", 0) + gates.get("cp", 0),
                    global_phases=0, toffoli=0, ccz=0)
     evidence = Evidence(kind="external_specification", source=_LOGICAL)
     laws = tuple(ResourceLaw(metric=metric, basis="selected_logical", value=value, interpretation="exact",
                              evidence=evidence) for metric, value in counted.items())
-    laws += (ResourceLaw(metric="logical_depth", basis="selected_logical", value=len(preparation.operations),
-                         interpretation="upper_bound", evidence=evidence,
-                         assumptions=("serial gate count; gates on disjoint qubits can share a layer",)),)
     reference = _logical_input(preparation, q)
     basis = Basis(identity="computational", dimension=1 << q, ordering="qubit 0 is rightmost tensor/bit position")
     size = len(preparation.operations)
@@ -750,7 +773,7 @@ def _logical_block(name, preparation, problem):
     return SelectedBlock.bind(record, payload=preparation, constructor=construct)
 
 
-def _host_blocks(plan, acquisition):
+def _host_blocks(plan, acquisition, canonical=None):
     """Bind the classical computation that reduces the supplied counts and records its result in the Run.
 
     The computation runs `reduce` once. It returns the energy at each cap,
@@ -767,7 +790,9 @@ def _host_blocks(plan, acquisition):
         context = run._method_context(dict)
 
         def invoke():
-            summary = reduce(plan, acquisition)
+            nonlocal canonical
+            summary = reduce(plan, acquisition, canonical=canonical)
+            canonical = None
             context["summary"] = summary
             values = dict(summary.scalars())
             return KernelOutput(
@@ -829,7 +854,7 @@ class ReductionSummary:
         return fields
 
 
-def reduce(plan, acquisition):
+def reduce(plan, acquisition, *, canonical=None):
     """Map the counts to determinants, run the kernel selection and keep what the Result reports.
 
     The kernel ranks, selects and diagonalizes, and decides the spin
@@ -846,7 +871,8 @@ def reduce(plan, acquisition):
 
     method, rec = plan.method, plan.reconstruction
     problem = rec.measurement_problem
-    canonical = canonical_counts(problem, acquisition)
+    if canonical is None:
+        canonical = canonical_counts(problem, acquisition)
     action = plan._native.get("action")
     if action is None:
         action = fermion_action(problem.H.fermion_terms(), alpha_modes=problem.alpha_modes,
