@@ -99,6 +99,8 @@ The compiler cannot fold an RZZ angle that is a parameter of such a compiled cir
 
 With qiskit-ibm-runtime 0.52.0 and samplomatic 0.21.0, the Sampler refuses measurement twirling of these folded circuits while it builds the job, with an error about the shape of `parameter_values`. The submission then stays uncertain ([Submit and wait](#ibm-runtime-prepared-execution)).
 
+For QSCI, IBM Runtime groups circuits awaiting submission by their requested shots and sends each group as a Sampler job. With `QSCI.from_preparations(...)`, `shots` applies to each supplied circuit, so a new Run submits them together in one job. A [Hamiltonian-guided QSCI Plan](algorithms/qsci.md#guided-ground-state) with 400,000 total shots has 640 circuits at 312 shots and 640 at 313. In a new Run these form two Sampler jobs. Set `ExecutionLimits.max_total_circuits` to at least 1,280 for this Plan. Each setting's counts identify its own job and position in the returned data.
+
 ## Counts
 
 SamplerV2 returns joint classified counts. Each PUB keeps its original item position, also when one prepared circuit appears more than once. Named classical registers are joined shot by shot before the logical bit order is restored.
@@ -175,7 +177,7 @@ The model only describes the device for this comparison. It is not an error boun
 | QFD | Lowest eigenvalue of $Z$ in the basis $\lvert+\rangle$, $e^{-1.2iZ}\lvert+\rangle$, −1 | `ibm_fez` | 4, 4, 8000 | −1.6839 | Outside the model range | 0.148 |
 | QHD (quantum Hamiltonian descent) | Minimizer of $(x-0.2)^2$ on a four-point periodic grid of $[-1,1)$, binary encoding, two steps to $T=3$, 0 | `ibm_boston` | 1, 1, 2000 | 0, with probability 0.513 | Within the model range | 0.037 |
 | QLS (quantum linear system solver) | $\langle x\rvert Z\lvert x\rangle/\langle x\vert x\rangle$ for $Ax=b$, $A=[[1.1,0.1],[0.1,0.9]]$, $b=(1,0.25)$, polynomial degree 5, 0.9231 | `ibm_kingston` | 1, 1, 4000 | 0.8569 | Within the model range | 0.046 |
-| QSCI (quantum-selected configuration interaction) | Lowest energy of an eight-site Hubbard chain with two electrons of each spin, 16 qubits, from two quartet banks and one two-window preparation with caps up to 32, −5.6344 for the whole sector | `ibm_boston` | 3, 3, 6000 | −5.3003 with measured candidates, −5.3227 with spin strings on the same counts | No model range | 0.111 |
+| QSCI (quantum-selected configuration interaction) | Lowest energy of an eight-site Hubbard chain with two electrons of each spin, 16 qubits, from two excitation groups and one two-window preparation with caps up to 32, −5.6344 for the whole sector | `ibm_boston` | 3, 3, 6000 | −5.3003 with measured candidates, −5.3227 with spin strings on the same counts | No model range | 0.111 |
 | RFE (randomized Fourier estimation) | Eigenvalue 0.2 of $\mathrm{diag}(0.2,-0.1)$ from its eigenvector on a four-point Fourier grid, 0.2 | `ibm_marrakesh` | 6, 6, 2048 | 0.2 | Within the model range | 0.179 |
 | RWPE (random-walk phase estimation) | Eigenvalue 0.2 of $\mathrm{diag}(0.2,0.7)$ from its eigenvector with eight adaptive one-shot steps, 0.2 | `ibm_boston` | 8, 8, 8 | 0.0214 | Inconclusive | 0.227 |
 | SPE (statistical phase estimation) | Lowest energy in the support of $(0.8,0.6)$ under $\mathrm{diag}(0.2,0.7)$ with Fourier degree 2, 0.2 | `ibm_fez` | 4, 4, 2048 | 0.1743 | Inconclusive | 0.122 |

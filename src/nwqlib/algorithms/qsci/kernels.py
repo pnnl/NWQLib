@@ -34,7 +34,7 @@ import numpy as np
 import scipy.linalg
 import scipy.sparse
 
-from nwqlib._limits import check_memory
+from nwqlib._limits import check_memory, memory_limit
 from nwqlib._validation import integer
 
 # Sources processed together by one connection pass. The order in which the
@@ -518,6 +518,10 @@ class FermionAction:
         """
         return _apply(self._groups, sources, self.dtype)
 
+    def adjoint_connections(self, sources):
+        """Apply the adjoint ladder strings to sources, excluding the scalar."""
+        return _apply(self._groups, sources, self.dtype, adjoint=True)
+
     def diagonal(self, labels):
         """Return the diagonal entries ``H_xx`` as float64.
 
@@ -578,7 +582,7 @@ class FermionAction:
         return _diagonal_bytes(count, itemsize, self.num_modes, written=(sum(sizes), max(sizes, default=0)))
 
 
-def _apply(groups, sources, dtype):
+def _apply(groups, sources, dtype, *, adjoint=False):
     """Apply each group of ladder strings to the sources, one `TILE` of sources per pass (see `FermionAction.connections`)."""
     rows, targets, values = [], [], []
     is_wide = sources.dtype == object
@@ -591,7 +595,10 @@ def _apply(groups, sources, dtype):
             cur = np.broadcast_to(b, (b.shape[0], k))
             ok = np.ones(cur.shape, bool)
             sign = np.zeros(cur.shape, np.int64 if is_wide else np.uint8)
-            for (bit, low), create in zip(group.steps, group.creates, strict=True):
+            steps = zip(group.steps, group.creates, strict=True)
+            if adjoint:
+                steps = zip(reversed(group.steps), (not c for c in reversed(group.creates)), strict=True)
+            for (bit, low), create in steps:
                 occupied = (cur & bit) != 0
                 ok &= ~occupied if create else occupied
                 sign += popcount(cur & low) if is_wide else np.bitwise_count(cur & low)
@@ -600,6 +607,8 @@ def _apply(groups, sources, dtype):
             rows.append(i + start)
             targets.append(cur[i, j])
             values.append(group.coefficients[j] * (1.0 - 2.0 * (sign[i, j] & 1)))
+            if adjoint:
+                np.conjugate(values[-1], out=values[-1])
     if not rows:
         return np.empty(0, np.int64), sources[:0].copy(), np.empty(0, dtype)
     return np.concatenate(rows), np.concatenate(targets), np.concatenate(values)
@@ -990,7 +999,7 @@ def _offdiagonal(action, labels, itemsize, max_bytes):
     return scipy.sparse.csr_array((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
 
 
-def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None):
+def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None, keep_residual=False):
     """Lower the energy within an explicit admitted set M by block Davidson steps from a nested core.
 
     ``core`` is the `NestedResult` on M. Its Ritz vector, embedded in M with
@@ -1026,7 +1035,8 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
     (nonzero entries of the vector), ``rounds`` (block updates),
     ``stop_reason``, per-round ``history``, ``matrix_actions`` and
     ``offdiagonal_entries`` and ``string_applications`` (``|M| K`` of the one
-    connection pass over M).
+    connection pass over M). With ``keep_residual=True``, the result also
+    includes the final residual vector for a subsequent Ritz calculation.
     """
     labels = np.unique(admitted)
     n = len(labels)
@@ -1097,8 +1107,136 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
         if k == before:
             stop = "no_independent_direction"
             break
-    return {"labels": labels, "energy": energy, "vector": vector, "residual": norm, "directions": k,
+    return {**({"residual_vector": residual} if keep_residual else {}),
+            "labels": labels, "energy": energy, "vector": vector, "residual": norm, "directions": k,
             "support": int(np.count_nonzero(vector)), "rounds": history[-1]["block_updates"], "stop_reason": stop,
             "history": history, "matrix_actions": actions, "offdiagonal_entries": int(offdiagonal.nnz),
             "string_applications": n * action.num_strings,
             "core_energy": sigma, "core_R": len(core.states)}
+
+
+def _frontier_ritz_bytes(measured, added, strings, itemsize, num_modes):
+    """Dominant arrays for the Ritz problem and residual on the explicit union.
+
+    Each pass holds at most one tile of strings and their source, target,
+    value and membership arrays. The dense matrices have one row per added
+    determinant plus one for the base state. The base state, residual,
+    intermediate products and output vectors otherwise scale with the union.
+    """
+    e = _label_bytes(num_modes)
+    pairs = min(TILE, added) * strings
+    return ((measured + added) * (8 * itemsize + 3 * e + 16) + 5 * itemsize * (added + 1)**2
+            + _pass_bytes(min(TILE, added), strings, num_modes) + (32 + 2 * (e + itemsize)) * pairs)
+
+
+def enrichment_bytes(measured, cap, string_count, itemsize, *, num_modes, eligible=None, integral_form=True):
+    """Forecast the largest workspace checked by frontier enrichment, in bytes.
+
+    Up to ``min(measured, cap)`` core sources nominate at most one new
+    label per written string and source. Product membership can bound this
+    number further. The runtime checks the reached frontier and addition
+    counts. No matrix with a row and column for every product is built.
+    """
+    core = min(measured, cap)
+    targets = core * string_count
+    if eligible is not None:
+        targets = min(targets, eligible)
+    added = min(targets, cap)
+    base = measured * (_label_bytes(num_modes) + 2 * itemsize)
+    written = None if integral_form else (string_count, string_count)
+    return max(base + _accumulator_bytes(targets, itemsize, core, string_count, num_modes),
+               base + _ranking_bytes(targets, itemsize, num_modes)
+               + _diagonal_bytes(targets, itemsize, num_modes, written=written),
+               _frontier_ritz_bytes(measured, added, string_count, itemsize, num_modes))
+
+
+def enrich_frontier(action, measured, core, correction, admit, cap, max_bytes, skew_tol, *, exact_hermitian=False):
+    """Take a Ritz step in the span of the measured state and at most cap additional determinants.
+
+    M is the sorted measured set, C its nested core, and ψ the corrected
+    state on M. Rank outside labels admitted by the product rule by their
+    two-state gain against the core Ritz pair. T consists of the highest
+    ranked labels, breaking ties by ascending label. Contract H against ψ
+    on all of M when building the small matrix on (ψ, T).
+
+    The base diagonal is the measured energy. The other diagonal entries
+    are real as in the measured-space solver. For exactly Hermitian H the
+    cross entries are conjugates. Otherwise H† acting on T gives the other
+    orientation without another pass over M. Check the skew of the full
+    trial matrix in the action's energy unit, then solve its Hermitian
+    part. If the Ritz coefficients are (a,b), the new state is (a ψ,b)
+    on (M,T). Its residual uses the original off-diagonal action on that
+    entire union, including directions on M orthogonal to ψ.
+
+    One string pass over C nominates T, one over T builds the trial matrix,
+    and a second over T adds H_MT b to the residual. An input with unverified
+    exact Hermiticity requires the additional adjoint pass on T. There is
+    no stored M-by-T block. An empty frontier returns the base state.
+    """
+    psi = correction["vector"]
+    base_energy = correction["energy"]
+    dtype = np.result_type(action.dtype, psi.dtype)
+    itemsize = dtype.itemsize
+    resident = len(measured) * (_label_bytes(action.num_modes) + 2 * itemsize)
+    check_memory(resident + _accumulator_bytes(0, itemsize, len(core.states), action.largest_group, action.num_modes),
+                 max_bytes, "QSCI frontier nomination")
+
+    def outside(x):
+        return admit(x) & ~_positions(measured, x)[1]
+
+    limit = memory_limit(max_bytes)
+    x, coupling, _ = _residuals(action, core.states, core.vector, outside, None if limit is None else limit - resident)
+    work = len(core.states) * action.num_strings
+    if not len(x):
+        return dict(labels=measured, vector=psi, energy=base_energy, residual=correction["residual"],
+                    added=0, string_applications=work)
+    check_memory(resident + _ranking_bytes(len(x), itemsize, action.num_modes) + action._diagonal_workspace(len(x)),
+                 max_bytes, "QSCI frontier ranking")
+    gains = two_state_gain(action.diagonal(x) - core.energy, np.abs(coupling))
+    additions = np.sort(x[np.lexsort((x, -gains))[:cap]])
+    del x, coupling, gains
+
+    k = len(additions)
+    check_memory(_frontier_ritz_bytes(len(measured), k, action.num_strings, itemsize, action.num_modes),
+                 max_bytes, "QSCI frontier Ritz space")
+    psi_norm = np.linalg.norm(psi)
+    psi = psi / psi_norm
+    trial = np.zeros((k + 1, k + 1), dtype=dtype)
+    block = trial[1:, 1:]
+    for start in range(0, k, TILE):
+        sources = additions[start:start + TILE]
+        row, targets, values = action.connections(sources)
+        col = start + row
+        idx, hit = _positions(additions, targets)
+        np.add.at(block, (idx[hit], col[hit]), values[hit])
+        idx, hit = _positions(measured, targets)
+        np.add.at(trial[0, 1:], col[hit], psi[idx[hit]].conj() * values[hit])
+        if not exact_hermitian:
+            row, targets, values = action.adjoint_connections(sources)
+            idx, hit = _positions(measured, targets)
+            np.add.at(trial[1:, 0], start + row[hit], psi[idx[hit]] * values[hit].conj())
+    if exact_hermitian:
+        trial[1:, 0] = trial[0, 1:].conj()
+    # Work relative to the measured energy. The projected value on ψ is
+    # then exactly zero, and a large scalar shift cancels from the solve.
+    np.fill_diagonal(block, block.diagonal().real + (action.constant.real - base_energy))
+    skew = float(np.max(np.abs(trial - trial.conj().T)))
+    if skew > skew_tol:
+        raise ArithmeticError(f"projected frontier matrix has anti-Hermitian part {skew}, above {skew_tol}")
+    eigenvalues, coefficients = scipy.linalg.eigh((trial + trial.conj().T) / 2, subset_by_index=[0, 0])
+    shift = float(eigenvalues[0])
+    a, b = coefficients[0, 0], coefficients[1:, 0]
+    measured_residual = a * (correction["residual_vector"] / psi_norm - shift * psi)
+    for start in range(0, k, TILE):
+        row, targets, values = action.connections(additions[start:start + TILE])
+        idx, hit = _positions(measured, targets)
+        np.add.at(measured_residual, idx[hit], b[start + row[hit]] * values[hit])
+    added_residual = a * trial[1:, 0] + block @ b - shift * b
+    norm = float(np.hypot(np.linalg.norm(measured_residual), np.linalg.norm(added_residual)))
+    labels = np.union1d(measured, additions)
+    vector = np.empty(len(labels), dtype=dtype)
+    vector[np.searchsorted(labels, measured)] = a * psi
+    vector[np.searchsorted(labels, additions)] = b
+    work += (2 if exact_hermitian else 3) * k * action.num_strings
+    return dict(labels=labels, vector=vector, energy=base_energy + shift, residual=norm,
+                added=k, string_applications=work)

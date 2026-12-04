@@ -9,12 +9,12 @@ Run with `run_counts`.
 from .acquisition import CountStratum, OccupationCounts, occupation_counts, run_counts
 from .method import QSCI, quartet_preparations
 from .records import (
-    LogicalPreparation, MeasuredSpaceRecord, QSCIPools, QSCIResult, QSCIStep, RecoveryRecord, SettingCounts,
+    FrontierEnrichment, LogicalPreparation, MeasuredSpaceRecord, QSCIPools, QSCIResult, QSCIStep, RecoveryRecord, SettingCounts,
     SpinPartnerCheck, SpinStrings,
 )
 
 __all__ = [
     "QSCI", "QSCIResult", "SpinStrings", "CountStratum", "OccupationCounts", "occupation_counts", "run_counts",
-    "LogicalPreparation", "quartet_preparations",
+    "LogicalPreparation", "quartet_preparations", "FrontierEnrichment",
     "QSCIStep", "QSCIPools", "SettingCounts", "SpinPartnerCheck", "RecoveryRecord", "MeasuredSpaceRecord",
 ]

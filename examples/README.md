@@ -2,6 +2,8 @@
 
 Each notebook solves one scientific problem with NWQLib, compares the answer with a classical reference and reports what the quantum circuits cost. The exception is the resource-estimation notebook, which plans problems too large to simulate and reports only their cost. The notebooks in this folder include their outputs, so they can be read without running them.
 
+For the default QSCI ground energy from a Hamiltonian, run [qsci_ground_state.py](qsci_ground_state.py) with a total shot budget. The [QSCI notebook](qsci_active_space_intro.ipynb) runs the default workflow and shows how to supply circuits, import counts or replay a saved Result.
+
 ## Start from the problem you have
 
 | You have | Notebook | Methods | Largest simulated circuit | Run time | Extras |
@@ -9,7 +11,7 @@ Each notebook solves one scientific problem with NWQLib, compares the answer wit
 | A linear system, $A x = b$ | [qls_linear_system_intro](qls_linear_system_intro.ipynb): steady heat in a plate | QSVT (quantum singular value transformation) inverse, Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) | 12 qubits | about 12 s | `aer,notebook` |
 | A linear ODE, $du/dt = -A u + b$ | [lchs_linear_dynamics_intro](lchs_linear_dynamics_intro.ipynb): a pulse carried and spread by a flow | LCHS (linear combination of Hamiltonian simulation) kernels, quadratures and state preparation | 12 qubits | about 29 s | `aer,notebook,tensor` |
 | A Hamiltonian | [gcim_lanczos_qpe_eigenvalue_intro](gcim_lanczos_qpe_eigenvalue_intro.ipynb): ground-state energy of a stretched H4 chain | ADAPT-GCiM (generator coordinate inspired method), QFD (quantum filter diagonalization), Chebyshev Lanczos, QCELS | 9 qubits | about 15 s | `aer,notebook,chemistry` |
-| A fermionic Hamiltonian of an active space, and states to sample or occupation counts from a device | [qsci_active_space_intro](qsci_active_space_intro.ipynb): lowest energy of a six-site Hubbard chain from sampled determinants, and both candidate rules on recorded `ibm_boston` counts of an eight-site chain | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates, quartet banks and two mixing windows | 12 qubits. The 16-qubit device counts are read, not simulated | about 4 s | `aer,notebook` |
+| An active-space Hamiltonian, supplied circuits or occupation counts | [qsci_active_space_intro](qsci_active_space_intro.ipynb): a guided two-site ground energy, custom circuits and counts, and a selection comparison on six- and eight-site Hubbard chains | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates, groups of double excitations and two mixing windows | 4 and 12 qubits on Aer, plus recorded 16-qubit IBM counts | about 15 s | `aer,notebook` |
 | An objective, bounds and optional constraints | [qhd_optimization_intro](qhd_optimization_intro.ipynb): a two-valley function of two variables and a quadratic on the unit disk | Quantum Hamiltonian descent (QHD), augmented Lagrangian for constraints | 12 qubits | about 31 s | `aer,notebook` |
 | A molecule, and a limit on circuit depth or measurement cost | [gcim_qfd_shallow_workflows](gcim_qfd_shallow_workflows.ipynb): measurement and basis choices for H2 and a stretched H4 chain, and a planned 26-qubit model | ADAPT-GCiM with default and bounded growth, `FixedGCIM`, QFD | 9 qubits | about 37 s | `aer,notebook,chemistry` |
 | A problem from a paper: heat flow with a boundary penalty | [lchs_scientific](lchs_scientific.ipynb): [Schleich et al. (2025)](https://arxiv.org/abs/2506.21751v1) | LCHS with a constant source | 10 qubits | about 22 s | `aer,notebook` |
@@ -66,7 +68,7 @@ The linear-ODE notebook compares matrix-product-state loading, which needs the `
 
 The `chemistry` extra supplies the molecular Hamiltonian of the eigenvalue notebook. That notebook also runs circuits on Aer, so on Linux, start Jupyter with the OpenMP runtime of PySCF preloaded, as [Dependency issues](../docs/dependency_issues.md#openmp-runtime-with-pyscf-on-linux) shows.
 
-The QSCI notebook and the IBM hardware notebook both read [qsci_design.py](qsci_design.py), [ibm_hardware_data.py](ibm_hardware_data.py) and [data/ibm_boston_hubbard_counts.json](data/ibm_boston_hubbard_counts.json) from this folder. `qsci_design.py` reads a QSCI measurement design, applies the design's orbital rotation to your integrals and builds the preparations of its mixing windows and quartet banks. You can copy it for your own design. `ibm_hardware_data.py` reads the recorded `ibm_boston` counts from the JSON file.
+The QSCI notebook and the IBM hardware notebook both read [qsci_design.py](qsci_design.py), [ibm_hardware_data.py](ibm_hardware_data.py) and [data/ibm_boston_hubbard_counts.json](data/ibm_boston_hubbard_counts.json) from this folder. `qsci_design.py` reads a QSCI measurement design, applies the design's orbital rotation to your integrals and builds the preparations of its mixing windows and groups of double excitations. You can copy it for your own design. `ibm_hardware_data.py` reads the recorded `ibm_boston` counts from the JSON file.
 
 Installing NWQLib, with any extras, does not install these example files. To get them, do one of the following:
 

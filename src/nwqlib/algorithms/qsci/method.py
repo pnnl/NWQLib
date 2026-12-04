@@ -20,11 +20,11 @@ from typing import Annotated, Any, ClassVar, Literal
 
 
 import numpy as np
-from pydantic import BeforeValidator, Field, PlainSerializer, model_validator
+from pydantic import BeforeValidator, Field, PlainSerializer, StrictBool, model_validator
 
 from nwqlib._limits import check_memory
 from nwqlib.algorithms.protocol import AlgorithmDescriptor, ApplicabilityError, Method
-from nwqlib.core.records import PositiveInt, Real, Source, StrictInteger
+from nwqlib.core.records import PositiveInt, Real, Source, StrictInteger, _constructor_text
 
 from .records import (
     REFERENCE_ORIGIN, LogicalPreparation, MeasuredSpaceRecord, QSCIPools, QSCIReconstruction, QSCIResult, QSCISetting, QSCIStep,
@@ -48,10 +48,10 @@ def _preparation_record(value):
 
 PreparationData = Annotated[Any, BeforeValidator(_preparation), PlainSerializer(_preparation_record)]
 
-METHOD = Source(name="qsci", version="1", domain="selected scientific method", reference="qsci")
+METHOD = Source(name="qsci", version="3", domain="selected scientific method", reference="qsci")
 DESCRIPTOR = AlgorithmDescriptor(
     method="qsci",
-    version="1",
+    version="3",
     problem_families=("active_space",),
     output_families=("eigenvalue",),
     access_families=("fermion",),
@@ -84,26 +84,21 @@ _Cap = Annotated[StrictInteger, Field(gt=0)]
 class QSCI(Method):
     """Quantum-selected configuration interaction for the lowest energy of an `ActiveSpaceProblem`.
 
-    QSCI measures prepared states in the occupation-number basis and takes
-    the measured determinants with the requested electron numbers as
-    candidates. It grows a basis of them from the reference determinant by
-    the two-state energy gain of each candidate coupled to the current basis
-    (Schriber and Evangelista (2016), Eqs. 4–5). It returns the lowest
-    eigenvalue of `H` projected onto that basis (Kanno et al. (2023),
-    Section II.B). The [QSCI guide](../../algorithms/qsci.md) describes the
-    selection rule, the spin-string candidates and the measured-space
-    correction.
+    Pass `QSCI(reference=...)` to `solve(problem, method=..., shots=...)` to
+    prepare the measurement orbitals and Hamiltonian-guided circuits of a
+    real electronic Hamiltonian with a paired reference. The shots are a
+    total budget across the generated settings (at least four).
+    Use `plan` with the same arguments to inspect the settings before running.
 
-    Build it with keyword arguments and pass it as `method=`.
-    `solve(problem, method=QSCI(...), shots=...)` prepares each state of
-    `preparations`, measures all modes of `H` with the given shots per
-    preparation, and analyzes the counts.
-    `method.analyze_counts(problem, acquisition=counts)` analyzes counts
-    measured elsewhere, or the `acquisition` of an earlier
-    [Result](../../glossary.md#result), on this computer, without new
-    measurements. A [Method](../../glossary.md#method) with another
-    candidate rule analyzes the same counts as a separate
-    [Plan](../../glossary.md#plan).
+    The default analysis selects a nested core in the measured occupations,
+    corrects its state in the measured space and adds coupled products of
+    alpha and beta strings in a final Ritz solve. The same analysis applies
+    to user-supplied circuits from `QSCI.from_preparations` and to supplied
+    occupation counts in `method.analyze_counts`. The
+    [QSCI guide](../../algorithms/qsci.md) derives the energy ranking and
+    the correction. A guided Plan keeps the original Problem and exposes
+    the Hamiltonian in the measurement orbitals as
+    `plan.reconstruction.measurement_problem` for reanalysis.
 
     `spin_partners`. With `"on"`, the request is rejected when the Plan is
     made, before any shot, if the premises in the `spin_partners` entry
@@ -119,20 +114,17 @@ class QSCI(Method):
         reference: Required. Modes of `H` occupied in the reference
             determinant, which always belongs to the basis. It must hold
             `n_alpha` alpha and `n_beta` beta modes.
-        preparations: Default `()`. States to measure, each a circuit
-            without measurements or another form that
-            [`StateData`][nwqlib.problems.records.StateData] accepts, or a
-            [`LogicalPreparation`][nwqlib.algorithms.qsci.records.LogicalPreparation].
-            All use one qubit per mode of `H`, with qubit k representing
-            mode k and `|1>` occupied. For a logical preparation such as a
-            [quartet bank][nwqlib.algorithms.qsci.method.quartet_preparations],
-            the Plan records the gate counts. A state listed twice is
-            measured twice. Required for quantum execution.
-        candidates: Default `"measured"`, the measured determinants with the
-            requested electron numbers. `"spin_strings"` or a
-            [`SpinStrings`][nwqlib.algorithms.qsci.records.SpinStrings]
-            record makes every product of a measured alpha string and a
-            measured beta string a candidate instead.
+        preparations: Default None, which selects Hamiltonian-guided circuits
+            for a quantum run. `from_preparations` sets this field to the
+            user's circuits or states in the orbitals of the supplied Problem.
+        optimize_orbitals: Default None. Guided measurements relax the
+            paired reference and construct natural virtual orbitals by
+            default. Set False to use integrals already expressed in the
+            measurement basis. This option applies to automatic preparation.
+        candidates: Default `"spin_strings"`, the products of eligible alpha
+            and beta strings. Pass `SpinStrings(...)` to choose the half-string
+            rule or `"measured"` to use only measured determinants, the
+            reference and any verified spin partners.
         spin_partners: Default `"if_verified"`. Also take as a candidate the
             determinant with alpha and beta orbitals exchanged of each
             measured one, when the basis is restricted, `n_alpha == n_beta`
@@ -147,12 +139,13 @@ class QSCI(Method):
             further coupled candidate can reach keeps the energy of the
             dimension reached, and no uncoupled determinant is added to fill
             it.
-        solver: Default `"nested"`, the projected energy at the last cap.
-            `"measured_space"` then corrects the vector of the last cap over
-            all candidates with at most four rounds of search directions. It
-            requires the `"measured"` candidates, a last cap of at most 512,
-            and a known value of one hartree in the Problem's unit, because
-            it stops at a residual of 1e-4 hartree.
+        solver: Default `"measured_space"`, which corrects the core vector over measured
+            determinants, verified partners and the reference in at most
+            four rounds. With spin-string candidates, a final Ritz solve
+            combines that vector with at most `caps[-1]` coupled products
+            outside the measured space. Both choices require a final cap
+            of at most 512 and a known value of one hartree in the Problem's unit.
+            Use `"nested"` for the projected energy at the last cap.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the workspaces checked for the Hamiltonian action,
             projection, adaptive configuration interaction (ACI) selection
@@ -161,10 +154,10 @@ class QSCI(Method):
             outside this forecast.
         hartree_in_unit: Default `None`. Positive value of one hartree in the
             Problem's energy unit, for example `27.211386245981` for H in
-            electronvolts. It only converts the documented tolerances that
-            are stated in hartree: the 1e-9 hartree tolerance of
-            `spin_partners` and the 1e-4 hartree stop of
-            `solver="measured_space"`. See `hartree_in_unit` above.
+            electronvolts. QSCI uses this factor for the spin-exchange
+            tolerance (1e-9 hartree), measured-space residual (1e-4 hartree)
+            and projected Hermiticity tolerance (2e-9 hartree). Guided
+            orbital relaxation also uses this factor to scale its energy gradient.
 
     Examples:
         Two spatial orbitals with one electron of each spin: a pair hopping
@@ -187,13 +180,14 @@ class QSCI(Method):
         -0.5
     """
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     reference: tuple[Annotated[StrictInteger, Field(ge=0)], ...]
-    preparations: tuple[PreparationData, ...] = ()
-    candidates: Annotated[Literal["measured"] | SpinStrings, BeforeValidator(_candidates)] = "measured"
+    preparations: Annotated[tuple[PreparationData, ...], Field(min_length=1)] | None = None
+    optimize_orbitals: StrictBool | None = None
+    candidates: Annotated[Literal["measured"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
     spin_partners: Literal["if_verified", "on", "off"] = "if_verified"
     caps: tuple[_Cap, ...] = (32, 64, 128, 256, 512)
-    solver: Literal["nested", "measured_space"] = "nested"
+    solver: Literal["nested", "measured_space"] = "measured_space"
     max_bytes: PositiveInt | None = None
     hartree_in_unit: Annotated[Real, Field(gt=0)] | None = None
     result_type: ClassVar[type] = QSCIResult
@@ -201,30 +195,77 @@ class QSCI(Method):
     # The counts of one setting form one stratum (`acquisition.live_counts`).
     _one_acquisition_per_point: ClassVar[bool] = True
 
+    def __repr__(self):
+        if self.preparations is None or len(self.preparations) <= 8:
+            return super().__repr__()
+        options = _constructor_text(self.model_copy(update={"preparations": None}))
+        return f"{options[:-1]}, preparations=<{len(self.preparations)} preparations>)"
+
     @model_validator(mode="after")
     def _schedule(self):
+        if self.preparations is not None and self.optimize_orbitals is not None:
+            raise ValueError("Supplied preparations use the Problem's orbitals. Set optimize_orbitals only "
+                             "for Hamiltonian-guided measurements.")
         if not self.caps or any(b <= a for a, b in zip(self.caps, self.caps[1:])):
             raise ValueError("caps must be a nonempty strictly increasing sequence of positive integers")
-        if self.solver == "measured_space" and (self.candidates != "measured" or self.caps[-1] > 512):
-            raise ValueError('solver="measured_space" corrects an explicitly enumerated measured set: it requires '
-                             'candidates="measured" and a last cap of at most 512, the core of its protocol')
+        if self.solver == "measured_space" and self.caps[-1] > 512:
+            raise ValueError('solver="measured_space" requires a last cap of at most 512. '
+                             'For a larger nested core, use solver="nested".')
         return self
 
     @property
     def _candidate_rule(self):
         return "measured" if self.candidates == "measured" else "spin_strings"
 
-    def plan(self, problem, *, output, execution, shots, rng, acquisition=None):
-        """Plan the occupation measurements of the preparations, or the classical analysis of supplied counts.
+    @classmethod
+    def from_preparations(cls, preparations, *, reference, **options: Any):
+        """Configure QSCI to measure supplied circuits or states in the Problem's orbitals.
 
-        Quantum execution declares, for each preparation, one measurement
-        of all q qubits in the computational basis with `shots` shots, one
-        experiment per preparation in order. Classical bit k reports mode k.
-        Classical execution is the analysis of supplied counts and is
-        reached through `analyze_counts`. Planning computes no determinant
-        or matrix. With `spin_partners="on"` it decides the exchange symmetry
-        exactly as the analysis does, so an unmet premise is refused before
-        any shot.
+        Args:
+            preparations (Sequence): Nonempty sequence of unmeasured circuits,
+                states accepted by `StateData`, or `LogicalPreparation` records.
+                Each uses one qubit per mode of the Hamiltonian.
+            reference (Sequence[int]): Occupied native modes of the reference.
+            **options: Classical analysis options of `QSCI`.
+
+        Returns:
+            method (QSCI): Pass to `solve` or `plan` with a positive `shots`
+                count per preparation. Each occurrence of a repeated circuit
+                has its own measurement setting.
+        """
+        return cls(reference=reference, preparations=tuple(preparations), **options)
+
+    def _guided_settings(self, problem, reference, shots):
+        """Choose the measurement orbitals, circuits and per-setting share of the total shots."""
+        if shots < 4:
+            raise ApplicabilityError("guided QSCI needs shots >= 4 to measure all four circuit settings")
+        m = len(problem.alpha_modes)
+        if reference >> m != reference & ((1 << m) - 1):
+            raise ApplicabilityError("guided QSCI requires the same occupied spatial indices for both "
+                                     "spins. Use QSCI.from_preparations for an open-shell reference.")
+        rotation = None
+        if self.optimize_orbitals is not False:
+            if isinstance(self.candidates, SpinStrings) and self.candidates.prior is not None:
+                raise ApplicabilityError("SpinStrings.prior must use the measurement orbitals. Supply integrals and a "
+                                         "prior in the same orbitals with optimize_orbitals=False, or use "
+                                         "analyze_counts in the completed Plan's measurement orbitals.")
+            from .orbitals import prepare_orbitals
+            problem, rotation = prepare_orbitals(problem, reference=self.reference, max_bytes=self.max_bytes,
+                                                hartree_in_unit=self.hartree_in_unit)
+            self._check_premises(problem, _hartree(problem, self.hartree_in_unit))
+        from .guided import guided_measurements
+        preparations, repetitions = guided_measurements(problem, reference, shots, self.max_bytes)
+        return problem, rotation, preparations, repetitions
+
+    def plan(self, problem, *, output, execution, shots, rng, acquisition=None):
+        """Plan occupation measurements or the classical analysis of supplied counts.
+
+        With automatic preparation, `shots` is the total budget for guided
+        circuits. The Plan records the shots of each setting and, when
+        orbitals are optimized, the rotation from input to measurement
+        orbitals. With supplied preparations, `shots` is the count for each
+        setting. In either case classical bit k reports mode k.
+        `analyze_counts` uses the supplied measurement orbitals and counts.
 
         Before any shot, planning checks against `max_bytes` the two
         allocations every reduction makes whatever the counts: the action of
@@ -245,7 +286,7 @@ class QSCI(Method):
         Raises:
             ApplicabilityError: For another Problem or output, unequal
                 numbers of alpha and beta modes, quantum execution without
-                preparations or shots, classical execution without counts,
+                shots, classical execution without counts,
                 a preparation of another width, or a premise of
                 `spin_partners="on"`, `SpinStrings` or
                 `solver="measured_space"` that the Problem does not meet.
@@ -254,6 +295,7 @@ class QSCI(Method):
             ResourceLimitError: If the action of `H` or the projection of
                 the reference exceeds `max_bytes`.
         """
+        from nwqlib._validation import integer
         from nwqlib.core.planning import Plan
         from nwqlib.problems.records import ActiveSpaceProblem, Eigenvalue
         from nwqlib.algorithms._eigen_support import eigen_error_model
@@ -269,46 +311,69 @@ class QSCI(Method):
         reference = _reference_label(problem, self.reference)
         hartree = _hartree(problem, self.hartree_in_unit)
         self._check_premises(problem, hartree)
+        measured = problem
+        rotation = None
+        guided = ()
+        preparations = self.preparations or ()
+        repetitions = ()
+        if execution == "quantum":
+            if acquisition is not None:
+                raise ValueError("supplied counts are analyzed with execution='classical'")
+            if shots is None:
+                raise ApplicabilityError("quantum QSCI needs shots: give a total of at least four guided shots "
+                                         "or a positive count per supplied preparation")
+            shots = integer(shots, "shots", 1)
+            if self.preparations is None:
+                measured, rotation, guided, repetitions = self._guided_settings(problem, reference, shots)
+                preparations = guided
+            else:
+                repetitions = (shots,) * len(preparations)
+        elif acquisition is None:
+            raise ApplicabilityError("classical QSCI analyzes supplied counts: use "
+                                     "method.analyze_counts(problem, acquisition=...)")
+        elif shots is not None:
+            raise ValueError("supplied counts carry their own shots; classical QSCI takes shots=None")
         sector = comb(m, problem.n_alpha) * comb(m, problem.n_beta)
-        # Distinct outcomes the analysis can see: the stored outcomes of supplied
-        # counts, or one per shot before measurement.
-        distinct = (len(acquisition) if acquisition is not None
-                    else shots * len(self.preparations) if shots is not None else None)
-        eligible = sector if distinct is None else _eligible_bound(self, problem, sector, distinct)
-        largest = min(self.caps[-1], eligible)
+        distinct = len(acquisition) if acquisition is not None else sum(repetitions)
+        eligible = _eligible_bound(self, problem, sector, distinct)
+        correction = self.solver == "measured_space"
+        hybrid = correction and self._candidate_rule == "spin_strings"
+        core_bound = eligible
+        if hybrid:
+            core_bound = min(sector, (1 if self.spin_partners == "off" else 2) * distinct + 1)
+        largest = min(self.caps[-1], core_bound)
         from .kernels import action_bytes, reference_projection_bytes, stage_bytes
-        terms = problem.H.fermion_terms()
+        terms = measured.H.fermion_terms()
         strings = len(terms)
         built = action_bytes(terms)
         check_memory(built, self.max_bytes, "the QSCI action of H")
         check_memory(reference_projection_bytes(terms), self.max_bytes, "the QSCI projection of the reference")
-        workspace = max(built, stage_bytes(terms, dimension=largest, eligible=eligible,
+        workspace = max(built, stage_bytes(terms, dimension=largest, eligible=core_bound,
                                             populations=(problem.n_alpha, problem.n_beta),
-                                            measured_space=self.solver == "measured_space"))
-        work = _string_applications(self.caps, eligible, strings, self.solver == "measured_space")
-        fields = dict(problem=problem, method=self, output=output, execution=execution, shots=shots,
+                                            measured_space=correction))
+        work = _string_applications(self.caps, core_bound, strings, correction)
+        if hybrid:
+            from .kernels import _complex, _integral_form, enrichment_bytes
+            added = min(self.caps[-1], eligible - 1)
+            workspace = max(workspace, enrichment_bytes(core_bound, self.caps[-1], strings,
+                            16 if _complex(terms) else 8, num_modes=q, eligible=eligible,
+                            integral_form=_integral_form(terms)))
+            work += strings * (largest + (2 + int(measured._hermitian_skew != 0)) * added)
+            largest = max(largest, added + 1)
+        fields = dict(problem=problem, method=self, output=output, execution=execution, shots=None if guided else shots,
                       randomness=rng.snapshot(), assumptions=(
                           "the projected energy is variational for the selected determinants only",
                           "counts select the determinants and carry no confidence interval for the energy"))
         common = dict(num_modes=q, reference=reference, hartree=hartree, eligible_bound=eligible,
+                      measurement_problem=measured, guided_preparations=guided,
+                      spatial_rotation=None if rotation is None else tuple(map(tuple, rotation)),
                       max_dimension=largest, workspace_bytes=workspace, string_applications=work)
         if execution == "quantum":
-            if acquisition is not None:
-                raise ValueError("supplied counts are analyzed with execution='classical'")
-            if not self.preparations or shots is None:
-                raise ApplicabilityError("quantum QSCI measures its preparations with a shot count: give "
-                                         "QSCI(preparations=...) and shots=, or analyze existing counts with "
-                                         "method.analyze_counts(problem, acquisition=...)")
-            construction, experiments, settings, blocks = _quantum_construction(self, problem, shots)
+            construction, experiments, settings, blocks = _quantum_construction(preparations, measured, repetitions)
             plan = Plan(**fields, construction=construction, experiments=experiments,
                         reconstruction=QSCIReconstruction(**common, settings=settings))
             plan = plan.revise(error_model=eigen_error_model(plan, METHOD))
             return plan._bind(blocks=blocks)
-        if acquisition is None:
-            raise ApplicabilityError("classical QSCI analyzes supplied counts: use "
-                                     "method.analyze_counts(problem, acquisition=...)")
-        if shots is not None:
-            raise ValueError("supplied counts carry their own shots; classical QSCI takes shots=None")
         from nwqlib.algorithms._eigen_support import host_construction
         from nwqlib.evidence.records import Evidence
         from nwqlib.resources.records import ResourceLaw, Workspace
@@ -347,7 +412,7 @@ class QSCI(Method):
                                          '"if_verified" or "off"')
         if self.solver == "measured_space" and hartree is None:
             raise ApplicabilityError('solver="measured_space" stops at a residual of 1e-4 hartree; give '
-                                     "hartree_in_unit or a Problem unit of hartree")
+                                     'hartree_in_unit or a Problem unit of hartree, or choose solver="nested" for nested selection')
         if self._candidate_rule == "spin_strings" and self.candidates.prior is not None:
             alpha, beta = self.candidates.prior
             if len(alpha) != len(problem.alpha_modes) or len(beta) != len(problem.beta_modes):
@@ -366,7 +431,7 @@ class QSCI(Method):
         computation on this computer and no shots. A Method that lists
         preparations gives the same [Result](../../glossary.md#result) under
         another [Plan](../../glossary.md#plan) id, so
-        `method.revise(preparations=())` keeps one Plan for the same
+        `method.revise(preparations=None)` keeps one Plan for the same
         analysis.
 
         Args:
@@ -444,7 +509,7 @@ class QSCI(Method):
         """
         from nwqlib._prepared_execution import execute_static
 
-        result = execute_static(plan, run=run)
+        result = execute_static(plan, run=run, group_counts=plan.execution == "quantum")
         if result is None or plan.reconstruction.acquisition is not None or result._summary is None:
             return result
         run._method_context(dict)["summary"] = result._summary
@@ -544,7 +609,7 @@ def _reference_label(problem, reference):
     return sum(1 << i for i in alpha) + sum(1 << (m + j) for j in beta)
 
 
-def _quantum_construction(method, problem, shots):
+def _quantum_construction(preparations, problem, repetitions):
     """Return the construction, experiments, settings and blocks that measure each preparation.
 
     Each experiment allocates q qubits, applies its preparation, measures
@@ -565,7 +630,7 @@ def _quantum_construction(method, problem, shots):
     definitions += [Definition(id="allocate", node=Allocate(wire="system")),
                     Definition(id="measure", node=Measure(wire="system", result="occupations")),
                     Definition(id="release", node=Release(wire="system"))]
-    for index, preparation in enumerate(method.preparations):
+    for index, preparation in enumerate(preparations):
         logical = isinstance(preparation, LogicalPreparation)
         if logical:
             reference = _logical_input(preparation, q)
@@ -589,7 +654,7 @@ def _quantum_construction(method, problem, shots):
             Definition(id=f"batch_{index}", node=MeasurementBatch(
                 body=f"body_{index}", settings=(Setting(label=experiment, metadata=MetadataRef(
                     format=METHOD, data=reference)),),
-                repetitions=shots, observation_kind="counts")),
+                repetitions=repetitions[index], observation_kind="counts")),
         ]
         experiments.append(Experiment(name=experiment, batch=f"batch_{index}", setting_index=0,
                                       readout=ReadoutDetails()))
@@ -779,7 +844,8 @@ def reduce(plan, acquisition):
     from .kernels import fermion_action, native_phase
     from .selection import reduce_counts
 
-    problem, method, rec = plan.problem, plan.method, plan.reconstruction
+    method, rec = plan.method, plan.reconstruction
+    problem = rec.measurement_problem
     canonical = canonical_counts(problem, acquisition)
     action = plan._native.get("action")
     if action is None:
@@ -796,7 +862,7 @@ def reduce(plan, acquisition):
         action, canonical.labels, canonical.weights, n_alpha=problem.n_alpha, n_beta=problem.n_beta,
         reference=rec.reference, candidates=rule, spin_partners=method.spin_partners,
         spin_orbitals=problem.spin_orbitals, exchange_skew=problem._exchange_skew, caps=method.caps,
-        solver=method.solver, hartree=rec.hartree,
+        solver=method.solver, hartree=rec.hartree, exact_hermitian=problem._hermitian_skew == 0,
         max_bytes=method.max_bytes, **options)
     words = (rec.num_modes + 63) // 64
 
@@ -821,7 +887,7 @@ def reduce(plan, acquisition):
             seed=r.recovery["seed"], rows=int(r.recovery["rows"]), corrected=len(r.recovery["corrected"]),
             algorithm=r.recovery["algorithm"]),
         stop_reason=r.stop_reason, eigenvalue=float(r.energy), string_applications=int(r.string_applications),
-        measured_space=None)
+        measured_space=None, enrichment=r.enrichment)
     core = None
     if r.measured_space is not None:
         space = r.measured_space
@@ -859,62 +925,63 @@ def _validated(fields):
     return out
 
 
-def quartet_preparations(problem, *, reference, banks, recycle=True, max_bytes=None):
-    """Build `banks` quartet-bank preparations from the reference double excitations of a real Hamiltonian.
+def quartet_preparations(problem, *, reference, groups, recycle=True, max_bytes=None):
+    """Build `groups` excitation-group preparations from the reference double excitations of a real Hamiltonian.
 
     Each double excitation x of the reference f that couples to it,
-    `H_xf != 0`, is ranked by its two-state energy gain. Each bank scans that
+    `H_xf != 0`, is ranked by its two-state energy gain. Each group scans that
     ranking and keeps an excitation whose modes are disjoint from those
-    already in the bank and whose target no earlier bank used.
+    already in the group and whose target no earlier group used.
 
-    The bank prepares `cos(theta)|f> + sin(theta)|x>` on the four modes of
+    The group prepares `cos(theta)|f> + sin(theta)|x>` on the four modes of
     each kept excitation, with one RY and three CX gates after the X gates of
-    the reference. With k excitations in a bank, every excitation has
+    the reference. With k excitations in a group, every excitation has
     probability `1/k` (one expected excitation), and a single excitation has
     probability `1/2`. The angle for probability p is
     `theta = -sign(H_xf) asin(sqrt(p))`, with `H_xf` between the
     determinants whose creation operators are in ascending modes of `H`, the
-    basis of the prepared qubits. In a bank of several excitations, each one
+    basis of the prepared qubits. In a group of several excitations, each one
     has this sign relative to the reference with the others unexcited. Their
     gates act on disjoint qubits, so a component with several excitations
     carries the product of their amplitudes, without the fermionic sign of
     the combined excitation.
 
     With `recycle`, the targets are reused once every target has been used.
-    The banks of one call form one measurement design. Pass them as
-    `QSCI(preparations=...)`.
+    The groups of one call form one measurement design. Pass them to
+    `QSCI.from_preparations`.
 
     Args:
         problem (ActiveSpaceProblem): The Problem, with real coefficients.
         reference (Sequence[int]): Occupied modes of the reference
             determinant, as for `QSCI.reference`.
-        banks (int): Number of banks.
+        groups (int): Number of groups.
         recycle (bool): Default `True`. Whether targets are reused after all
-            were used. With `False`, asking for more banks than the disjoint
+            were used. With `False`, asking for more groups than the disjoint
             inventory allows raises `ValueError`.
-        max_bytes (int | None): Default `None`, the physical memory. Limit on
-            the bytes of the Hamiltonian action that ranks the excitations.
+        max_bytes (int | None): Workspace limit for the Hamiltonian action,
+            reference projection and excitation ranking. Default physical memory.
 
     Returns:
-        preparations (tuple[LogicalPreparation, ...]): One per bank, labelled
-            `quartet_bank_<i>`.
+        preparations (tuple[LogicalPreparation, ...]): One per group, labelled
+            `excitation_group_<i>`.
 
     Raises:
         ValueError: For a complex Hamiltonian, a reference with other
-            electron numbers, or when a bank finds no unused disjoint
+            electron numbers, or when a group finds no unused disjoint
             excitation.
     """
     from .kernels import fermion_action
-    from .quartets import bank_operations, quartet_banks, reference_quartets
+    from .quartets import excitation_operations, group_excitations, reference_quartets
 
     q = len(problem.alpha_modes) + len(problem.beta_modes)
     label = _reference_label(problem, tuple(reference))
     action = fermion_action(problem.H.fermion_terms(), alpha_modes=problem.alpha_modes,
                             beta_modes=problem.beta_modes, max_bytes=max_bytes)
-    pool = reference_quartets(action, label, alpha_modes=problem.alpha_modes, beta_modes=problem.beta_modes)
-    built = quartet_banks(pool, banks, recycle=recycle)
+    pool = reference_quartets(action, label, alpha_modes=problem.alpha_modes, beta_modes=problem.beta_modes,
+                              max_bytes=max_bytes)
+    built = group_excitations(pool, groups, recycle=recycle)
     return tuple(
-        LogicalPreparation(label=f"quartet_bank_{index}", operations=tuple(
+        LogicalPreparation(label=f"excitation_group_{index}", operations=tuple(
             (gate, tuple(int(bit) for bit in bits), None if angle is None else float(angle))
-            for gate, bits, angle in bank_operations(bank, label, q)))
-        for index, bank in enumerate(built))
+            for gate, bits, angle in excitation_operations(group, label, q)))
+        for index, group in enumerate(built))

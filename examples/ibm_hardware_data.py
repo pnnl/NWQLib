@@ -12,7 +12,7 @@ The problem is an open chain of 8 sites with hopping t = -1 Ha, on-site repulsio
 of each spin, written in its Hückel orbitals phi_k(j) = sqrt(2/9) sin(pi (k+1)(j+1)/9). Mode k < 8 is alpha
 orbital k and mode 8 + k beta orbital k, 16 modes in all, and the sector holds 784 determinants.
 
-The three settings prepare two quartet banks built from the Hamiltonian and the AB ordering of a two-window
+The three settings prepare two excitation groups built from the Hamiltonian and the AB ordering of a two-window
 design. Each ran as one IBM Sampler job of 2000 shots on 1 December 2026. ``SECTOR_GROUND_ENERGY_HA`` and
 ``REFERENCE_DETERMINANT_ENERGY_HA`` are classical energies computed for this Problem, not measured.
 
@@ -89,7 +89,7 @@ def boston_hubbard():
     """Return ``(problem, method)``: the Problem of the ibm_boston run and its QSCI Method with the measured rule and ACI.
 
     The Problem is the chain's Hamiltonian rotated into its Hückel orbitals, the basis in which the counts
-    were measured. The Method lists the three preparations in the order of the settings (two quartet banks
+    were measured. The Method lists the three preparations in the order of the settings (two excitation groups
     from ``quartet_preparations``, then ``window_AB``), the reference determinant of the two lowest
     orbitals of each spin and the caps 8, 16 and 32. ``method.revise(candidates="spin_strings")`` selects
     from products of measured spin strings instead.
@@ -104,9 +104,10 @@ def boston_hubbard():
     problem = rotated_problem(0.0, h, w, design, orbital_basis=data["orbital_basis"], unit="Hartree",
                               hermitian_tol=HERMITIAN_TOL)
     reference = tuple(spec["reference_modes"])
-    banks = quartet_preparations(problem, reference=reference, banks=data["quartet_banks"])
+    groups = quartet_preparations(problem, reference=reference, groups=data["excitation_groups"])
     window = window_preparations(design, arms=(data["window_arm"],))
-    method = QSCI(reference=reference, preparations=(*banks, *window), caps=tuple(data["caps"]))
+    method = QSCI.from_preparations((*groups, *window), reference=reference, candidates="measured",
+                                    solver="nested", caps=tuple(data["caps"]))
     return problem, method
 
 

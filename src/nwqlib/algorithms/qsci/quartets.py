@@ -1,4 +1,4 @@
-"""Occupation-basis preparations: reference quartet banks and two-window orbital mixing.
+"""Occupation-basis preparations: reference excitation groups and two-window orbital mixing.
 
 A preparation is described by a list of logical operations
 ``(name, wires, angle)`` on canonical bits (see `kernels`): ``"x"``, ``"ry"``,
@@ -29,7 +29,9 @@ from collections import Counter
 
 import numpy as np
 
-from .kernels import label_array, native_phase, popcount, projected_matrix, two_state_gain
+from nwqlib._limits import check_memory
+
+from .kernels import _ranking_bytes, label_array, native_phase, popcount, projected_matrix, two_state_gain
 
 # XX+YY interaction angle of one mixing exchange. On |01>, |10> it acts as
 # cos(pi/6) I - i sin(pi/6) X, so it moves one occupation with probability 1/4
@@ -41,8 +43,8 @@ def _set_bits(value, num_modes):
     return [k for k in range(num_modes) if (int(value) >> k) & 1]
 
 
-def reference_quartets(action, reference, *, alpha_modes, beta_modes):
-    """Return the double excitations of the reference with nonzero coupling, ranked for bank construction.
+def reference_quartets(action, reference, *, alpha_modes, beta_modes, max_bytes=None):
+    """Return the double excitations of the reference with nonzero coupling, ranked for group construction.
 
     Each entry holds ``target``, ``holes`` and ``particles`` (ascending
     canonical bits), ``coupling`` ``H_xf`` between the native determinants,
@@ -62,18 +64,23 @@ def reference_quartets(action, reference, *, alpha_modes, beta_modes):
     Raises:
         ValueError: For a complex Hamiltonian; the signed real quartet
             amplitude does not represent a complex coupling.
+        ResourceLimitError: If projecting the reference or ranking its
+            coupled double excitations exceeds ``max_bytes``.
     """
     if np.dtype(action.dtype).kind == "c":
-        raise ValueError("quartet banks need real couplings; the Hamiltonian has complex coefficients")
+        raise ValueError("excitation groups need real couplings; the Hamiltonian has complex coefficients")
     f = label_array([reference], action.num_modes)
-    _, x, values = action.connections(f)
+    reference_energy = projected_matrix(action, f, max_bytes)[0][0, 0]
+    x, values = action.connections(f)[1:]
     labels, inverse = np.unique(x, return_inverse=True)
     couplings = np.bincount(inverse.ravel(), weights=values, minlength=len(labels))
     keep = (popcount(labels ^ f[0]) == 4) & (couplings != 0)
     labels, couplings = labels[keep], couplings[keep]
+    del x, values, inverse, keep
+    check_memory(_ranking_bytes(len(labels), couplings.itemsize, action.num_modes)
+                 + action._diagonal_workspace(len(labels)), max_bytes, "QSCI double excitation ranking")
     signs = native_phase(np.concatenate((labels, f)), alpha_modes, beta_modes)
     couplings = couplings * signs[:-1] * signs[-1]
-    reference_energy = projected_matrix(action, f)[0][0, 0]
     gaps = action.diagonal(labels) - reference_energy
     gains = two_state_gain(gaps, np.abs(couplings))
     pool = []
@@ -86,15 +93,15 @@ def reference_quartets(action, reference, *, alpha_modes, beta_modes):
     return pool
 
 
-def quartet_banks(pool, count, *, recycle):
-    """Return ``count`` banks of mode-disjoint quartets chosen greedily from the ranked pool.
+def group_excitations(pool, count, *, recycle):
+    """Return ``count`` groups of mode-disjoint quartets chosen greedily from the ranked pool.
 
-    Each bank scans the pool in order and keeps a quartet when its target was
-    not used by an earlier bank and its four modes are disjoint from the
-    quartets already in the bank. With ``recycle`` the used targets are
-    cleared at the start of a bank once every target has been used.
+    Each group scans the pool in order and keeps a quartet when its target was
+    not used by an earlier group and its four modes are disjoint from the
+    quartets already in the group. With ``recycle`` the used targets are
+    cleared at the start of a group once every target has been used.
 
-    A bank of k > 1 quartets with common excitation probability p has
+    A group of k > 1 quartets with common excitation probability p has
     exactly one excitation with probability ``k p (1 - p)**(k - 1)``, whose
     derivative has the sign of ``1 - k p``, so ``p = 1/k`` maximizes it and
     gives one expected excitation. A single quartet takes ``p = 1/2`` to keep
@@ -102,11 +109,11 @@ def quartet_banks(pool, count, *, recycle):
     with the native ``coupling`` of `reference_quartets`.
 
     Raises:
-        ValueError: When a bank finds no unused disjoint quartet, naming how
-            many banks were built; without ``recycle`` that is the size of
+        ValueError: When a group finds no unused disjoint quartet, naming how
+            many groups were built; without ``recycle`` that is the size of
             the inventory.
     """
-    banks, used = [], set()
+    groups, used = [], set()
     for index in range(count):
         if recycle and len(used) == len(pool):
             used.clear()
@@ -119,10 +126,10 @@ def quartet_banks(pool, count, *, recycle):
             used.add(candidate["target"])
             occupied |= mask
         if not chosen:
-            raise ValueError(f"no unused mode-disjoint quartet is left for bank {index}; {index} banks were built")
+            raise ValueError(f"no unused mode-disjoint quartet is left for group {index}; {index} groups were built")
         p = 1 / len(chosen) if len(chosen) > 1 else 0.5
-        banks.append([{**c, "theta": float(-np.sign(c["coupling"]) * np.arcsin(np.sqrt(p)))} for c in chosen])
-    return banks
+        groups.append([{**c, "theta": float(-np.sign(c["coupling"]) * np.arcsin(np.sqrt(p)))} for c in chosen])
+    return groups
 
 
 def window_layers(path, window):
@@ -143,8 +150,8 @@ def _mixing(layers, m):
             for layer in layers for i, j in layer for spin in (0, m)]
 
 
-def bank_operations(blocks, reference, num_modes, *, mixing=None):
-    """Return the operations of one quartet bank, optionally followed by exchange layers (a dressed bank).
+def excitation_operations(blocks, reference, num_modes, *, mixing=None):
+    """Return the operations of one excitation group, optionally followed by exchange layers (a dressed group).
 
     The operations are the X gates of ``reference``, then for each block an
     RY on its first particle mode followed by CX gates from it to the hole
@@ -155,11 +162,11 @@ def bank_operations(blocks, reference, num_modes, *, mixing=None):
     The arguments are:
 
     - ``blocks`` holds one mapping per excitation with ``holes``,
-      ``particles`` and ``theta``, as a stored quartet bank of a design does.
+      ``particles`` and ``theta``, as a stored excitation group of a design does.
     - ``reference`` is a label whose bit k is the occupation of mode k.
     - ``num_modes`` is the number of modes 2n.
     - ``mixing`` is a list of layers of spatial-orbital pairs, such as one
-      window's `window_layers`, applied to both spins after the bank.
+      window's `window_layers`, applied to both spins after the group.
     """
     ops = [("x", (k,), None) for k in _set_bits(reference, num_modes)]
     for block in blocks:

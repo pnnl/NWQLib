@@ -1,12 +1,56 @@
 # QSCI
 
-<a id="quantum-selected-configuration-interaction"></a>QSCI (quantum-selected configuration interaction) estimates the lowest energy of a fermionic Hamiltonian $H$ with fixed numbers of alpha and beta electrons. Use it when you have an active-space Hamiltonian, as integrals or as ordered ladder operators, and either a state preparation to measure or occupation counts measured elsewhere.
+<a id="quantum-selected-configuration-interaction"></a>QSCI (quantum-selected configuration interaction) estimates the lowest energy of a fermionic Hamiltonian $H$ with fixed numbers of alpha and beta electrons. To compute the energy from molecular integrals, supply an `ActiveSpaceProblem`, a paired reference determinant and a total shot budget. You can also supply your own preparations or analyze existing occupation counts.
 
-QSCI measures prepared states in the occupation-number basis, uses the measured Slater determinants as candidates, selects a basis among them by the energy each one would add, and by default returns the lowest eigenvalue of $H$ projected onto that basis ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). The selection follows the adaptive configuration interaction (ACI) of [Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares both candidate rules with exact diagonalization.
+QSCI uses occupation measurements to select a determinant basis for a classical energy calculation ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). NWQLib selects a core by the two-state energy gain of adaptive configuration interaction (ACI) ([Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5). By default it corrects the state over the measured determinant space and then tests additional products of alpha and beta occupation strings. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares both candidate rules with exact diagonalization.
 
-For an exactly Hermitian $H$, the energy is a variational upper bound on the lowest eigenvalue of $H$ in the requested electron sector, in exact arithmetic, for the determinants that were selected. The default nested eigensolver reads the lower triangle of the projected matrix, in the order of the determinant labels. For a [Problem](../glossary.md#problem) accepted with a positive `hermitian_tol` ([Write the Problem](#write-the-problem)), the bound therefore holds for the Hermitian operator that this triangle defines. The optional [measured-space correction](#measured-space-correction) uses the Hermitian part of its restriction to the search space it builds.
+For an exactly Hermitian $H$, the energy is a variational upper bound on the lowest eigenvalue of $H$ in the requested electron sector, in exact arithmetic, for the determinants that were selected. The nested eigensolver reads the lower triangle of the projected matrix, in the order of the determinant labels. For a [Problem](../glossary.md#problem) accepted with a positive `hermitian_tol` ([Write the Problem](#write-the-problem)), the bound therefore holds for the Hermitian operator that this triangle defines. The [measured-space correction](#measured-space-correction) uses the Hermitian part of its restriction to the search space it builds.
 
 The counts decide which determinants are selected, so the shots give no confidence interval for the ground energy. QSCI does not bound the correlation energy that the selected determinants miss.
+
+## Ground energy from a Hamiltonian {#guided-ground-state}
+
+With `method=QSCI(reference=...)`, `solve` builds the states to measure and distributes `shots` across all settings. To inspect the terms, gates and shot allocation before measurement, use `plan(problem, method=QSCI(reference=...), shots=...)`. After measurement, the solver uses the observed occupations to select determinants for the ground-energy calculation. The input may contain a scalar, one-body terms $a_p^\dagger a_q$ and two-body terms $a_p^\dagger a_q^\dagger a_r a_s$, with the creation operators written first. The alpha and beta reference occupations must identify the same spatial orbitals. The default orbital optimization requires restricted spin orbitals. The [complete Aer example](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_ground_state.py) includes a five-spatial-orbital Hamiltonian with a pair excitation and spectator-dependent hopping. Substitute your own `ActiveSpaceProblem` and its occupied native mode indices in the same call. For energy units other than hartree, pass `hartree_in_unit` to `QSCI`, for example `hartree_in_unit=27.211386245981` for electronvolts.
+
+```python
+from nwqlib import ActiveSpaceProblem, solve
+from nwqlib.algorithms import QSCI
+from nwqlib.operators import ingest_fermion
+
+# Two spatial orbitals of energies -1 and +1 Ha, with a pair hopping between them.
+terms = [(e, ((p, 1), (p, 0))) for p, e in enumerate((-1, 1, -1, 1))]
+terms += [(-0.25, ((1, 1), (3, 1), (2, 0), (0, 0))),
+          (-0.25, ((0, 1), (2, 1), (3, 0), (1, 0)))]
+problem = ActiveSpaceProblem(H=ingest_fermion(terms, num_modes=4), alpha_modes=(0, 1),
+                             beta_modes=(2, 3), n_alpha=1, n_beta=1, spin_orbitals="restricted",
+                             orbital_basis="two model orbitals", unit="Ha")
+result = solve(problem, method=QSCI(reference=(0, 2)), shots=64, seed=7)
+print(result.eigenvalue, result.plan.problem.unit.symbol)
+print(result.pools.returned_shots, result.pools.sector_shots)
+```
+
+Planning first relaxes the restricted determinant by rotating occupied into virtual orbitals. It diagonalizes the common spatial Fock matrix separately within the occupied and virtual subspaces. The resulting orbital energies supply the denominators of the first-order double-excitation amplitudes for both spins. Their spin-summed virtual density determines the final virtual orbitals. This last step requires a positive occupied–virtual Fock gap when both subspaces are nonempty. In `plan = result.plan`, `plan.problem` and `plan.method` describe the original inputs. The columns of `plan.reconstruction.spatial_rotation` express the measured spatial orbitals in the input basis. `plan.reconstruction.measurement_problem` gives the Hamiltonian in those orbitals, and `plan.reconstruction.guided_preparations` lists the generated preparations in measurement order. Pass this measured-basis Problem when reanalyzing `result.acquisition`.
+
+For a sparse lattice Hamiltonian, rotating the site orbitals can turn an on-site interaction into many nonzero two-body terms, increasing the number of ladder strings in the classical analysis. Use `QSCI(reference=..., optimize_orbitals=False)` to measure in the supplied orbitals and preserve that sparsity.
+
+For occupied spin orbitals $i,j$ and virtual spin orbitals $a,b$, the double-substitution amplitude is the antisymmetrized coupling divided by $\epsilon_i+\epsilon_j-\epsilon_a-\epsilon_b$. If $|\Psi^{(1)}_{\rm D}\rangle$ is the resulting linear combination of double excitations, the virtual density has entries $\sum_\sigma\langle a_{p\sigma}\Psi^{(1)}_{\rm D}\mid a_{q\sigma}\Psi^{(1)}_{\rm D}\rangle$. Diagonalizing this spatial matrix orders the virtual orbitals by decreasing population.
+
+The Plan ranks double excitations of the reference by their [two-state energy gain](#selection) and groups excitations that act on disjoint modes. Four circuits per group prepare the following states.
+
+| Circuit | Gates following the double excitations |
+| --- | --- |
+| Double excitations alone | None |
+| Orbital window | One sweep of $XX+YY$ exchanges with angle $\pi/3$ within one of two orbital windows, alternating windows between groups |
+| First matching | A maximum-weight set of disjoint occupied–virtual exchanges for each spin |
+| Second matching | A second maximum-weight set using the edges left after removing the first matching |
+
+Each window keeps two thirds of the occupied orbitals and two thirds of the virtual orbitals, rounding each count up. Starting with every orbital, the first window drops the orbital whose removal loses the least total squared coupling from the reference to the transitions still covered. The second window includes the orbitals omitted by the first and uses the transitions the first window missed. Both windows follow one orbital order. Orbitals exclusive to the first window precede their common orbitals, followed by the orbitals exclusive to the second. Swaps within each of these three segments reduce a weighted sum of squared distances along the common order. Each weight comes from the reference transitions connecting that hole and particle.
+
+For a single substitution $i\to a$, the edge weight is $\sum_D q_D |\langle D_i^a|H|D\rangle|^2$. The sum runs over double excitations $D$ in the group for which $i$ is occupied and $a$ is empty in both the reference and $D$. The population $q_D$ is the squared amplitude of $D$ in the lower eigenstate of the two-determinant Hamiltonian on the reference and $D$. Within one matching, let $S$ be the sum of the selected edge weights over both spins. The exchange on an edge of weight $w>0$ uses angle $2\arcsin\sqrt{w/(S+w)}$, so its transfer probability on a singly occupied pair is $w/(S+w)$. Each matching acts on a separate copy of the double-excitation state.
+
+For the guided measurement, `shots` is the budget across all four circuits in every group. The Plan uses up to 320 groups and at least one shot per circuit. At 400,000 shots each group receives 312, 313, 312 and 313 shots in table order. The measured determinants in the requested electron sector, their spin partners when the Hamiltonian passes the [exchange check](#candidate-rules-and-spin-partners), and the reference enter the [measured-space correction](#measured-space-correction). The core has at most 512 determinants. The corrected state can have support on every determinant in the measured space.
+
+By default, QSCI uses the Hamiltonian to select up to 512 additional determinants from the spin strings allowed by the [candidate rule](#candidate-rules-and-spin-partners). A [final Ritz solve](#frontier-enrichment) combines them with the corrected state. Its energy is `result.eigenvalue`, and the energy before this step is `result.enrichment.measured_energy`. Pass `candidates="measured"` to stop after the measured-space correction.
 
 ## Measure a state and select determinants {#measure-a-state-and-select-determinants}
 
@@ -36,7 +80,7 @@ pair.x([1, 3])
 pair.cx(0, 1)
 pair.cx(0, 3)
 
-method = QSCI(reference=(0, 2), preparations=(pair,), caps=(1, 2, 4))
+method = QSCI.from_preparations((pair,), reference=(0, 2), candidates="measured", solver="nested", caps=(1, 2, 4))
 result = solve(problem, method=method, shots=100, seed=7)
 print(result.eigenvalue, result.determinants, result.stop_reason)
 ```
@@ -54,7 +98,7 @@ QSCI labels a determinant by an integer whose bit $i$ is alpha orbital $i$ of `a
 The same counts can be analyzed with the spin-string rule, which combines every measured alpha half with every measured beta half. `result.acquisition` returns the counts, and `analyze_counts` analyzes them on this computer without a new measurement:
 
 ```python
-spin_strings = QSCI(reference=(0, 2), candidates="spin_strings", caps=(1, 2, 4))
+spin_strings = QSCI(reference=(0, 2), candidates="spin_strings", solver="nested", caps=(1, 2, 4))
 product = spin_strings.analyze_counts(problem, acquisition=result.acquisition)
 print(product.eigenvalue, product.determinants)
 print(product.origins.tolist(), product.returned_counts.tolist())
@@ -123,7 +167,7 @@ The Problem normal-orders every string, refuses one that changes the number of a
 
 `spin_orbitals="restricted"` states that alpha orbital $i$ and beta orbital $i$ are the same spatial orbital, and `"unrestricted"` that each spin has its own orbitals.
 
-`unit` is a label, and NWQLib does not convert $H$. Two QSCI checks use tolerances stated in hartree: the spin-partner check at $10^{-9}$ hartree and the stop of `solver="measured_space"` at a residual of $10^{-4}$ hartree.
+The coefficients of $H$ and all returned energies are in the Problem's unit. In that unit QSCI applies three absolute tolerances, $10^{-9}$ hartree for a coefficient change under spin exchange, $10^{-4}$ hartree for the measured-space residual norm and $2\times10^{-9}$ hartree for the largest entry of a projected matrix minus its adjoint. Orbital relaxation divides the determinant energy change by the value of one hartree before applying its two gradient tolerances, $10^{-7}$ and $10^{-8}$ hartree per radian. The two optimization passes each allow up to 100 iterations and keep the lowest of their finite endpoints and the initial determinant.
 
 A Problem whose unit is `"Hartree"`, `"Ha"`, `"Eh"` or `"E_h"` supplies the conversion factor 1. For another unit, pass the value of one hartree in that unit as `QSCI(hartree_in_unit=...)`, such as `27.211386245981` for electronvolts. Without either, the nested selection works unchanged, spin partners need coefficients that are exactly invariant under the exchange of spins, and `solver="measured_space"` is refused.
 
@@ -141,15 +185,15 @@ Rotate $H$ into the basis in which the counts were measured, given as a fixed ma
 
 ## Prepare the states to measure {#prepare-the-states-to-measure}
 
-`QSCI.preparations` takes the states to measure. Each acts on one qubit per mode of $H$, with qubit $k$ holding mode $k$ and $|1\rangle$ for occupied. It has no measurement, which QSCI adds. A preparation can be a Qiskit circuit, another input that `StateData` accepts, or a `LogicalPreparation` that lists its gates. A state listed twice is measured twice as two settings. The resource estimate reports the gates of a `LogicalPreparation` exactly, before compilation, and it reports as unavailable the operations of a circuit that it cannot count.
+Use `QSCI.from_preparations(preparations, reference=...)` to measure states in the orbitals of your supplied Hamiltonian. With this Method, `shots` in `plan` or `solve` is the number per setting. Each acts on one qubit per mode of $H$, with qubit $k$ holding mode $k$ and $|1\rangle$ for occupied. It has no measurement, which QSCI adds. A preparation can be a Qiskit circuit, another input that `StateData` accepts, or a `LogicalPreparation` that lists its gates. A state listed twice is measured twice as two settings. The resource estimate reports the gates of a `LogicalPreparation` exactly, before compilation, and it reports as unavailable the operations of a circuit that it cannot count.
 
-### Quartet banks {#quartet-banks}
+### Groups of double excitations {#double-excitation-groups}
 
-`quartet_preparations` builds preparations from the double excitations of the reference that couple to it, $H_{xf}\ne0$, for a real Hamiltonian. It ranks them by the energy gain defined under [Selection](#selection) and fills each bank with excitations on disjoint modes whose target no earlier bank used.
+`quartet_preparations` builds preparations from the double excitations of the reference that couple to it, $H_{xf}\ne0$, for a real Hamiltonian. It ranks them by the energy gain defined under [Selection](#selection) and fills each group with excitations on disjoint modes whose target no earlier group used.
 
-On the four modes of an excitation it prepares $\cos\theta\,|f\rangle+\sin\theta\,|x\rangle$ with one RY and three CX gates after the X gates of the reference, $\theta=-\operatorname{sign}(H_{xf})\arcsin\sqrt p$. A bank of $k>1$ excitations uses $p=1/k$, which maximizes the probability $kp(1-p)^{k-1}$ of exactly one excitation, and a single excitation uses $p=1/2$. In a bank, each excitation's amplitude has the sign of $-H_{xf}$ relative to the reference with the other excitations absent. Their gates act on disjoint qubits, so a component with several excitations has the product of their amplitudes, without the fermionic sign of the combined excitation. With `recycle=True`, the default, targets are used again once all have been used.
+On the four modes of an excitation it prepares $\cos\theta\,|f\rangle+\sin\theta\,|x\rangle$ with one RY and three CX gates after the X gates of the reference, $\theta=-\operatorname{sign}(H_{xf})\arcsin\sqrt p$. A group of $k>1$ excitations uses $p=1/k$, which maximizes the probability $kp(1-p)^{k-1}$ of exactly one excitation, and a single excitation uses $p=1/2$. In a group, each excitation's amplitude has the sign of $-H_{xf}$ relative to the reference with the other excitations absent. Their gates act on disjoint qubits, so a component with several excitations has the product of their amplitudes, without the fermionic sign of the combined excitation. With `recycle=True`, the default, targets are used again once all have been used.
 
-In its bonding and antibonding orbitals, the Hubbard dimer has one such excitation, from both electrons in the bonding orbital to both in the antibonding one. This example writes the dimer's integrals, rotates them with a fixed orbital matrix and measures one bank:
+In its bonding and antibonding orbitals, the Hubbard dimer has one such excitation, from both electrons in the bonding orbital to both in the antibonding one. This example writes the dimer's integrals, rotates them with a fixed orbital matrix and measures one group:
 
 ```python
 import numpy as np
@@ -171,13 +215,13 @@ orbital_problem = ActiveSpaceProblem(
     spin_orbitals="restricted", unit="Hartree", hermitian_tol=1e-12,
     orbital_basis="two-site Hubbard model, bonding and antibonding orbitals")
 
-banks = quartet_preparations(orbital_problem, reference=(0, 2), banks=1)
-selected = plan(orbital_problem, method=QSCI(reference=(0, 2), preparations=banks, caps=(1, 2)),
-                shots=100, seed=7)
+groups = quartet_preparations(orbital_problem, reference=(0, 2), groups=1)
+group_method = QSCI.from_preparations(groups, reference=(0, 2), candidates="measured", solver="nested", caps=(1, 2))
+selected = plan(orbital_problem, method=group_method, shots=100, seed=7)
 print(selected.reconstruction.settings[0].logical_counts)
 print(estimate(selected).quantity("cx").fact.value.numerator)
-bank_result = solve(selected)
-print(bank_result.eigenvalue, bank_result.determinants)
+group_result = solve(selected)
+print(group_result.eigenvalue, group_result.determinants)
 ```
 
 ```text
@@ -213,14 +257,14 @@ print(window.logical_counts)
 {'x': 4, 'xx_plus_yy': 16, 'cp': 2}
 ```
 
-`ref` is the reference label, here two alpha and two beta electrons in orbitals 0 and 1, and `phase` holds one angle per spatial orbital, used only for orbitals in both windows. A `LogicalPreparation` with these operations is passed in `QSCI.preparations` like a bank.
+`ref` is the reference label, here two alpha and two beta electrons in orbitals 0 and 1, and `phase` holds one angle per spatial orbital, used only for orbitals in both windows. A `LogicalPreparation` with these operations can be supplied alongside a group to `QSCI.from_preparations`.
 
-The file [`examples/qsci_design.py`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_design.py) of the NWQLib repository reads a design kept in a file, with the rotation that defines the measured orbitals and optionally quartet banks. Copy that file next to your script or notebook and import it as `qsci_design`. It needs NWQLib, and building the circuits needs the `aer` extra. It provides these functions:
+The file [`examples/qsci_design.py`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_design.py) of the NWQLib repository reads a design kept in a file, with the rotation that defines the measured orbitals and optionally excitation groups. Copy that file next to your script or notebook and import it as `qsci_design`. It needs NWQLib, and building the circuits needs the `aer` extra. It provides these functions:
 
-- `load_design(path)` reads a design stored as a JSON object with the keys of the example's `design` dictionary, the key `spatial_rotation` and optionally `banks`. `spatial_rotation` is the matrix $U$ with $b_i^\dagger=\sum_pU_{pi}a_p^\dagger$, which gives the measured orbitals in terms of the orbitals of your integrals. The file's docstring lists every key.
+- `load_design(path)` reads a design stored as a JSON object with the keys of the example's `design` dictionary, the key `spatial_rotation` and optionally `groups`. `spatial_rotation` is the matrix $U$ with $b_i^\dagger=\sum_pU_{pi}a_p^\dagger$, which gives the measured orbitals in terms of the orbitals of your integrals. The file's docstring lists every key.
 - `rotated_problem(c0, h, w, design, orbital_basis=...)` takes spin-orbital integrals with the alpha modes first, such as those of `integral_arrays`, rotates them into the design's orbitals and returns the `ActiveSpaceProblem`. It refuses a matrix $U$ that is not orthogonal.
-- `reference_modes(design)` gives `QSCI(reference=...)`.
-- `window_preparations(design)` and `bank_preparations(design)` give the preparations of the four window orders and of the stored banks for `QSCI(preparations=...)`.
+- `reference_modes(design)` gives the occupied mode indices for `reference=...`.
+- `window_preparations(design)` and `excitation_preparations(design)` give the preparations of the four window orders and of the stored groups for `QSCI.from_preparations`.
 
 ## Selection {#selection}
 
@@ -236,16 +280,16 @@ A uniform shift of $H$ shifts $E$ and every $H_{xx}$ alike, so the selection doe
 
 ### Candidate rules and spin partners
 
-`candidates` sets which determinants can be selected. In each case the reference determinant is a candidate. The docstrings and the field `MeasuredSpaceRecord.admitted` call the candidates admitted determinants. `QSCIPools.eligible` counts them.
+With `solver="nested"`, `candidates` sets which determinants the nested selection can add to the reference. With the default `solver="measured_space"`, the core and its first correction always use the measured rule. Choosing spin strings for this solver also requests one [enrichment step](#frontier-enrichment) outside the measured space.
 
 | Option | Candidates |
 | --- | --- |
-| `"measured"`, the default | The distinct measured outcomes with the requested electron numbers |
-| `SpinStrings(halves="individual")`, or `"spin_strings"` | Every product of an alpha half with `n_alpha` electrons and a beta half with `n_beta` electrons from any measured outcome, including outcomes whose other half has the wrong number |
+| `"measured"` | The distinct measured outcomes with the requested electron numbers |
+| `SpinStrings(halves="individual")`, or `"spin_strings"`, the default | Every product of an alpha half with `n_alpha` electrons and a beta half with `n_beta` electrons from any measured outcome, including outcomes whose other half has the wrong number |
 | `SpinStrings(halves="joint")` | Products of the halves of outcomes in which both halves have the right numbers |
 | `SpinStrings(halves="recovered", prior=(alpha, beta), seed=...)` | Products of the halves after one pass of configuration recovery has corrected the electron number of each wrong half |
 
-The spin-string rule keeps the set of alpha halves and the set of beta halves and tests a determinant for membership in both, so it never lists their products, whose number is the product of the two set sizes.
+The spin-string rule adds the reference halves to the respective alpha and beta sets. When spin partners are included, both sets become their union. The solver tests a proposed determinant by looking up each half in its set. `result.pools.eligible` counts all such products by multiplying the two set sizes. With `candidates="measured"` it counts the distinct measured candidates, including the reference and any added partners.
 
 The recovery pass corrects each distinct measured outcome once, filling or emptying orbitals at random with weights set by `prior`, the occupation probabilities of the alpha and beta orbitals in the Problem's orbital basis, such as the diagonal of a one-particle density matrix ([Configuration recovery](#configuration-recovery)).
 
@@ -279,7 +323,7 @@ The correction stops in one of these cases, which `stop_reason` names:
 
 The correction can stop above the lowest eigenvalue of $H$ restricted to $M$, so the returned vector need not be an eigenvector of $H$ restricted to $M$. The residual leaves out the coupling to determinants that are not candidates. For an exactly Hermitian $H$ and the normalized vector, a residual norm $\lVert r\rVert$ shows that some eigenvalue of $H$ restricted to $M$ lies within $\lVert r\rVert$ of $E$, not necessarily the lowest ([Result 17](../mathematics.md#r17)). A bound on the distance of the vector from an eigenvector also needs a gap between that eigenvalue and the rest of the spectrum.
 
-The [Result](../glossary.md#result) then holds both the corrected vector and the nested core it started from:
+With `candidates="measured"`, the [Result](../glossary.md#result) holds the corrected vector and the nested core it started from:
 
 - `eigenvalue`, `determinants`, `coefficients` and `stop_reason` belong to the corrected vector.
 - The nested core keeps its `curve`.
@@ -287,9 +331,35 @@ The [Result](../glossary.md#result) then holds both the corrected vector and the
 - `result.measured_space.core_energy`, `core_dimension` and `core_stop_reason` hold the energy, dimension and stop of the nested core.
 - `result.measured_space` also gives the rounds and the residual of the correction.
 
+### Enrich the corrected state with spin strings {#frontier-enrichment}
+
+The default `solver="measured_space", candidates="spin_strings"` extends the normalized measured-space state $|\psi_M\rangle$ at energy $E_M$. For an existing measurement, pass `result.acquisition` and the Hamiltonian in its measurement orbitals to `analyze_counts` to obtain both energies.
+
+```python
+enrichment_method = QSCI(reference=result.plan.method.reference)
+enriched = enrichment_method.analyze_counts(result.plan.reconstruction.measurement_problem, acquisition=result.acquisition)
+print(enriched.enrichment.measured_energy, enriched.eigenvalue)
+print(enriched.enrichment.added, enriched.enrichment.residual)
+```
+
+The starting set $M$ contains the jointly valid measured determinants, their verified spin partners when requested, and the reference. Let $C\subseteq M$ be the nested core, with coefficients $c_j$ and core energy $E_C$. For each determinant $t$ outside $M$ coupled to $C$, first require that its alpha and beta strings belong to the chosen half-sets. Rank the surviving nonzero couplings by the [two-state gain](#selection) with $r_t=\sum_{j\in C}H_{tj}c_j$ and $\Delta_t=H_{tt}-E_C$. Take the largest gains up to the last requested cap, at most 512, breaking ties by increasing determinant label. Call the resulting set $T$. A cut can select one member of a spin-exchanged pair. Each added determinant has zero joint measurement count.
+
+The final trial space is spanned by $|\psi_M\rangle$ and one independent direction $|t\rangle$ for each $t\in T$. The cross couplings $h_t=\langle t|H|\psi_M\rangle$ use the entire measured-space vector. The matrix $H_{TT}$ includes couplings between different added determinants. For Hermitian $H$ the projected matrix in this orthonormal basis is
+
+```math
+\begin{pmatrix}
+E_M & h^\dagger \\
+h & H_{TT}
+\end{pmatrix}.
+```
+
+The lowest eigenpair gives the energy and the coefficients of $a_0|\psi_M\rangle+\sum_{t\in T}a_t|t\rangle$. Since $|\psi_M\rangle$ belongs to the trial space, its lowest energy in exact arithmetic is at most $E_M$ and at least the sector ground energy for Hermitian $H$. With accepted coefficient skew, the energy is for the Hermitian part of the action defined [above](#measured-space-correction). If $T$ is empty, the solver returns the measured-space state and energy.
+
+`result.enrichment.measured_energy` and `measured_stop_reason` describe the starting state. `result.enrichment.added` gives $|T|$. The Ritz problem has `result.enrichment.trial_dimension` equal to $1+|T|$. The returned determinant basis has `result.dimension` equal to $|M|+|T|$. `result.measured_space.residual` is the starting residual on $M$. `result.enrichment.residual` is the final residual norm on $M\cup T$, computed with the real diagonal and original off-diagonal entries. The energy can fall while this residual grows.
+
 ### Configuration recovery {#configuration-recovery}
 
-`SpinStrings(halves="recovered", prior=(alpha, beta), seed=...)` corrects each distinct measured outcome once, one spin at a time. For one spin, let $m$ be its number of orbitals, $N$ its number of electrons and $p_i$ the occupation of its orbital $i$ in `prior`. A half with $N$ electrons is kept. For $N=0$ or $N=m$ only one half is possible, and every outcome receives it.
+`SpinStrings(halves="recovered", prior=(alpha, beta), seed=...)` requires occupation probabilities in the measurement orbitals. If QSCI optimizes these orbitals, supply the prior to `analyze_counts` on the completed measurement. To supply it at planning, provide the Hamiltonian and prior in the same measurement orbitals and set `optimize_orbitals=False`. Recovery corrects each distinct measured outcome once, one spin at a time. For one spin, let $m$ be its number of orbitals, $N$ its number of electrons and $p_i$ the occupation of its orbital $i$ in `prior`. A half with $N$ electrons is kept. For $N=0$ or $N=m$ only one half is possible, and every outcome receives it.
 
 Otherwise, with $\eta=N/m$, a half with $d$ electrons too few has $d$ of its empty orbitals filled, and a half with $e$ electrons too many has $e$ of its occupied orbitals emptied. An empty orbital is filled with weight $w_\eta(p_i)$ and an occupied orbital emptied with weight $w_{1-\eta}(1-p_i)$, where
 
@@ -309,7 +379,7 @@ Each distinct outcome is corrected with one draw and keeps all of its counts. Co
 
 | Field | Meaning |
 | --- | --- |
-| `eigenvalue` | The energy in the Problem's unit, the projected energy at the last cap or, with `"measured_space"`, the energy of the corrected vector |
+| `eigenvalue` | Energy of the returned vector in the Problem's unit, including frontier enrichment when requested |
 | `dimension` | Number of determinants of the final basis |
 | `curve` | One `QSCIStep` per cap: requested cap, dimension reached, energy, residual norm of the projected problem and the largest difference between the projected matrix and its adjoint |
 | `pools` | Returned shots, shots with the requested electron numbers, distinct outcomes, spin partners added, number of candidates and, for spin strings, the numbers of alpha and beta halves |
@@ -317,38 +387,39 @@ Each distinct outcome is corrected with one draw and keeps all of its counts. Co
 | `spin_partners` | The requested and applied partner choice, the reason, the largest change of a normal-ordered coefficient under the exchange and the tolerance used |
 | `recovery` | Seed, processed outcomes, number of corrected outcomes and the name and revision of the recovery routine, for `halves="recovered"` |
 | `recovered_outcomes` | The corrected outcomes with their shares of the counts, for `halves="recovered"` |
-| `stop_reason` | Stop of the solver that gave `eigenvalue`: `"caps_reached"`, `"frontier_exhausted"` when no further candidate coupled to the selected determinants, or the stop of the `"measured_space"` correction |
+| `stop_reason` | Reason nested selection or measured-space correction stopped, or `"frontier_enriched"` when the final trial included a new determinant |
 | `determinants` | Labels of the basis in increasing order |
 | `coefficients` | The normalized coefficients, in the order of `determinants` |
 | `membership` | For each determinant, the first reason it was a candidate |
 | `origins` | For each determinant, the flags of every reason it was a candidate |
 | `returned_counts` | For each determinant, how often it was measured |
 | `string_applications` | Strings of $H$ that the analysis applied to determinants ([Cost, accuracy and limits](#cost-accuracy-and-limits)) |
-| `measured_space` | The correction of `solver="measured_space"`, otherwise `None` |
+| `measured_space` | The correction on the measured set, otherwise `None` |
+| `enrichment` | For spin strings with `solver="measured_space"`, the measured energy and stop reason, number of added determinants, and final residual on their union with the measured set. Otherwise `None` |
 | `core_determinants` | The determinants of the nested core of `solver="measured_space"`, otherwise `None` |
 | `core_coefficients` | The coefficients of the nested core of `solver="measured_space"`, otherwise `None` |
 | `acquisition` | The analyzed counts as `OccupationCounts`, with each setting's bit map and record of origin |
 
-The coefficients belong to the determinants as defined under [Write the Problem](#write-the-problem), in the mode order of $H$, and carry the global phase of the eigensolver. `determinant_words` gives the labels as rows of 64-bit words for bases wider than 64 modes. The eigensolver reads one triangle of the matrix, and the `hermiticity_error` of a step measures the part of the input that the eigensolver does not see.
+For both the final vector and its nested core, determinant labels give occupations of the orbitals in `result.plan.reconstruction.measurement_problem`. The coefficients multiply determinants built from the creation operators in that Hamiltonian's mode order, as defined under [Write the Problem](#write-the-problem), and carry the global phase of the eigensolver. If QSCI rotated the orbitals, `result.plan.reconstruction.spatial_rotation` relates them to the input orbitals in `result.plan.problem`. `determinant_words` gives the labels as rows of 64-bit words for bases wider than 64 modes. The nested eigensolver reads one triangle of each projected matrix, and `hermiticity_error` reports its largest entrywise difference from its adjoint.
 
 ## Cost, accuracy and limits {#cost-accuracy-and-limits}
 
 ### Memory checks and forecast
 
-The Hamiltonian is applied to determinants through its ladder strings, so neither the sector matrix nor the full Fock space is formed, and the spin-string rule never lists its products. Planning forms no determinant or matrix.
+The analysis applies the ladder strings of the Hamiltonian directly to determinants. It checks spin-string membership from the two half-sets. Planning the classical analysis requires no sector matrix. Constructing Hamiltonian-guided preparations also computes the reference couplings and, when optimizing orbitals, rotates the integral tensors.
 
 Before any shot, planning checks the two allocations that every analysis makes against `max_bytes`, which defaults to the physical memory of the computer. These allocations are the action of $H$ on determinants and the projection of the reference determinant. Planning refuses the Plan if either exceeds `max_bytes`. The counts decide how many candidates and determinants the analysis reaches, so the Plan records in `plan.reconstruction` a forecast of the largest sizes the counts allow:
 
 | Field | Forecast |
 | --- | --- |
 | `eligible_bound` | Upper bound $E$ on the candidates, the reference included, from the number of distinct outcomes that the shots or the supplied counts can contain and from the size of the sector |
-| `max_dimension` | Largest projected dimension, the last cap or $E$ if smaller |
+| `max_dimension` | Upper bound on the dense projected dimension. With enrichment it covers both the measured core and the trial of at most one plus the last cap |
 | `workspace_bytes` | Worst-case upper limit on the largest allocation that the analysis checks at those sizes. It assumes the most connections between determinants that $H$ and the electron numbers allow, so it is not an expected allocation |
 | `string_applications` | Upper bound on the strings of $H$ that the analysis applies to determinants |
 
 The analysis checks the Hamiltonian, projection, ACI selection and measured-space solver workspaces against `max_bytes` at the sizes it reaches. Pooling counts and recovering occupations also use memory outside this forecast. If a workspace exceeds the limit after measurement, [`run_counts`](#save-reopen-and-reanalyze) returns the measured counts.
 
-The first example's Plan allows for all four determinants of the sector, and its analysis reached one:
+The measured two-site example allows for all four determinants of the sector, and its analysis reached one:
 
 ```python
 forecast = result.plan.reconstruction
@@ -365,15 +436,15 @@ print(result.dimension, result.string_applications)
 
 One string application is one written string of $H$, such as $a_p^\dagger a_q$, applied to one determinant in a projection, in a pass that finds the candidates coupled to the selected determinants or in the operator of `solver="measured_space"`.
 
-Here $E$ is the upper bound `eligible_bound` on the candidates. With $K$ written strings, $u_0=1$ and $u_i=\min(\mathrm{cap}_i,E)$, the bound is
+Let $B$ be the upper bound on the set from which the nested core is drawn. For `solver="measured_space"` this is the bound on the measured set, including the reference and possible spin partners. For `solver="nested"` it is `eligible_bound` for the selected candidate rule. With $K$ written strings, $u_0=1$ and $u_i=\min(\mathrm{cap}_i,B)$, the bound for the core is
 
 ```math
 K\,[1+\sum_{\mathrm{cap}_i>1}(u_{i-1}+u_i)]
 ```
 
-plus $EK$ for `"measured_space"`.
+The correction on the measured set adds at most $BK$. For enrichment, the residual search applies $H$ to the reached core of size $|C|$. Two passes over $|T|$ added determinants form the projected problem and the final residual. A Hamiltonian with nonzero coefficient skew needs one more pass over $T$ for the adjoint orientation. The counted additional work is therefore $K(|C|+2|T|)$ for exactly Hermitian integrals, or $K(|C|+3|T|)$ for nonzero skew, using the number of strings in the action for the executed count. `workspace_bytes` includes the search over coupled determinants and the contracted trial. The product bound counts possible occupations, while the measured correction stores connections among the explicit measured determinants.
 
-In the first example, $K=6$ and $E=4$, so the bound is $6\times10=60$. Determinant 10 does not couple to the reference, so the analysis applied the six strings to the reference only, once to project it and once to search for coupled candidates.
+For the measured two-site example, $K=6$ and $B=4$, so the bound is $6\times10=60$. Determinant 10 does not couple to the reference, so the analysis applied the six strings to the reference only, once to project it and once to search for coupled candidates.
 
 Diagonal evaluations, candidate construction, dense eigensolves, sparse matrix products and other CPU time are not counted. For counts analyzed with `analyze_counts`, the resource estimate reports the bound as `classical_work`, an upper bound with these exclusions in its conditions. It reports `workspace_bytes` as host memory, labeled `estimate` because a declared size is not an observed allocation.
 
@@ -386,7 +457,7 @@ A Hamiltonian whose terms cancel to zero is accepted. It has no string to apply,
 - For exactly Hermitian $H$, each solver's Ritz value bounds the electron-sector ground energy from above in exact arithmetic. The distance to that ground energy depends on the selected trial space and has no reported upper bound.
 - The shots select determinants and give no statistical interval for the energy. Pooled counts of several settings are a mixture of the outcome distributions of different preparations, weighted by their shots.
 - A determinant label pairs alpha orbital $i$ with beta orbital $i$, so planning refuses a Problem with different numbers of alpha and beta modes. The electron numbers of the two spins can differ.
-- A quartet bank needs a real Hamiltonian, and its preparation of each excitation is exact before compilation.
+- An excitation group needs a real Hamiltonian, and its preparation of each excitation is exact before compilation.
 - `hermitian_tol` controls how much coefficient skew the Problem accepts. If the input has nonzero skew, the nested and measured-space solvers use the matrix conventions in [Selection](#selection). Their reported energies need not bound the spectrum of the input operator.
 - Analysis takes no options after the measurement, so `result.analyze(...)` refuses every name. Another selection rule or set of caps is another Method, analyzed with `analyze_counts` on the same counts.
 
@@ -416,11 +487,11 @@ OccupationCounts(1 settings, 2 outcomes, 100 shots, orbital_basis='two-site Hubb
 
 Each setting records where its counts came from: the Run, the attempt, the job, the position of the counts among the job's results (`chunk`), the [preparation record](../glossary.md#preparation-record) of the circuit, the target and the requested shots. The settings are listed in the order of the Plan, whichever order their counts were collected in. `analyze_counts` of a Method with a larger `max_bytes` or another rule then analyzes them without a new measurement. `run_counts` refuses a Run in which a setting has not returned exactly one set of counts.
 
-The counts of one Run, from `run_counts` or `result.acquisition`, carry the name of that Run, so the same Method and seed give the same Plan for them each time. `analyze_counts` does not read the Method's `preparations`, but they are part of the Plan. `method.revise(preparations=())` therefore gives one Plan for the same counts whatever preparations the Method lists.
+The counts of one Run, from `run_counts` or `result.acquisition`, carry the name of that Run, so the same Method and seed give the same Plan for them each time. For an analysis of existing counts, construct `QSCI(reference=..., ...)` with the desired selection and solver options. No preparation circuits are required.
 
 ## A run on IBM hardware {#a-run-on-ibm-hardware}
 
-The template below runs the first example on an IBM device with a saved IBM SDK account. It is not run here and needs your own account. Save the account once with the SDK and pass its name as `account_name`. For example, save it with `QiskitRuntimeService.save_account(token=..., instance=..., name="my-account")`. `ExecutionLimits` caps the circuits and shots of the Run:
+The template below measures the [supplied two-site preparation](#measure-a-state-and-select-determinants) on an IBM device with a saved IBM SDK account. It is not run here and needs your own account. Save the account once with the SDK and pass its name as `account_name`. For example, save it with `QiskitRuntimeService.save_account(token=..., instance=..., name="my-account")`. `ExecutionLimits` caps the circuits and shots of the Run:
 
 ```python
 import nwqlib
@@ -445,7 +516,7 @@ If the job has not finished when the timeout expires, `run.wait` raises `Timeout
 
 QSCI ran on `ibm_boston` on 2026-12-01 through this backend with NWQLib 1.0.5, in job mode with the client-side Sampler and no dynamical decoupling, twirling or error mitigation.
 
-The Problem was an open chain of eight Hubbard sites with $t=1$ and $U=4$ hartree in the convention of the first example, with two electrons of each spin. In that convention, $t=1$ means a coefficient of $-1$ hartree on each hop $a_i^\dagger a_j$, which the QSCI notebook writes as hopping $t=-1$ hartree. The Problem used the orbitals of the one-electron chain, applied once to the site integrals with `rotate_integrals`:
+The Problem was an open chain of eight Hubbard sites with $t=1$ and $U=4$ hartree in the convention of the [two-site Hubbard example](#measure-a-state-and-select-determinants), with two electrons of each spin. In that convention, $t=1$ means a coefficient of $-1$ hartree on each hop $a_i^\dagger a_j$, which the QSCI notebook writes as hopping $t=-1$ hartree. The Problem used the orbitals of the one-electron chain, applied once to the site integrals with `rotate_integrals`:
 
 ```math
 \phi_k(j)=\sqrt{2/9}\,\sin(\pi(k+1)(j+1)/9)
@@ -453,7 +524,7 @@ The Problem was an open chain of eight Hubbard sites with $t=1$ and $U=4$ hartre
 
 The Problem has 16 qubits and 784 determinants in the sector.
 
-Three settings, one job of 2000 shots each, measured two quartet banks from `quartet_preparations` and the `"AB"` arm of the design under [Two-window orbital mixing](#two-window-orbital-mixing), with caps 8, 16 and 32 and the reference of orbitals 0 and 1 of each spin. The Run and its Results, reopened in a new process, gave the same counts, jobs and energies.
+Three settings, one job of 2000 shots each, measured two excitation groups from `quartet_preparations` and the `"AB"` arm of the design under [Two-window orbital mixing](#two-window-orbital-mixing), with caps 8, 16 and 32 and the reference of orbitals 0 and 1 of each spin. The preparation names in the recorded counts identify those three settings in the same order. The Run and its Results, reopened in a new process, gave the same counts, jobs and energies.
 
 The table compares the device's counts with two sets of counts of the noise-free states of the same three settings, computed classically, all analyzed with the measured rule:
 
@@ -478,10 +549,14 @@ This single run shows that the hardware workflow ran on this device. It is not a
 | Projected energy of measured determinants and its variational bound | [Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B, Eqs. 2–4 and 6 | `algorithms/qsci/kernels.py` module docstring, `projected_matrix`, `lowest` |
 | Two-state energy gain and nested selection | [Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5 | `algorithms/qsci/kernels.py` `two_state_gain`, `nested_aci` |
 | Determinant labels, ladder signs and the native phase of the coefficients | NWQLib | `algorithms/qsci/kernels.py` module docstring, `native_phase`, `FermionAction` |
-| Candidate rules, spin partners and the unit conversion of their tolerances | NWQLib | `algorithms/qsci/selection.py` module docstring, `reduce_counts` |
+| Spin-string products, spin partners and the unit conversion of their tolerances | Products of spin strings in [Robledo-Moreno et al. (2024)](https://arxiv.org/html/2405.05068v3#Sx3.E11), Eq. (11). NWQLib defines the half-set choices and exchange test | `algorithms/qsci/selection.py` module docstring, `reduce_counts` |
 | Configuration recovery of wrong halves | [Robledo-Moreno et al. (2024)](https://arxiv.org/abs/2405.05068v3), Eq. (18), for the weights. NWQLib for the filling of one spin, the breakpoint for emptying and the draw without replacement, which uses Theorem 1 of [Kool et al. (2019)](https://arxiv.org/abs/1903.06059v2) | `algorithms/qsci/recovery.py` module docstring, `recover` |
 | Correction over all measured candidates | NWQLib, derivation in the docstring | `algorithms/qsci/kernels.py` `measured_space` |
-| Quartet amplitudes, angle rule and bank construction | NWQLib, derivation in the docstrings | `algorithms/qsci/quartets.py` `reference_quartets`, `quartet_banks`, `bank_operations` |
+| Enrichment outside the measured set | NWQLib, [projected matrix and variational bound](#frontier-enrichment) | `algorithms/qsci/kernels.py` `enrich_frontier` |
+| Relaxed reference orbitals and virtual density from first-order doubles | NWQLib, [orbital construction](#guided-ground-state) | `algorithms/qsci/orbitals.py` `_optimized_rotation`, `_virtual_density`, `prepare_orbitals` |
+| Selection of the two exchange windows and their orbital order | NWQLib, [window construction](#guided-ground-state) | `algorithms/qsci/orbitals.py` `exchange_windows` |
+| Hamiltonian-guided exchange weights, matchings and flip angles | NWQLib, [single substitutions from double excitations](#guided-ground-state) | `algorithms/qsci/guided.py` `_spectator_integrals`, `_exchange_matchings`, `guided_measurements` |
+| Quartet amplitudes, angle rule and group construction | NWQLib, derivation in the docstrings | `algorithms/qsci/quartets.py` `reference_quartets`, `group_excitations`, `excitation_operations` |
 | Two-window exchange layers and phases | NWQLib | `algorithms/qsci/quartets.py` `window_layers`, `window_operations` |
 | Orbital rotation of integrals and the UHF FCIDUMP convention | NWQLib, derivations in the docstrings | `algorithms/qsci/integrals.py` `rotate_integrals`, `read_uhf_fcidump`, `uhf_rows` |
 | Counts, bit maps and their mapping to determinants | NWQLib | `algorithms/qsci/acquisition.py` `occupation_counts`, `canonical_counts`, `run_counts` |

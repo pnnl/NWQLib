@@ -8,7 +8,7 @@ the determinant-space entries the kernel must reproduce.
 """
 
 from collections import Counter
-from itertools import combinations, permutations
+from itertools import combinations, permutations, product
 import tracemalloc
 
 import numpy as np
@@ -474,6 +474,56 @@ def test_wide_correction_charges_its_diagonal_before_allocating(hopping):
         correct(limit - 1)
 
 
+@pytest.mark.parametrize("skew", [0., 1e-9])
+def test_frontier_trial_and_full_residual_against_independent_hamiltonian(skew):
+    # In the one-alpha-electron sector the supplied one-body array is the
+    # entire Hamiltonian. The measured ground vector on orbitals 0 and 1 is
+    # proportional to (1,i). Its contributions to orbital 2 cancel, even
+    # though orbital 2 couples to the core's single orbital 0.
+    h = np.diag([-1., -1., 0.4, -0.3, 2.]).astype(complex)
+    for i, j, value in ((0, 1, 0.5j), (2, 0, 0.55+0.2j), (2, 1, -0.2+0.55j),
+                        (3, 0, 0.3j), (3, 1, -0.1+0.15j), (2, 3, 0.2+0.5j), (4, 0, 2.)):
+        h[i, j], h[j, i] = value, value.conjugate()
+    h[2, 1] += skew * (0.7 + 0.5j)
+    h[2, 3] -= skew * 0.3j
+    rows = [(h[i, j], ((i, 1), (j, 0))) for i, j in zip(*np.nonzero(h), strict=True)]
+    table = fermion_table(rows, num_modes=10)
+    action = kernels.fermion_action(table, alpha_modes=range(5), beta_modes=range(5, 10))
+    measured = kernels.label_array([1, 2], 10)
+    core = kernels.nested_aci(action, 1, (1,), admit=kernels.SortedAdmission(measured))
+    correction = kernels.measured_space(action, measured, core, 1, residual_tol=1e-12, skew_tol=2e-9, keep_residual=True)
+    psi = correction["vector"]
+    np.testing.assert_allclose(correction["residual_vector"], h[:2, :2] @ psi - correction["energy"] * psi,
+                               rtol=0, atol=1e-14)
+    product = kernels.ProductAdmission([1, 2, 4, 8], [0], 5)  # exclude the strongly coupled fifth orbital
+    limit = kernels.enrichment_bytes(2, 2, len(table), 16, num_modes=10, eligible=product.size)
+    result = kernels.enrich_frontier(action, measured, core, correction, product, 2, limit, 2e-9, exact_hermitian=not skew)
+    assert result["added"] == 2 and result["labels"].tolist() == [1, 2, 4, 8]
+    assert result["string_applications"] == (1 + (3 if skew else 2) * 2) * len(rows)
+
+    basis = np.zeros((4, 3), complex)
+    basis[:2, 0], basis[2:, 1:] = psi, np.eye(2)
+    trial = basis.conj().T @ h[:4, :4] @ basis
+    energies, vectors = np.linalg.eigh((trial + trial.conj().T) / 2)
+    expected = basis @ vectors[:, 0]
+    actual = result["vector"]
+    np.testing.assert_allclose(np.outer(actual, actual.conj()), np.outer(expected, expected.conj()), rtol=0, atol=1e-13)
+    assert result["energy"] == pytest.approx(energies[0], rel=0, abs=1e-14)
+    residual = np.linalg.norm(h[:4, :4] @ expected - energies[0] * expected)
+    assert result["residual"] == pytest.approx(residual, rel=0, abs=1e-13)
+    assert residual > 1e-4 and result["energy"] < correction["energy"]
+    with pytest.raises(ResourceLimitError):
+        kernels.enrich_frontier(action, measured, core, correction, product, 2, 100, 2e-9)
+    if skew:
+        with pytest.raises(ArithmeticError, match="anti-Hermitian"):
+            kernels.enrich_frontier(action, measured, core, correction, product, 2, limit, 1e-12)
+    empty = kernels.enrich_frontier(action, measured, core, correction, kernels.SortedAdmission(measured),
+                                    2, limit, 2e-9)
+    assert empty["added"] == 0 and empty["string_applications"] == len(rows)
+    assert empty["energy"] == correction["energy"] and empty["residual"] == correction["residual"]
+    np.testing.assert_array_equal(empty["vector"], psi)
+
+
 def test_wide_ranking_charges_its_diagonal_entries_before_scoring():
     # 72 modes, (1, 1): alpha orbital 0 hops to every other alpha orbital,
     # with an on-site energy on alpha 0 and a pair term between alpha 0 and
@@ -495,6 +545,24 @@ def test_wide_ranking_charges_its_diagonal_entries_before_scoring():
     assert np.array_equal(bounded.states, free.states) and bounded.energy == free.energy
     with pytest.raises(ResourceLimitError):
         kernels.nested_aci(action, reference, (1, 2), max_bytes=limit - 1)
+
+
+def test_double_excitation_ranking_respects_workspace_limit():
+    # Two alpha and two beta electrons in four spatial orbitals. Each occupied
+    # alpha-beta pair can move to each of four virtual alpha-beta pairs.
+    alpha, beta = (0, 1, 2, 3), (4, 5, 6, 7)
+    rows = [(1., ((0, 1), (4, 1), (4, 0), (0, 0)))]
+    for i, j, a, b in product(alpha[:2], beta[:2], alpha[2:], beta[2:]):
+        rows.extend([(0.2, ((a, 1), (b, 1), (j, 0), (i, 0))),
+                     (0.2, ((i, 1), (j, 1), (b, 0), (a, 0)))])
+    action = kernels.fermion_action(fermion_table(rows, num_modes=8), alpha_modes=alpha, beta_modes=beta)
+
+    def ranked(limit):
+        return quartets.reference_quartets(action, 0b00110011, alpha_modes=alpha, beta_modes=beta, max_bytes=limit)
+
+    with pytest.raises(ResourceLimitError, match="QSCI double excitation ranking"):
+        ranked(3000)
+    assert len(ranked(5000)) == 16
 
 
 def test_spin_string_product_admits_unmeasured_recombinations_and_partner_rules():
@@ -754,7 +822,7 @@ def test_quartet_amplitudes_signs_and_window_order():
     blocks = [{"holes": [0, 4], "particles": [2, 6], "theta": -0.37},
               {"holes": [1, 5], "particles": [3, 7], "theta": 0.58}]
     reference = 0b00110011
-    state = Statevector(quartets.circuit_of(quartets.bank_operations(blocks, reference, 8), 8)).data
+    state = Statevector(quartets.circuit_of(quartets.excitation_operations(blocks, reference, 8), 8)).data
     expected = np.zeros(256)
     for a in (0, 1):
         for b in (0, 1):
@@ -765,7 +833,7 @@ def test_quartet_amplitudes_signs_and_window_order():
     # |1a 1b>, one exchange per spin. The reference amplitude is
     # (3 cos t - sin t)/4, so t = +pi/4 and -pi/4 give 1/8 and 1/2.
     for theta, probability in ((np.pi / 4, 1 / 8), (-np.pi / 4, 1 / 2)):
-        ops = quartets.bank_operations([{"holes": [0, 2], "particles": [1, 3], "theta": theta}], 0b0101, 4,
+        ops = quartets.excitation_operations([{"holes": [0, 2], "particles": [1, 3], "theta": theta}], 0b0101, 4,
                                        mixing=[[(0, 1)]])
         amplitude = Statevector(quartets.circuit_of(ops, 4)).data[0b0101]
         assert abs(amplitude) ** 2 == pytest.approx(probability, abs=1e-13)

@@ -1,10 +1,12 @@
 # QSCI
 
-<a id="qsci-api"></a>To estimate the lowest energy of a fermionic Hamiltonian in a fixed electron sector from determinants selected from measured occupations, use `QSCI(reference=..., preparations=...)`, quantum-selected configuration interaction, with `ActiveSpaceProblem(H=..., alpha_modes=..., beta_modes=..., n_alpha=..., n_beta=..., spin_orbitals=..., orbital_basis=...)`.
+<a id="qsci-api"></a>Quantum-selected configuration interaction (QSCI) estimates the lowest energy of an active-space Hamiltonian in a fixed electron sector. Give `solve` the `ActiveSpaceProblem`, `method=QSCI(reference=...)` and a total shot budget.
 
-`solve(problem, method=QSCI(...), shots=...)` measures the preparations. `QSCI(...).analyze_counts(problem, acquisition=...)` analyzes counts measured elsewhere, or the `acquisition` of an earlier [Result](../../glossary.md#result), without a new measurement.
+With a paired reference and a real Hamiltonian written as scalar and creation-first one- and two-body terms, QSCI chooses the measurement orbitals and circuits. Pass `optimize_orbitals=False` to `QSCI` to keep the input orbitals. `plan.reconstruction.measurement_problem` holds the Hamiltonian in the measurement basis and `plan.reconstruction.guided_preparations` lists the circuits as logical preparations. The [ground-energy example](../../algorithms/qsci.md#guided-ground-state) shows how to read the result.
 
-For an exactly Hermitian Hamiltonian, the returned energy is the Rayleigh quotient of the selected vector and bounds the sector ground energy from above in exact arithmetic. The default solver minimizes it over the selected determinants. The measured-space solver minimizes it over the search directions reached by the correction.
+For your own circuits, use `method=QSCI.from_preparations(preparations, reference=...)` and pass `shots` per setting to `solve`. For existing counts, call `QSCI(reference=...).analyze_counts(measurement_problem, acquisition=...)` with the Hamiltonian in the orbitals of the counts.
+
+For an exactly Hermitian Hamiltonian, the returned energy is the Rayleigh quotient of the selected vector and bounds the sector ground energy from above in exact arithmetic. All three entry points default to `candidates="spin_strings", solver="measured_space"`. They correct a core vector in the measured determinant space and combine the corrected state with selected products of spin strings in a final Ritz solve. `candidates="measured"` requests the measured-space correction alone. See [frontier enrichment](../../algorithms/qsci.md#frontier-enrichment) for the trial space and its residual.
 
 ```python
 from nwqlib import ActiveSpaceProblem, solve
@@ -20,7 +22,7 @@ from nwqlib.algorithms.qsci import CountStratum, SpinStrings, occupation_counts,
 
 The [QSCI guide](../../algorithms/qsci.md) explains the selection rules, the counts, the preparations and the limits.
 
-The docstrings below call the candidates of the selection admitted determinants, as the field `MeasuredSpaceRecord.admitted` does. `QSCIPools.eligible` counts them.
+`MeasuredSpaceRecord.admitted` counts the determinants in the measured-space correction. With spin strings, `QSCIPools.eligible` counts all products of the two half-sets. `QSCIResult.dimension` counts the explicit determinants of the returned vector.
 
 `ActiveSpaceProblem` is documented with the other [Problems](../../glossary.md#problem) under [Problems and outputs](../workflow.md#scientific-inputs-and-output-quantities).
 
@@ -30,6 +32,7 @@ The docstrings below call the candidates of the selection admitted determinants,
     options:
       heading_level: 3
       members:
+        - from_preparations
         - analyze_counts
 
 ::: nwqlib.algorithms.qsci.records.SpinStrings
@@ -84,7 +87,7 @@ The docstrings below call the candidates of the selection admitted determinants,
     options:
       heading_level: 3
 
-::: nwqlib.algorithms.qsci.quartets.bank_operations
+::: nwqlib.algorithms.qsci.quartets.excitation_operations
     options:
       heading_level: 3
 
@@ -171,12 +174,18 @@ The docstrings below call the candidates of the selection admitted determinants,
       heading_level: 3
       members: false
 
+::: nwqlib.algorithms.qsci.records.FrontierEnrichment
+    options:
+      heading_level: 3
+      members:
+        - trial_dimension
+
 ## Limits
 
 - The energy is variational for the selected determinants only and does not identify the ground state. The shots select determinants and give no confidence interval for the energy.
-- Planning refuses a Problem with different numbers of alpha and beta modes. A quartet bank needs a real Hamiltonian.
-- Planning checks `max_bytes` only for the action of $H$ and the projection of the reference. The analysis checks the sizes it reaches and can fail after the measurements. `run_counts` then returns the counts for `analyze_counts`.
-- `solver="measured_space"` needs the `"measured"` candidates, a last cap of at most 512 and the value of one hartree in the Problem's unit.
+- Planning refuses a Problem with different numbers of alpha and beta modes. An excitation group needs a real Hamiltonian.
+- Planning checks `max_bytes` for the action of $H$ and the projection of the reference. Constructing the guided preparations also checks the dense orbital rotation when requested and the workspaces for scoring substitutions. The analysis checks the sizes it reaches and can fail after the measurements. `run_counts` then returns the counts for `analyze_counts`.
+- `solver="measured_space"` needs a last cap of at most 512 and the value of one hartree in the Problem's unit. With spin strings, the same cap limits the number of additional determinants in the final trial.
 - A circuit given as a preparation has unknown gate counts in the resource estimate. A `LogicalPreparation` has exact counts before compilation.
 
 [Limitations and open work](../../ROADMAP.md) lists the open items. The [QSCI source map](../../algorithms/qsci.md#sources-and-code-map) gives the paper and implementing function of each step. To add a method of your own, see [Extending NWQLib](../extending.md).

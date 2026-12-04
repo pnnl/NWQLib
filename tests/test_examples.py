@@ -7,6 +7,7 @@ import builtins
 import importlib
 from pathlib import Path
 import re
+from runpy import run_path
 import subprocess
 import sys
 
@@ -376,11 +377,21 @@ for selected in (measured, spin_strings):
             assert (label >> SITES | (label & (1 << SITES) - 1) << SITES) in observed
 # Saved counts reproduce the spin-string analysis exactly.
 assert again.eigenvalue == spin_strings.eigenvalue
-# Template: the four sampled determinants of the two-site chain span its sector, so QSCI gives the closed form
-# (U - sqrt(U**2 + 16 t**2))/2 of a 4 x 4 eigensolve, within rounding.
-assert my_result.dimension == 4 and abs(my_result.eigenvalue - my_exact) < 1e-12
-assert abs(my_imported.eigenvalue - my_exact) < 1e-12
-# Recorded ibm_boston counts of Section 4. Both rules read the one acquisition that read_boston_counts returned and
+# In the half-filled two-site Hubbard model the even ground-state block has diagonals (U, 0)
+# and coupling 2t. In the supplied site basis only one doubly occupied reference contributes
+# to the corrected state, with coupling sqrt(2)*t to the symmetric split-site pair.
+# For U=2, |t|=1 the two lower eigenvalues below follow to rounding on four determinants.
+assert abs(guided.eigenvalue - (1 - np.sqrt(5))) < 1e-12
+assert [row.shots for row in guided.settings] == [312, 313, 312, 313] * 320
+assert recorded_shots(guided) == amount(preview_cost, "shots") == 400_000
+assert [row.shots for row in custom.settings] == [256, 256]
+for result in (custom, external):
+    assert result.enrichment.measured_energy == 2 and result.enrichment.added == 2
+    assert abs(result.eigenvalue - (1 - np.sqrt(3))) < 1e-12
+assert external.pools.returned_shots == 100 and recorded_shots(external) == 0
+for original, repeated in ((guided, guided_replay), (custom, saved_replay)):
+    assert repeated.eigenvalue == original.eigenvalue and recorded_shots(repeated) == 0
+# Recorded ibm_boston counts of Section 5. Both rules read the one acquisition that read_boston_counts returned and
 # recorded no shot. Counted here from the raw outcomes (mode k is bit k, alpha in the low 8 bits): the shots with two
 # electrons of each spin, the distinct measured determinants and their alpha-beta exchanges that no shot returned,
 # and, for the default spin-string rule, every two-electron alpha or beta half of any outcome with the reference's
@@ -779,6 +790,16 @@ assert gcim_compiled["interpretation"] == "upper_bound" and gcim_compiled["law"]
 }
 
 
+def test_guided_ground_state_script_measures_and_lowers_the_reference_energy():
+    result = run_path(str(EXAMPLES_DIR / "qsci_ground_state.py"), run_name="__main__")["result"]
+    assert result.pools.sector_shots == result.pools.returned_shots == 64
+    # The unperturbed minimum is the reference energy 2*(-1 - 0.6) Ha.
+    # Each hopping and its adjoint have norm at most their coupling, so
+    # the pair hop and four conditional hops lower it by at most 1.36 Ha.
+    reference = 2 * (-1.0 - 0.6)
+    assert reference - 0.4 - 2 * (0.30 + 0.18) <= result.eigenvalue < reference
+
+
 def test_notebooks_match_their_sources():
     completed = subprocess.run([sys.executable, str(BUILDER), "--check"], cwd=REPO_ROOT,
                                capture_output=True, text=True, timeout=120)
@@ -1136,6 +1157,12 @@ assert abs(selected.reconstruction.kappa_be - selected.reconstruction.alpha / _s
 """),
     ),
     "docs/algorithms/qsci.md": (
+        ("result = solve(problem, method=QSCI(reference=(0, 2))", """
+from math import hypot as _hypot
+# In the paired subspace H has diagonals -2 and +2 and off-diagonal -0.25 Ha.
+assert abs(result.eigenvalue + _hypot(2, 0.25)) <= 1e-12
+assert result.pools.sector_shots == result.pools.returned_shots == 64
+"""),
         ("print(result.eigenvalue, result.determinants", """
 # Exact: the reference |both on site 0> couples to no other measured determinant, so the 1x1 projection is H_ff = U = 2.
 assert result.eigenvalue == 2.0 and result.determinants == [5]
@@ -1149,11 +1176,11 @@ assert abs(product.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and product.determinant
 assert product.origins.tolist() == [17, 8, 8, 1]
 assert product.returned_counts.tolist()[1:3] == [0, 0] and int(product.returned_counts.sum()) == 100
 """),
-        ("bank_result = solve(selected)", """
+        ("group_result = solve(selected)", """
 from math import sqrt as _sqrt
 # Machine precision: the even-parity ground state of the dimer lies in the span of the two closed-shell determinants.
 # The rotated coefficients carry binary64 rounding of order 1e-16 on entries at most 2.
-assert abs(bank_result.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and bank_result.determinants == [5, 10]
+assert abs(group_result.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and group_result.determinants == [5, 10]
 """),
         ("forecast = result.plan.reconstruction", """
 # Closed form: K = 6 written strings of H, caps (1, 2, 4) and E = min(sector 4, 2*100 + 1) = 4 give

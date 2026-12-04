@@ -18,7 +18,7 @@ qcels@2: eigenphase, eigenvalue
 qfd@2: eigenvalue
 qhd@3: optimization_candidate
 qls@3: solution, state_vector, norm_squared, quadratic_form, normalized_expectation, samples
-qsci@1: eigenvalue
+qsci@3: eigenvalue
 rfe@3: eigenphase, eigenvalue
 rwpe@3: eigenphase, eigenvalue
 spe@3: eigenphase, eigenvalue

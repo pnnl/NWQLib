@@ -253,7 +253,9 @@ def plan(
             evaluates the Method's numerical model on this computer.
         shots (int | None): Positive number of shots for sampled readout, or
             `None` (the default) for exact readout, that is, without shot
-            sampling, subject to numerical rounding.
+            sampling, subject to numerical rounding. Automatic QSCI requires
+            at least four shots in total across its guided circuits.
+            `QSCI.from_preparations` requires a positive count per supplied preparation.
         seed (int | None): Nonnegative seed of the random streams. When it is
             omitted, NumPy draws fresh entropy, and the Plan records that
             entropy in `randomness`.
@@ -647,7 +649,9 @@ def solve(
             probabilities, Pauli expectation values or amplitudes without
             shot sampling. Numerical rounding remains. A Method setting can
             choose the measurement instead, for example
-            `Lanczos(sampling=...)`.
+            `Lanczos(sampling=...)`. Automatic QSCI requires at least four
+            shots in total across its guided circuits. `QSCI.from_preparations`
+            requires a positive count per supplied preparation.
         seed (int | None): Nonnegative seed of the random streams that
             planning and measurement of a Problem use. A seed does not
             establish statistical independence.

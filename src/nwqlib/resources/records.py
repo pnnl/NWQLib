@@ -357,6 +357,10 @@ class ResourceQuantity(Record):
 
     def __str__(self):
         """Show this quantity and its scope without evaluating a cost rule."""
+        return self._display(self.fact.reason)
+
+    def _display(self, reason):
+        """Format the quantity with the given explanation for an unavailable value."""
         fact = self.fact
         if isinstance(fact.value, Rational):
             value = str(fact.value.numerator)
@@ -367,7 +371,7 @@ class ResourceQuantity(Record):
         elif fact.symbol is not None:
             value = f"symbolic ({fact.symbol.name})"
         else:
-            value = f"{fact.availability}: {fact.reason}"
+            value = f"{fact.availability}: {reason}"
         location = "" if self.location is None else f" at {self.location}"
         lines = [
             f"{self.metric}{location}: {value} {fact.unit.symbol} [{self.interpretation}]",
@@ -585,30 +589,37 @@ class WorkloadEstimate(Record):
         Unavailable quantities whose entries differ only in the metric name
         share one entry that lists each of those metrics, so a block without a
         gate-count rule is named once rather than once per gate metric. Every
-        quantity keeps its own reason in `fact.reason`. `quantities` holds
-        every quantity in full, and `model_dump()` returns every field.
+        quantity keeps its own reason in `fact.reason`. When many blocks
+        lack the same gate-count rule, the summary gives their number and
+        three example names. `quantities` holds every quantity in full,
+        and `model_dump()` returns every field.
         """
         lines = [f"Selected resources ({self.context.basis}):"]
         entries, groups = [], {}
         for quantity in self.quantities:
-            text = str(quantity)
             if quantity.interpretation != "unavailable":
-                entries.append((None, text))
+                entries.append((None, str(quantity)))
                 continue
             metric = quantity.metric
-            # The fold names the metric in a block's missing gate rule as
-            # "no selected <metric> law/decomposition"; drop it there so the
-            # gate metrics of the same blocks share one entry.
-            shared = text.removeprefix(metric).replace(
-                f"no selected {metric} law/decomposition", "no selected law/decomposition")
-            if shared in groups:
-                groups[shared].append(metric)
+            rule = f": no selected {metric} law/decomposition"
+            reason = quantity.fact.reason
+            blocks = reason.split("; ")
+            if len(blocks) > 8 and all(block.endswith(rule) for block in blocks):
+                examples = ", ".join(block.removesuffix(rule) for block in blocks[:3])
+                reason = f"{len(blocks)} blocks (including {examples}){rule}"
+            text = quantity._display(reason)
+            common = ": no selected law/decomposition"
+            shared = text.removeprefix(metric).replace(rule, common)
+            # Distinct sets of blocks can have the same three examples.
+            key = (shared, quantity.fact.reason.replace(rule, common))
+            if key in groups:
+                groups[key].append(metric)
             else:
-                groups[shared] = [metric]
-                entries.append((shared, text))
-        for shared, text in entries:
-            metrics = groups.get(shared, ())
-            lines.append(", ".join(metrics) + shared if len(metrics) > 1 else text)
+                groups[key] = [metric]
+                entries.append((key, text))
+        for key, text in entries:
+            metrics = groups.get(key, ())
+            lines.append(", ".join(metrics) + key[0] if len(metrics) > 1 else text)
         if self.assumptions:
             lines.append("Conditions: " + "; ".join(self.assumptions))
         return "\n".join(lines)

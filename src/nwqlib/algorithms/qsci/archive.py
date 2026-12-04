@@ -7,31 +7,35 @@ from .acquisition import read_counts, write_counts
 from .method import _LOGICAL, QSCI, ReductionSummary, _host_blocks, _logical_block, _logical_input, _validated
 from .records import LogicalPreparation, QSCIReconstruction
 
-FORMAT = "qsci/2"
+FORMAT = "qsci/5"
 
 
 def save(plan, files):
     """Write the Plan, its Problem, output and Method, the preparation inputs and blocks or the supplied counts.
 
     A quantum Plan saves the blocks of its state inputs with `write_blocks`
-    and names its logical-gate blocks, which loading rebuilds from the
-    Method's `LogicalPreparation` records. A Plan of supplied counts
+    and names its logical-gate blocks. Loading rebuilds them from the
+    guided preparations recorded in the Plan, or from preparations supplied
+    with the Method. The archive also stores the Hamiltonian in the
+    measurement orbitals when the Plan rotated the input. A Plan of supplied counts
     saves the counts once, as their outcome, count and setting-boundary
     arrays and the setting records, so that loading rebinds them without
     reading the original source again.
     """
     method = plan.method
+    measured = plan.reconstruction.measurement_problem
     acquisition = plan._native.get("acquisition")
     return dict(
         format=FORMAT,
         plan=plan.to_record(),
         problem=files.write_problem(plan.problem),
+        measurement_h=None if measured is plan.problem else files.write_operator("qsci-measurement-H", measured.H),
         output=files.write_output(plan.output),
         method=method.model_dump(mode="json", exclude_computed_fields=True),
         # A LogicalPreparation is saved by its gates in the Method's fields.
         preparations=[None if isinstance(state, LogicalPreparation) else
                       files.write_state(f"qsci-preparation-{index}", state)
-                      for index, state in enumerate(method.preparations)],
+                      for index, state in enumerate(method.preparations or ())],
         blocks=None if plan.execution != "quantum" else dict(
             logical=[block.record.implementation == _LOGICAL for block in plan.blocks],
             graph=write_blocks(tuple(block for block in plan.blocks if block.record.implementation != _LOGICAL),
@@ -51,27 +55,34 @@ def load(saved, files):
     if saved.get("format") != FORMAT:
         raise unsupported_archive_format("QSCI archive", saved.get("format"), FORMAT)
     fields = dict(saved["method"])
-    fields["preparations"] = tuple(LogicalPreparation.model_validate(described) if item is None
-                                   else files.read_state(item)
-                                   for item, described in zip(saved["preparations"], fields["preparations"],
-                                                              strict=True))
+    if fields["preparations"] is not None:
+        fields["preparations"] = tuple(LogicalPreparation.model_validate(described) if item is None
+                                       else files.read_state(item)
+                                       for item, described in zip(saved["preparations"], fields["preparations"],
+                                                                  strict=True))
     method = QSCI(**fields)
-    plan = files.read_plan(saved["plan"], problem=files.read_problem(saved["problem"]), method=method,
-                           output=files.read_output(saved["output"]),
-                           reconstruction=QSCIReconstruction.model_validate(saved["plan"]["reconstruction"]))
+    problem = files.read_problem(saved["problem"])
+    reconstruction = saved["plan"]["reconstruction"]
+    measured = problem
+    if saved["measurement_h"] is not None:
+        measured = type(problem).model_validate(dict(reconstruction["measurement_problem"],
+                                                    H=files.read_operator(saved["measurement_h"])))
+    rec = QSCIReconstruction.model_validate(dict(reconstruction, measurement_problem=measured))
+    plan = files.read_plan(saved["plan"], problem=problem, method=method,
+                           output=files.read_output(saved["output"]), reconstruction=rec)
     if plan.execution == "quantum":
         logical, selections = saved["blocks"]["logical"], plan.construction.selections
         restored = iter(read_blocks(saved["blocks"]["graph"],
                                     tuple(r for r, flag in zip(selections, logical, strict=True) if not flag), files))
         preparations = {_logical_input(p, plan.reconstruction.num_modes).identity: p
-                        for p in method.preparations if isinstance(p, LogicalPreparation)}
+                        for p in (method.preparations or rec.guided_preparations) if isinstance(p, LogicalPreparation)}
         blocks = []
         for record, flag in zip(selections, logical, strict=True):
             if not flag:
                 blocks.append(next(restored))
                 continue
             block = _logical_block(record.signature.name, preparations[record.semantics.input.identity],
-                                   plan.problem)
+                                   measured)
             if block.record != record:
                 raise ValueError("a rebuilt logical preparation differs from the Plan's saved block")
             blocks.append(block)
@@ -103,7 +114,7 @@ def save_summary(summary, files):
                     settings=[dump(row) for row in fields["settings"]], spin_partners=dump(fields["spin_partners"]),
                     recovery=dump(fields["recovery"]), stop_reason=fields["stop_reason"],
                     eigenvalue=fields["eigenvalue"], string_applications=fields["string_applications"],
-                    measured_space=fields["measured_space"]))
+                    measured_space=fields["measured_space"], enrichment=fields["enrichment"]))
 
 
 def load_summary(data, files):

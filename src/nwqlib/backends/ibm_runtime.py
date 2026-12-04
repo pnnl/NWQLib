@@ -395,6 +395,7 @@ class IBMRuntimeBackend(Record):
     kind: Literal["ibm"] = "ibm"
     supports_synchronous: ClassVar[bool] = False
     supports_template_pubs: ClassVar[bool] = True
+    groups_counts_by_shots: ClassVar[bool] = True
     device: Text
     instance: Text
     account_name: Text | None = None

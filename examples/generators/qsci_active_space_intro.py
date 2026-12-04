@@ -1,20 +1,48 @@
 # %% [markdown]
-# # Lowest energy of a Hubbard chain from sampled determinants
+# # Ground energies from occupation measurements with QSCI
 #
-# Quantum-selected configuration interaction (QSCI, [Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1)) diagonalizes the Hamiltonian in determinants sampled from prepared states.
+# Given an active-space Hamiltonian and a reference determinant, quantum-selected configuration interaction (QSCI, [Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1)) uses sampled occupations to choose determinants for a classical ground-energy calculation. Start with a two-site Hubbard model on four qubits. The example uses 400,000 shots in total on the local Aer simulator.
 #
-# This notebook samples a six-site Hubbard chain with two electrons of each spin, hopping coefficient $t=-1$ Ha and on-site repulsion $U=4$ Ha, on 12 qubits of the local Aer simulator. The full notebook takes about 4–5 s on the example machine (Apple M3 Max, Python 3.12.14, Qiskit 2.6.2, Aer 0.18.2).
+# From the repository root, install this checkout with `python -m pip install -e ".[aer,notebook]"`. Keep `qsci_design.py`, `ibm_hardware_data.py` and the `data` folder alongside this notebook for the six-site example and the recorded eight-site IBM data. The full notebook takes about 15 s on an Apple M3 Max (Python 3.14.10, Qiskit 2.6.2, Aer 0.18.4).
 #
-# Section 4 also analyzes counts that the IBM device `ibm_boston` returned for an eight-site chain on 16 qubits, without simulating that chain.
-#
-# Install with `python -m pip install "nwqlib[aer,notebook]"`. Keep `qsci_design.py`, `ibm_hardware_data.py` and the `data` folder from the repository's `examples` folder next to the notebook.
-#
-# > **How to read this notebook.** The next cell prints the energies of two candidate rules on the same counts, and the result card compares them with the exact energy.
+# > **Choose your starting point**
 # >
-# > The measured rule admits every measured determinant with the requested electron numbers and, as here, its spin partner, the same determinant with the alpha and beta orbitals exchanged. The spin-string rule admits every product of an alpha string and a beta string that some outcome contained (Go deeper B).
-# >
-# > - Sections 1 to 4: running, cost, accuracy, your own problem, and both rules on recorded device counts
-# > - Go deeper A to C and Appendix: the design, the two rules, a saved result, the exact reference
+# > - Hamiltonian and reference: run the next cell.
+# > - Your own circuits, external counts, a saved Result or IBM hardware: use Section 4.
+# > - For the selection comparison, see the six-site calculation and Sections 1–3. Section 5 uses recorded IBM counts and the appendix derives the reference energies.
+
+# %%
+from nwqlib import ActiveSpaceProblem, solve
+from nwqlib.algorithms import QSCI
+from nwqlib.operators import ingest_fermion
+
+# Two sites with hopping -1 Ha for each spin and on-site repulsion 2 Ha.
+site_terms = []
+for i, j in ((0, 1), (2, 3)):
+    site_terms.extend([(-1.0, ((i, 1), (j, 0))), (-1.0, ((j, 1), (i, 0)))])
+for a, b in ((0, 2), (1, 3)):
+    site_terms.append((2.0, ((a, 1), (b, 1), (b, 0), (a, 0))))
+
+site_problem = ActiveSpaceProblem(
+    H=ingest_fermion(site_terms, num_modes=4),
+    alpha_modes=(0, 1), beta_modes=(2, 3), n_alpha=1, n_beta=1,
+    spin_orbitals="restricted", orbital_basis="site orbitals", unit="Hartree",
+)
+site_reference = (0, 2)  # both electrons on the first site
+guided = solve(site_problem, method=QSCI(reference=site_reference), shots=400_000, seed=7, progress=False)
+print(f"Ground energy: {guided.eigenvalue:.12f} Ha on Aer")
+print(f"Before enrichment: {guided.enrichment.measured_energy:.12f} Ha")
+print(f"{guided.enrichment.added} added determinants, {len(guided.settings):,} settings, "
+      f"{guided.pools.returned_shots:,} returned shots in total")
+
+# %% [markdown]
+# The two-site model has exact ground energy $1-\sqrt{5}$ Ha. The guided circuit measurements in the optimized orbitals already give this energy to the precision shown before enrichment. Section 4 uses the same Hamiltonian with different occupations measured in the site orbitals.
+#
+# To substitute your integrals, set the spin-mode indices, electron numbers and occupied reference modes in the same cell. The automatic workflow takes a real one- and two-body Hamiltonian and a paired reference. It prepares the measurement orbitals, divides the shot budget among the guided circuits, then corrects the measured-space state and tests coupled products of spin strings in a final Ritz solve. To use the input orbitals directly, pass `optimize_orbitals=False` to `QSCI`.
+#
+# ## Compare determinant selections on a six-site chain
+#
+# The next calculation supplies six circuits for a six-site Hubbard chain with two electrons of each spin, hopping $t=-1$ Ha and on-site repulsion $U=4$ Ha. It uses the nested eigensolver to isolate the effect of determinant selection. The measured rule starts from observed determinants and their verified spin partners. The spin-string rule also admits products of alpha and beta strings taken from different outcomes. Both energies below use the same 3,000 Aer shots.
 
 # %%
 ## Setup: imports, with the design helpers of qsci_design.py next to this notebook
@@ -41,9 +69,10 @@ design = dict(n=SITES, ref=0b11 | 0b11 << SITES, spatial_rotation=huckel.tolist(
 problem = rotated_problem(0.0, h, w, design, orbital_basis="Hückel orbitals", hermitian_tol=1e-12)
 reference = reference_modes(design)  # the two lowest orbitals of each spin
 
-## NWQLib: two quartet banks from the Hamiltonian, and the QSCI Method with the window orderings
-banks = quartet_preparations(problem, reference=reference, banks=2)
-method = QSCI(reference=reference, preparations=banks + window_preparations(design), caps=(8, 16, 32, 64))
+## NWQLib: two excitation groups from the Hamiltonian, and the QSCI Method with the window orderings
+groups = quartet_preparations(problem, reference=reference, groups=2)
+method = QSCI.from_preparations(groups + window_preparations(design), reference=reference, candidates="measured",
+                                solver="nested", caps=(8, 16, 32, 64))
 
 ## NWQLib: sample on Aer and select with the measured rule
 measured = solve(problem, method=method, shots=SHOTS, seed=7, progress=False)
@@ -205,7 +234,7 @@ def show_card(measured, spin_strings, exact, reference_energy, sector, cost):
         f"Checked that H, written in the Hückel orbitals, is Hermitian within {problem.hermitian_tol:g} Ha and keeps "
         f"the electrons of each spin, from its {len(problem.H.fermion_terms()):,} operator strings without building "
         f"a matrix.",
-        f"Sampled the occupations of {len(measured.settings)} prepared states, two quartet banks built from the "
+        f"Sampled the occupations of {len(measured.settings)} prepared states, two excitation groups built from the "
         f"reference's double excitations and the four window orderings AB, AA, BA and BB, "
         f"{measured.settings[0].shots} times each. Kept the {pools.sector_shots:,} outcomes with "
         f"{problem.n_alpha} electrons of each spin.",
@@ -240,7 +269,7 @@ card_cost = estimate(measured.plan)
 show_card(measured, spin_strings, E_exact, E_reference, len(labels), card_cost)
 
 # %% [markdown]
-# **Your own problem.** Section 4 has a template cell for your own Hamiltonian and preparation circuit, and shows how to analyze counts measured elsewhere.
+# Section 4 returns to the two-site input from the first cell for custom preparations, imported counts, replay and hardware.
 #
 # ## 1. Will it run?
 #
@@ -253,8 +282,8 @@ show_card(measured, spin_strings, E_exact, E_reference, len(labels), card_cost)
 #     - the name of the orbital basis and the energy unit
 #
 #   The operator must be Hermitian within `hermitian_tol` and keep the electrons of each spin.
-# - **Preparations.** Preparations are Qiskit circuits without measurements, or `LogicalPreparation` gate lists such as the quartet banks and windows here. Both preparation formats use one qubit per mode. Qubit $k$ represents mode $k$, with $|1\rangle$ occupied and $|0\rangle$ empty. QSCI adds the measurement of every qubit.
-# - **Output.** `result.eigenvalue` is the lowest eigenvalue of $H$ in the selected determinants, in the [Problem](../docs/glossary.md#problem)'s unit. `result.determinants` gives the basis and `result.coefficients` the eigenvector.
+# - **Preparations.** Preparations are Qiskit circuits without measurements, or `LogicalPreparation` gate lists such as the excitation groups and windows here. Both preparation formats use one qubit per mode. Qubit $k$ represents mode $k$, with $|1\rangle$ occupied and $|0\rangle$ empty. QSCI adds the measurement of every qubit.
+# - **Output.** For these six-site nested calculations, `result.eigenvalue` is the lowest eigenvalue of $H$ in the selected determinants. The default enrichment instead varies the coefficient of the whole measured-space state together with the coefficients of the added determinants. In both cases `result.determinants` and `result.coefficients` give the expansion in the measurement orbitals and the energy is in the Problem's unit.
 # - **Caps.** Each cap is one selection round. The round adds, up to the cap, the candidates of highest [two-state energy gain](../docs/algorithms/qsci.md#selection) among those coupled by $H$ to the current basis, and then diagonalizes. The default schedule is 32, 64, 128, 256 and 512.
 #
 #   A candidate coupled only to determinants added in the same round waits for the next cap, so a schedule of several caps can reach more determinants than a single cap of the same size.
@@ -265,17 +294,16 @@ show_card(measured, spin_strings, E_exact, E_reference, len(labels), card_cost)
 #     - Planning also records `plan.reconstruction.workspace_bytes`, a worst-case upper limit on the largest allocation that the analysis checks. This upper limit is computed for `max_dimension`, the largest dimension that the caps and the possible candidates allow. Planning refuses nothing on it, because the counts decide the dimension reached.
 #     - After the shots, the analysis checks `max_bytes` again at the sizes it reaches. When that check fails, `run_counts` returns the counts of the [Run](../docs/glossary.md#run) for `analyze_counts` with smaller caps or a larger `max_bytes`, without new shots.
 #
-# **A refusal.** QSCI without preparations has nothing to measure. The cell asks for QSCI without preparations, and the message names the two options: preparations with shots, or counts measured elsewhere.
+# **The minimum guided shot budget.** Hamiltonian-guided QSCI uses four settings per excitation group. Each needs at least one shot, so a total budget of three shots cannot cover the first group.
 
 # %%
-## Setup: import the error class
-from nwqlib.algorithms import ApplicabilityError
+## NWQLib: try planning the four guided settings with only three total shots
+from nwqlib import plan
 
-## NWQLib: solve without preparations, and print the refusal
 try:
-    solve(problem, method=QSCI(reference=reference), shots=SHOTS, seed=7, progress=False)
-except ApplicabilityError as refusal:
-    print(f"Refused before any circuit was built:\n{refusal}")
+    plan(problem, method=QSCI(reference=reference), shots=3, seed=7)
+except ValueError as refusal:
+    print(f"Insufficient total shots: {refusal}")
 
 # %% [markdown]
 # ## 2. What it costs
@@ -372,81 +400,122 @@ print(f"In this run the spin-string rule gives the lower energy at {closer} of {
 # %% [markdown]
 # The spin-string rule admits determinants that no shot returned, so how much it gains depends on the measured strings and is not a property of the rule. Both rules admit fewer candidates than the sector holds, so the counts decide which determinants can enter the basis.
 #
-# ## 4. Your own Hamiltonian, preparation or counts
+# ## 4. Choose how to obtain the counts
 #
-# The template below is a two-site Hubbard chain in the site basis with one electron of each spin, written as operator rows, and one preparation circuit of your own. Replace `my_rows`, the modes, the electron numbers and `my_preparation`.
+# The following cells use the two-site `site_problem` and `site_reference` defined in the first cell. The default classical analysis is the same for guided circuits, supplied circuits and imported counts. The orbitals and the occupations sampled from each preparation determine which determinants enter the calculation.
 #
-# - **Hamiltonian.** Each row is `(coefficient, ((mode, 1 for a+ or 0 for a), ...))`, the rightmost operator acting first. Equal strings are added. `ActiveSpaceProblem` refuses rows that change the electrons of a spin or are not Hermitian within `hermitian_tol`. For integrals in other orbitals than the measured ones, apply the rotation as `qsci_design.rotated_problem` does.
-# - **Preparation.** A Qiskit circuit without measurement on one qubit per mode, qubit k holding mode k and $|1\rangle$ occupied. QSCI measures every qubit `shots` times per preparation.
-# - **Size.** Before any shot, `plan.reconstruction.workspace_bytes` gives the worst-case upper limit on the largest allocation that the analysis checks, at the largest allowed dimension. On the simulator, a state holds $2^q$ amplitudes for $q$ modes.
-# - **Output.** `my_result.eigenvalue` is the lowest eigenvalue in the selected determinants, in the Problem's unit. Here the four determinants of the sector are all sampled and the caps 2 and 4 reach them in two rounds, so the energy is the exact one, $(U-\sqrt{U^2+16t^2})/2$.
+# ### Inspect a guided Plan before measuring
+#
+# `plan` builds the same circuit schedule as the direct `solve` call. To execute an inspected Plan, call `solve(preview)`. The first cell already measured this example on Aer.
 
 # %%
-## Setup: imports
-from math import pi, sqrt
+from nwqlib import estimate, plan
 
-from qiskit import QuantumCircuit
-from qiskit.circuit.library import XXPlusYYGate
-
-from nwqlib import ActiveSpaceProblem, solve
-from nwqlib.algorithms import QSCI
-from nwqlib.operators import ingest_fermion
-
-## Problem: your Hamiltonian as operator rows, in hartree
-my_t, my_U = -1.0, 4.0  # hartree
-# Modes 0 and 1 are the alpha orbitals of the two sites, modes 2 and 3 the beta orbitals.
-my_rows = [(my_t, ((0, 1), (1, 0))), (my_t, ((1, 1), (0, 0))), (my_t, ((2, 1), (3, 0))), (my_t, ((3, 1), (2, 0))),
-           (my_U, ((0, 1), (2, 1), (2, 0), (0, 0))), (my_U, ((1, 1), (3, 1), (3, 0), (1, 0)))]
-
-## NWQLib: the Problem from the rows, with its modes and electron numbers
-my_problem = ActiveSpaceProblem(H=ingest_fermion(my_rows, num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
-                                n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="two sites",
-                                unit="Hartree")
-
-## Problem: your preparation circuit
-my_preparation = QuantumCircuit(4)  # your state, qubit k holding mode k
-my_preparation.x([0, 2])            # both electrons on site 0
-my_preparation.append(XXPlusYYGate(pi / 2), [0, 1])  # moves the alpha electron with probability 1/2
-my_preparation.append(XXPlusYYGate(pi / 2), [2, 3])  # moves the beta electron with probability 1/2
-
-## NWQLib: QSCI with the reference determinant and two caps, and solve
-my_method = QSCI(reference=(0, 2), preparations=(my_preparation,), caps=(2, 4))
-my_result = solve(my_problem, method=my_method, shots=200, seed=7, progress=False)
-
-## Check: closed form of the two-site energy
-my_exact = (my_U - sqrt(my_U**2 + 16 * my_t**2)) / 2
-
-## Display only: QSCI energy beside the closed form
-print(f"QSCI {my_result.eigenvalue:.12f} Ha with {my_result.dimension} determinants, closed form {my_exact:.12f} Ha")
+preview = plan(site_problem, method=QSCI(reference=site_reference), shots=400_000, seed=7)
+preview_cost = estimate(preview)
+print(preview)
+print(f"Estimated circuit shots: {preview_cost.quantity('shots').fact.value.numerator:,}")
 
 # %% [markdown]
-# **Counts measured elsewhere.** `occupation_counts` takes one mapping from bit string to count per measurement setting. Classical bit 0 is rightmost, as Qiskit prints it, and `CountStratum.modes[k]` names the mode that classical bit k reports. A [`CountStratum`](../docs/api/algorithms/qsci.md) describes one measurement setting.
+# ### Supply preparation circuits
 #
-# `analyze_counts` then selects and diagonalizes on this computer without new shots. The cell passes the Aer counts of the template in that format, as a device's counts would arrive.
+# Each circuit uses one qubit per mode in `site_problem`. QSCI adds the occupation measurement. The first circuit prepares both electrons on site 0. The second prepares an equal superposition with both electrons on site 0 or both on site 1. Here `shots=256` applies to **each** supplied circuit.
 
 # %%
-## Setup: imports
+from qiskit import QuantumCircuit
+
+hf = QuantumCircuit(4)
+hf.x([0, 2])                     # |0101>
+
+pair = QuantumCircuit(4)
+pair.h(0)
+pair.cx(0, 2)
+pair.x([1, 3])
+pair.cx(0, 1)
+pair.cx(0, 3)                    # (|0101> + |1010>)/sqrt(2)
+
+supplied = QSCI.from_preparations((hf, pair), reference=site_reference)
+custom = solve(site_problem, method=supplied, shots=256, seed=7, progress=False)
+print(f"Ground energy: {custom.eigenvalue:.12f} Ha")
+print(f"Shots per circuit: {[setting.shots for setting in custom.settings]}, total: {custom.pools.returned_shots}")
+
+# %% [markdown]
+# ### Import an external histogram
+#
+# This illustrative histogram contains 100 occupations in the site orbitals. For data from several settings, pass one `CountStratum` and one histogram per setting, in the same order. `modes[k]` identifies the Hamiltonian mode recorded by classical bit $k$. Qiskit prints bit 0 on the right, so `"0101"` with this mapping occupies modes 0 and 2. The supplied Hamiltonian and histogram must use the same orbital basis.
+
+# %%
 from nwqlib.algorithms.qsci import CountStratum, occupation_counts
 
-## NWQLib: read the template's Aer counts into a table from bit string to count
-words, counts = my_result.acquisition.outcomes(0)
-my_table = {format(int(word[0]), "04b"): int(count) for word, count in zip(words, counts)}  # bit string -> count
+histogram = {"0101": 52, "1010": 48}
+setting = CountStratum(setting="pair", modes=(0, 1, 2, 3), shots=100)
+external_counts = occupation_counts([setting], [histogram], orbital_basis=site_problem.orbital_basis)
+external = QSCI(reference=site_reference).analyze_counts(site_problem, acquisition=external_counts)
 
-## NWQLib: pass the table to occupation_counts, and analyze it without new shots
-my_counts = occupation_counts(
-    [CountStratum(setting="my_run", modes=(0, 1, 2, 3), shots=200, provenance=(("backend", "local Aer"),))],
-    [my_table], orbital_basis="two sites")
-my_imported = my_method.analyze_counts(my_problem, acquisition=my_counts)
-
-## Display only: the table and its energy
-print(my_table, f"-> {my_imported.eigenvalue:.12f} Ha")
+print(f"Measured-space energy: {external.enrichment.measured_energy:.12f} Ha")
+print(f"Enriched energy: {external.eigenvalue:.12f} Ha, {external.enrichment.added} added determinants")
+print(f"{external.pools.returned_shots} input shots, {sum(e.shots for e in external.data.trace.events)} new shots")
 
 # %% [markdown]
+# The supplied circuits and the histogram both give only the two doubly occupied sites in the measurement data. Each has energy 2 Ha, and a single hop couples the reference to two split-site determinants. The default Ritz solve on the corrected reference state and those two additions gives $1-\sqrt{3}$ Ha.
+#
+# ### Replay a live or saved Result
+#
+# The guided calculation rotates the site orbitals before measurement. Its bit strings label determinants in those new orbitals. Use the measured Hamiltonian from the Plan with the Result's counts. This also works after reopening a Result with `load_result`. The save/load example uses the two-circuit Result to keep the archive small. To save the guided measurement instead, use `guided.save(path)` and pass `load_result(path)` to the same `replay` function.
+
+# %%
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from nwqlib import load_result
+
+def replay(result):
+    measured_problem = result.plan.reconstruction.measurement_problem
+    return result.plan.method.analyze_counts(measured_problem, acquisition=result.acquisition)
+
+guided_replay = replay(guided)
+with TemporaryDirectory() as folder:
+    saved = custom.save(Path(folder) / "custom-qsci")
+    saved_replay = replay(load_result(saved))
+
+for label, original, repeated in (("Guided", guided, guided_replay), ("Saved custom", custom, saved_replay)):
+    print(f"{label}: {original.eigenvalue:.12f} Ha originally, {repeated.eigenvalue:.12f} Ha on replay, "
+          f"{sum(e.shots for e in repeated.data.trace.events)} new shots")
+
+# %% [markdown]
+# ### Run the guided calculation on IBM hardware
+#
+# The function below submits IBM jobs when called. It needs the `ibm` extra, a saved IBM SDK account, a device name and an instance CRN. The circuit limit below covers all 1,280 settings in this Run. IBM Runtime groups the 640 settings at 312 shots and the 640 at 313 shots into two jobs.
+
+# %%
+def solve_on_ibm(problem, reference, *, device, instance, account_name):
+    from nwqlib.backends import IBMRuntimeBackend
+    from nwqlib.execution import ExecutionLimits
+
+    backend = IBMRuntimeBackend(device=device, instance=instance, account_name=account_name)
+    return solve(
+        problem, method=QSCI(reference=reference), shots=400_000, seed=7, backend=backend,
+        limits=ExecutionLimits(max_total_circuits=1_280, max_total_shots=400_000),
+    )
+
+# %% [markdown]
+# With the device name, instance CRN and saved account name in the indicated environment variables, this call runs the two-site example and saves the returned Result:
+#
+# ```python
+# import os
+#
+# hardware = solve_on_ibm(site_problem, site_reference,
+#                         device=os.environ["IBM_DEVICE"], instance=os.environ["IBM_INSTANCE_CRN"],
+#                         account_name=os.environ["IBM_ACCOUNT_NAME"])
+# hardware.save("my-ibm-qsci-result")
+# ```
+#
+# ## 5. Compare determinant selections on recorded IBM counts
+#
 # **What changes when the two rules analyze counts from a device?** The same QSCI [Method](../docs/glossary.md#method) runs on an IBM device, and the device's counts reach `analyze_counts` as the Aer counts above do.
 #
 # The cell below analyzes with both rules, without new shots, the counts that QSCI returned on the IBM device `ibm_boston`. They come from a larger problem than the rest of this notebook, an eight-site Hubbard chain, also with $t=-1$ Ha and $U=4$ Ha and two electrons of each spin, on 16 qubits in its own Hückel orbitals.
 #
-# Two quartet banks and one two-window preparation were measured 2000 times each. The cell reads these recorded counts with `ibm_hardware_data.py` and the `data` folder next to the notebook. Its names start with `device_`, so the six-site results used in the later sections stay as they are.
+# Two excitation groups and one two-window preparation were measured 2000 times each. The cell reads these recorded counts with `ibm_hardware_data.py` and the `data` folder next to the notebook. Its names start with `device_`, so the six-site results used in the later sections stay as they are.
 
 # %%
 ## Setup: import the device data helpers, next to this notebook
@@ -494,11 +563,11 @@ print(f"Spin-string rule − measured rule: {device_strings.eigenvalue - device_
 #
 # ### A. The measurement design
 #
-# **What do the quartet banks and the four window orderings prepare, and what do the phases change?** The cell evaluates the ideal outcome probabilities of the six prepared states from their state vectors, without shots, and runs no solve.
+# **What do the excitation groups and the four window orderings prepare, and what do the phases change?** The cell evaluates the ideal outcome probabilities of the six prepared states from their state vectors, without shots, and runs no solve.
 #
-# **Quartet banks.** A quartet bank starts from the reference $f$. For each of several double excitations $x$ on disjoint modes, it prepares $\cos\theta\,|f\rangle+\sin\theta\,|x\rangle$ on the four modes that $x$ changes, with the sign of $\theta$ opposite to that of $\langle x|H|f\rangle$.
+# **Groups of double excitations.** An excitation group starts from the reference $f$. For each of several double excitations $x$ on disjoint modes, it prepares $\cos\theta\,|f\rangle+\sin\theta\,|x\rangle$ on the four modes that $x$ changes, with the sign of $\theta$ opposite to that of $\langle x|H|f\rangle$.
 #
-# With $k>1$ disjoint excitations, each has probability $1/k$, giving one excitation per shot on average. A singleton bank uses probability $1/2$ so both the reference and the excited determinant can be observed. `quartet_preparations` ranks the double excitations by their two-state energy gain and fills each bank with excitations that the earlier banks have not used.
+# With $k>1$ disjoint excitations, each has probability $1/k$, giving one excitation per shot on average. A singleton group uses probability $1/2$ so both the reference and the excited determinant can be observed. `quartet_preparations` ranks the double excitations by their two-state energy gain and fills each group with excitations that the earlier groups have not used.
 #
 # **Windows.** A window applies the exchange gate XX+YY at angle $\pi/3$ to the neighboring orbitals of the window along `path`, first the even pairs and then the odd pairs, on each spin.
 #
@@ -540,7 +609,7 @@ show_table([
 # %% [markdown]
 # A total variation distance of zero would mean that the two orderings, or the phases, leave the outcome probabilities unchanged, and a distance of one that they share no outcome.
 #
-# The design is read as given. `qsci_design.py` reads the windows, the path and the phases, as well as quartet banks stored in a design file (`bank_preparations`), and builds their gate lists with NWQLib using the supplied values unchanged.
+# The design is read as given. `qsci_design.py` reads the windows, the path and the phases, as well as excitation groups stored in a design file (`excitation_preparations`), and builds their gate lists with NWQLib using the supplied values unchanged.
 #
 # ### B. Two candidate rules on the same counts
 #
@@ -598,13 +667,15 @@ print(f"Spin partners {check.realized}: largest coefficient change under the exc
 # %%
 ## Setup: imports
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import TemporaryDirectory
 
 from nwqlib import load_result
 
 ## NWQLib: save the Result of the measured rule, reload it, and analyze its counts with the spin-string rule
-restored = load_result(measured.save(Path(mkdtemp()) / "hubbard-qsci"))
-again = method.revise(candidates="spin_strings").analyze_counts(problem, acquisition=restored.acquisition)
+with TemporaryDirectory() as folder:
+    restored = load_result(measured.save(Path(folder) / "hubbard-qsci"))
+    again = method.revise(candidates="spin_strings").analyze_counts(
+        restored.plan.reconstruction.measurement_problem, acquisition=restored.acquisition)
 
 ## Display only: the reloaded energies against the first analyses
 show_table([

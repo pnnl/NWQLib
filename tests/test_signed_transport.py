@@ -196,6 +196,12 @@ def test_repetition_counts_must_be_exact_positive_integers():
             select_signed_transport_steps(operator, error_budget=1e-3, candidates=candidates, **settings)
     with pytest.raises(ValueError):
         signed_transport_bound(operator, steps=2.0, **settings)
+    for degree in (4.9, "5", True):
+        with pytest.raises(ValueError, match="degree"):
+            signed_transport_bound(operator, steps=3, **(settings | {"degree": degree}))
+    for budget in (0, -1, np.inf, np.nan):
+        with pytest.raises(ValueError, match="error budget"):
+            signed_transport_bound(operator, steps=3, error_budget=budget, max_work=1, **settings)
     selection = select_signed_transport_steps(operator, error_budget=1e-3, candidates=[np.int64(3)], **settings)
     assert selection.bounds[0].step_count == 3 and type(selection.bounds[0].step_count) is int
 

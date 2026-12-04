@@ -135,7 +135,7 @@ The derivations below have their own pages, beside the methods that use them.
 | [Apel–Berntson kernel and its radius](algorithms/lchs_derivations.md#apel-berntson) | The source theorems, the supplied-radius adaptation and its premises, and the stationary equations of the two heuristic objectives |
 | [Lanczos scalar roundoff](algorithms/lanczos.md#scalar-readout-error-of-one-moment) | The conditional scalar moment allowance beside the comparison that uses it, separate from state, restoration and sampling error |
 | [Canonical QSP phase synthesis](algorithms/qsp_phase_derivation.md) | The canonical inverse nonlinear Fourier transform for real Chebyshev and complex Laurent targets, with its sufficient rules and numerical residual |
-| [QSCI selection and preparations](algorithms/qsci.md#selection) | The variational bound of the projected energy, the two-state gain that ranks candidates, the measured-space correction and the amplitudes of quartet banks, with the code of each step in the [QSCI source map](algorithms/qsci.md#sources-and-code-map) |
+| [QSCI selection and preparations](algorithms/qsci.md#selection) | The variational bound of the projected energy, the two-state gain that ranks candidates, the measured-space correction and the determinant amplitudes prepared by excitation groups, with the code of each step in the [QSCI source map](algorithms/qsci.md#sources-and-code-map) |
 
 [Section 13](#13-implementation-and-evidence-index) gives the code and the repository checks for each result, and [Section 14](#14-open-mathematical-problems) lists open problems.
 

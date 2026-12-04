@@ -145,7 +145,7 @@ from nwqlib._limits import ResourceLimitError, check_memory, exceeds, known_sum,
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from itertools import islice
+from itertools import chain, islice
 from pathlib import Path
 from threading import RLock
 from time import monotonic, perf_counter, sleep
@@ -1277,7 +1277,7 @@ class Run:
                 records.append(("prepared", receipt.content_id, receipt))
                 recorded.add(receipt.content_id)
         # The static workflow rows join their attempts in this transaction: one
-        # row named by workflow_current, or for a template job the tuple of
+        # row named by workflow_current, or for a multi-circuit job the tuple of
         # row keys in the order of the events.
         current = state["workflow_current"]
         keys = () if current is None else current if isinstance(current, tuple) else (current,)
@@ -5717,7 +5717,33 @@ def _adopt_manual_attempts(plan, run):
                            "run.completed_observation(attempt) returns the data of a completed one")
 
 
-def execute_static(plan, *, run):
+def _submit_static_job(run, handles):
+    # The submission intent commits all the point-to-attempt associations
+    # before launch, in the same order as the PUBs supplied to the adapter.
+    run._state["workflow_current"] = tuple(handles)
+    try:
+        submit_detached(tuple(handles.values()), run=run)
+    finally:
+        run._state["workflow_current"] = None
+
+
+def _submit_static_counts(plan, run, points):
+    """Prepare unsubmitted points in Plan order, then send one job per requested shot count."""
+    by_shots = {}
+    for point in points:
+        if run.cancel_requested is not None:
+            return
+        item = run._state["workflow_items"].get(point.key)
+        if item is None or item.attempt is None:
+            prepared = _prepare_static_item(plan, run, point)
+            by_shots.setdefault(prepared.record.observation.shots, {})[point.key] = prepared
+    for handles in by_shots.values():
+        if run.cancel_requested is not None:
+            return
+        _submit_static_job(run, handles)
+
+
+def execute_static(plan, *, run, group_counts=False):
     """Run the fixed points of a static Plan in order. Completed attempts are never repeated.
 
     The points (`Plan._static_points`) are the experiments, and each range-axis
@@ -5731,6 +5757,11 @@ def execute_static(plan, *, run):
 
     Before the first new work of this Run object, the known circuits, shots and
     memory of the remaining points are checked (``_admit_static_workload``).
+
+    A counts Method may pass ``group_counts=True`` for independent measurements.
+    A backend with ``groups_counts_by_shots`` submits all unattempted points
+    in one job per distinct shot count. Each circuit keeps its own
+    preparation, attempt, shot reservation, position in the job and result.
 
     An item with a local preparation charge but no preparation record
     (``_unbuilt``) means that the Plan cannot complete in this Run unless the
@@ -5785,6 +5816,9 @@ def execute_static(plan, *, run):
             raise _not_rebuilt(unbuilt)
         if not run._state["static_workload_admitted"]:
             _admit_static_workload(plan, run)
+        if group_counts and getattr(run.backend, "groups_counts_by_shots", False):
+            _submit_static_counts(plan, run, chain((point,), points))
+            return None
         if group:
             # When the Method can group the Plan's points here, this and
             # every later point without an attempt are held together, and the
@@ -5802,11 +5836,7 @@ def execute_static(plan, *, run):
             if templates is not None:
                 handles = prepare_template_rows(plan, run=run, points=pending, templates=templates)
                 if handles and callable(getattr(run.backend, "launch", None)):
-                    run._state["workflow_current"] = tuple(handles)
-                    try:
-                        submit_detached(tuple(handles.values()), run=run)
-                    finally:
-                        run._state["workflow_current"] = None
+                    _submit_static_job(run, handles)
                     return None
             points = iter(rest)
         prepared = _prepare_static_item(plan, run, point)

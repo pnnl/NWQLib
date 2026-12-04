@@ -244,6 +244,32 @@ def test_estimate_display_names_every_metric_and_states_a_shared_reason_once():
     assert text.splitlines()[-1] == "Conditions: " + "; ".join(workload.assumptions)
 
 
+def test_guided_qsci_display_reports_shots_and_summarizes_repeated_preparations(monkeypatch):
+    from nwqlib.algorithms import QSCI
+    from nwqlib.operators import ingest_fermion
+
+    problem = nwqlib.ActiveSpaceProblem(
+        H=ingest_fermion([(1.0, ())], num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
+        n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="measurement basis", unit="Ha")
+    for budget, settings, per_setting in ((4, 4, "1"), (42, 40, "1–2")):
+        plan = nwqlib.plan(problem, method=QSCI(reference=(0, 2), optimize_orbitals=False), shots=budget)
+        shown = repr(plan)
+        assert plan.shots is None
+        assert f"total_shots={budget}, settings={settings}, shots_per_setting={per_setting}" in shown
+        assert "workspace_bytes" in shown and f"{plan.reconstruction.workspace_bytes} bytes" not in shown
+
+    with monkeypatch.context() as display:
+        generated = plan.reconstruction.guided_preparations
+        supplied = QSCI.from_preparations(generated, reference=(0, 2))
+        display.setattr(type(generated[0]), "__repr__", no_display_work)
+        assert "preparations" not in repr(plan.method)
+        assert "preparations=<40 preparations>" in repr(supplied)
+    workload = nwqlib.estimate(plan)
+    assert workload.quantity("shots").fact.value.numerator == 42
+    assert "40 blocks" in str(workload) and "preparation_9:" not in str(workload)
+    assert "preparation_9: no selected t law/decomposition" in workload.quantity("t").fact.reason
+
+
 def test_explicit_external_alternative_prep_roundtrip_keeps_actual_recipe(tmp_path, monkeypatch):
     from _hadamard_method import HadamardPauliExpectation
     from nwqlib.problems import ingest_occupation

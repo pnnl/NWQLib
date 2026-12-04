@@ -20,11 +20,12 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field, PrivateAttr, model_validator
+from pydantic import Field, InstanceOf, PrivateAttr, model_validator
 
 from nwqlib.core.analysis import Result
 from nwqlib.core.records import InputRef, PositiveInt, Real, Record, Text, _ConstructorDisplay
 from nwqlib.ir.expressions import NonnegativeInt
+from nwqlib.problems.records import ActiveSpaceProblem
 
 Probability = Annotated[Real, Field(ge=0, le=1)]
 
@@ -152,7 +153,7 @@ class QSCISetting(Record):
 
     Attributes:
         experiment: Name of the Plan's experiment that measures it.
-        preparation: Position of the preparation in `QSCI.preparations`.
+        preparation: Position in the guided or user-supplied preparation sequence.
         identity: Identity of that preparation's input.
         logical_counts: `(gate, count)` pairs of a `LogicalPreparation`,
             before compilation, or `()` for a state or circuit whose gates
@@ -185,16 +186,25 @@ class QSCIReconstruction(Record):
         reference: Canonical label of the reference determinant.
         hartree: Value of one hartree in the Problem's energy unit, 1 for a
             Problem in hartree, `QSCI.hartree_in_unit` otherwise, or None when
-            neither states it. Only the tolerances stated in hartree use it.
+            neither states it. It sets the scale for tolerances in hartree
+            and for the energy changes used in orbital relaxation.
         settings: The measured preparations of a quantum Plan, in order.
+        measurement_problem: Hamiltonian in the orbitals in which the
+            counts were measured. Use it with `analyze_counts` to reanalyze
+            those counts. `plan.problem` holds the original input.
+        guided_preparations: Generated circuits in measurement order for
+            the automatic quantum workflow, otherwise an empty tuple.
+        spatial_rotation: Columns of the measured spatial orbitals expressed
+            in the input basis, or None when no rotation was performed.
         acquisition: The counts analyzed by a Plan from
             `QSCI.analyze_counts`, or None.
         eligible_bound: Upper bound E on the candidates, the reference
             included, from the number of distinct outcomes the analysis can
             see (the stored outcomes of supplied counts, or one per shot)
             and the sector size.
-        max_dimension: Forecast of the largest projected dimension: the
-            last cap, at most E. The counts decide the dimension reached.
+        max_dimension: Upper bound on the dense dimension for nested
+            selection and, with enrichment, for the final Ritz solve. The
+            latter includes one direction for the whole measured state.
         workspace_bytes: Worst-case upper limit on the analysis's largest
             allocation checked against `max_bytes`, at `max_dimension` and
             E and with every connection that H and the electron numbers
@@ -207,24 +217,36 @@ class QSCIReconstruction(Record):
             measured-space operator. See `string_applications` above.
     """
 
+    schema_version: Literal[3] = 3
     num_modes: PositiveInt
     reference: NonnegativeInt
     hartree: Real | None
     settings: tuple[QSCISetting, ...] = ()
+    measurement_problem: InstanceOf[ActiveSpaceProblem]
+    guided_preparations: tuple[LogicalPreparation, ...] = ()
+    spatial_rotation: tuple[tuple[Real, ...], ...] | None = None
     acquisition: InputRef | None = None
     eligible_bound: PositiveInt
     max_dimension: PositiveInt
     workspace_bytes: NonnegativeInt
     string_applications: NonnegativeInt
 
+    def _plan_sampling_summary(self, plan):
+        """QSCI measures each experiment once at the shot count of its selected batch."""
+        shots = [plan._point_shots(experiment) for experiment in plan.experiments]
+        low, high = min(shots), max(shots)
+        per_setting = str(low) if low == high else f"{low}–{high}"
+        return f"total_shots={sum(shots)}, settings={len(shots)}, shots_per_setting={per_setting}"
+
     def _plan_summary_lines(self):
         source = (_count(len(self.settings), "measured preparation") if self.acquisition is None
                   else "supplied occupation counts")
-        return (f"QSCI from {source}; forecast: at most {self.max_dimension} of at most "
-                f"{_count(self.eligible_bound, 'candidate determinant')}, worst-case ceiling of "
-                f"{self.workspace_bytes} bytes on the largest checked workspace, "
-                f"at most {_count(self.string_applications, 'string application')}; "
-                f"the analysis checks max_bytes at the sizes it reaches",)
+        return (f"QSCI from {source}. At most {_count(self.eligible_bound, 'candidate determinant')}, "
+                f"with dense projected dimension at most {self.max_dimension}.",
+                "Planning checked the Hamiltonian action and the reference projection. "
+                "Further workspace depends on the occupations in the counts. "
+                "The analysis checks max_bytes at the sizes it reaches. "
+                "See plan.reconstruction.workspace_bytes for the worst-case ceiling on a checked allocation.")
 
 
 class QSCIStep(Record):
@@ -406,7 +428,7 @@ class MeasuredSpaceRecord(Record):
     separation.
 
     Attributes:
-        admitted: Number M of candidate determinants.
+        admitted: Number of explicit determinants in the measured space M.
         directions: Dimension of the final search space.
         support: Nonzero entries of the final vector.
         rounds: Correction rounds performed.
@@ -416,8 +438,9 @@ class MeasuredSpaceRecord(Record):
             to determinants outside the span are excluded. See `residual`
             above.
         core_stop_reason: Stop of the nested core, `"caps_reached"` or
-            `"frontier_exhausted"`. The correction's own stop is
-            `QSCIResult.stop_reason`.
+            `"frontier_exhausted"`. Read the correction's own stop from
+            `result.enrichment.measured_stop_reason` with spin-string
+            enrichment, or from `result.stop_reason` otherwise.
         core_energy: Energy of the nested core, in the Problem's unit.
         core_dimension: Number of determinants of the nested core.
     """
@@ -430,6 +453,29 @@ class MeasuredSpaceRecord(Record):
     core_stop_reason: Literal["caps_reached", "frontier_exhausted"]
     core_energy: Real
     core_dimension: PositiveInt
+
+
+class FrontierEnrichment(Record):
+    """Classical Ritz correction from products of measured spin strings.
+
+    Attributes:
+        added: Number of determinants outside the measured space in the
+            final trial basis. Its other direction is the measured-space vector.
+        measured_energy: Energy of that vector, in the Problem's unit.
+        measured_stop_reason: Termination of the measured-space correction.
+        residual: Norm of the returned vector's eigenvalue residual on all
+            explicit determinants, in the Problem's energy unit.
+    """
+
+    added: NonnegativeInt
+    measured_energy: Real
+    measured_stop_reason: Literal["residual_below_cutoff", "four_rounds", "no_independent_direction"]
+    residual: Annotated[Real, Field(ge=0)]
+
+    @property
+    def trial_dimension(self):
+        """Dimension of the final Ritz problem, one measured vector plus the additional determinants."""
+        return self.added + 1
 
 
 class QSCIResult(Result):
@@ -497,6 +543,8 @@ class QSCIResult(Result):
             - For `solver="measured_space"`, `"residual_below_cutoff"`,
               `"four_rounds"` or `"no_independent_direction"`. The nested
               core's stop is then `measured_space.core_stop_reason`.
+              `"frontier_enriched"` means the final Ritz solve included
+              products outside the measured space.
         string_applications: Strings of H that the analysis applied to
             determinants in its projections, in the passes that find the
             candidates coupled to the selected determinants and in the
@@ -505,6 +553,8 @@ class QSCIResult(Result):
             evaluations, eigensolves and sparse products are other work.
         measured_space: The `MeasuredSpaceRecord` of
             `solver="measured_space"`, else None.
+        enrichment: A `FrontierEnrichment` when spin-string candidates
+            accompany the measured-space solver. Default None.
     """
 
     eigenvalue: Real
@@ -515,9 +565,10 @@ class QSCIResult(Result):
     spin_partners: SpinPartnerCheck
     recovery: RecoveryRecord | None = None
     stop_reason: Literal["caps_reached", "frontier_exhausted", "residual_below_cutoff", "four_rounds",
-                         "no_independent_direction"]
+                         "no_independent_direction", "frontier_enriched"]
     string_applications: NonnegativeInt
     measured_space: MeasuredSpaceRecord | None = None
+    enrichment: FrontierEnrichment | None = None
     _summary: object = PrivateAttr(default=None)
 
     @property
@@ -534,8 +585,8 @@ class QSCIResult(Result):
     def determinant_words(self):
         """Read-only uint64 canonical labels of the basis, of shape `(dimension, words)`, in increasing order, word 0 least significant.
 
-        Bit i of a label is alpha orbital i of the Problem's `alpha_modes` and
-        bit `m + i` beta orbital i of `beta_modes`.
+        Bit i is alpha orbital i and bit `m + i` is beta orbital i of
+        `plan.reconstruction.measurement_problem`.
         """
         return self._arrays.words
 
@@ -549,7 +600,8 @@ class QSCIResult(Result):
         """Read-only normalized expansion coefficients in the order of `determinants`.
 
         A determinant is the ascending product of creation operators in the
-        mode order of `H` applied to the vacuum. The global phase is the
+        mode order and orbital basis of `plan.reconstruction.measurement_problem`,
+        applied to the vacuum. The global phase is the
         eigensolver's. The array is float64 for a real Hamiltonian and
         complex128 otherwise.
         """
@@ -611,7 +663,7 @@ class QSCIResult(Result):
 
     @property
     def core_coefficients(self):
-        """Read-only coefficients of the nested core, in the order of `core_determinants`, else None."""
+        """Read-only core coefficients in the same measurement orbitals as `coefficients`, ordered by `core_determinants`, else None."""
         return self._arrays.core_coefficients
 
     @property
@@ -652,10 +704,16 @@ class QSCIResult(Result):
                  f"{_count(self.pools.eligible, 'candidate')}",
                  f"Origins of the selected determinants (one can have several): {origins}"]
         if self.measured_space is not None:
+            stop = self.stop_reason if self.enrichment is None else self.enrichment.measured_stop_reason
             lines.append(f"Measured-space correction from core energy {self._scalar_text(self.measured_space.core_energy)}"
                          f" (core {self.measured_space.core_stop_reason.replace('_', ' ')}): "
                          f"{_count(self.measured_space.rounds, 'round')}, residual "
-                         f"{self._scalar_text(self.measured_space.residual)}, {self.stop_reason.replace('_', ' ')}")
+                         f"{self._scalar_text(self.measured_space.residual)}, {stop.replace('_', ' ')}")
+        if self.enrichment is not None:
+            lines.append(f"Spin-string enrichment from measured energy {self._scalar_text(self.enrichment.measured_energy)}"
+                         f" with {_count(self.enrichment.added, 'additional determinant')} "
+                         f"(trial dimension {self.enrichment.trial_dimension}), "
+                         f"residual {self._scalar_text(self.enrichment.residual)} on the expanded basis")
         return tuple(lines)
 
     def validate_plan(self, plan):
@@ -673,6 +731,13 @@ class QSCIResult(Result):
         nested = self.eigenvalue if self.measured_space is None else self.measured_space.core_energy
         if nested != self.curve[-1].energy:
             raise ValueError("QSCI energy differs from its last nested step")
+        hybrid = plan.method.solver == "measured_space" and plan.method._candidate_rule == "spin_strings"
+        if hybrid != (self.enrichment is not None):
+            raise ValueError("QSCI enrichment record differs from the Plan's candidate and solver choices")
+        if hybrid and (self.measured_space is None
+                       or self.dimension != self.measured_space.admitted + self.enrichment.added
+                       or self.enrichment.added > plan.method.caps[-1]):
+            raise ValueError("QSCI enrichment dimensions differ from the measured space and final cap")
 
     def validate_data(self, data):
         """Check that the run data holds this Result's basis and coefficients, and for supplied counts the energy computed.

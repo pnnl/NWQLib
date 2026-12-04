@@ -1,4 +1,4 @@
-"""Read a QSCI measurement design: the orbitals of its qubits, two mixing windows and optional quartet banks.
+"""Read a QSCI measurement design: the orbitals of its qubits, two mixing windows and optional excitation groups.
 
 A design states how the states that QSCI measures are prepared, so that the
 Hamiltonian and the circuits refer to the same orbitals. It is a mapping, or a
@@ -17,15 +17,15 @@ JSON file holding one, with these keys:
 - ``phase``: one angle per spatial orbital. Between two windows, every
   orbital in both windows gets ``diag(1, 1, 1, exp(i phase))`` on its alpha
   and beta qubits.
-- ``banks`` (optional): quartet banks, each with a ``name``, the ``window``
-  whose sweep `bank_preparations` appends with ``dressed=True`` and
+- ``groups`` (optional): excitation groups, each with a ``name``, the ``window``
+  whose sweep `excitation_preparations` appends with ``dressed=True`` and
   ``blocks`` of ``holes``, ``particles`` and the angle ``theta`` of one
   double excitation of the reference.
 - ``ref_energy_Ha`` (optional): the energy of the reference determinant in
   hartree. When the input unit denotes hartree, `rotated_problem` compares
   this with the reference expectation of the rotated Hamiltonian.
 
-The preparation uses the supplied windows, phases and banks unchanged. Copy
+The preparation uses the supplied windows, phases and groups unchanged. Copy
 this file next to your notebook or script. It needs NWQLib, and building the
 circuits needs Qiskit (``python -m pip install "nwqlib[aer]"``).
 """
@@ -39,7 +39,7 @@ from scipy.linalg import block_diag
 from nwqlib import ActiveSpaceProblem
 from nwqlib.algorithms.qsci import LogicalPreparation
 from nwqlib.algorithms.qsci.integrals import integral_rows, rotate_integrals
-from nwqlib.algorithms.qsci.quartets import bank_operations, window_layers, window_operations
+from nwqlib.algorithms.qsci.quartets import excitation_operations, window_layers, window_operations
 from nwqlib.operators import ingest_fermion
 
 ARMS = ("AB", "AA", "BA", "BB")
@@ -139,17 +139,17 @@ def window_preparations(design, arms=ARMS):
     return tuple(_preparation(f"window_{arm}", window_operations(design, arm)) for arm in arms)
 
 
-def bank_preparations(design, *, dressed=False):
-    """Return one preparation per quartet bank stored in the design, labelled by the bank's name.
+def excitation_preparations(design, *, dressed=False):
+    """Return one preparation per excitation group stored in the design, labelled by the group's name.
 
-    A bank prepares ``cos(theta)|ref> + sin(theta)|x>`` on the four modes of
+    A group prepares ``cos(theta)|ref> + sin(theta)|x>`` on the four modes of
     each of its double excitations x. With ``dressed=True`` one sweep of the
-    bank's window follows, without phases. Banks built from the Hamiltonian
+    group's window follows, without phases. Groups built from the Hamiltonian
     instead of read from a design come from
     `nwqlib.algorithms.qsci.quartet_preparations`.
     """
     n = design["n"]
-    return tuple(_preparation(bank["name"], bank_operations(
-        bank["blocks"], design["ref"], 2 * n,
-        mixing=window_layers(design["path"], design[bank["window"]]) if dressed else None))
-        for bank in design.get("banks", ()))
+    return tuple(_preparation(group["name"], excitation_operations(
+        group["blocks"], design["ref"], 2 * n,
+        mixing=window_layers(design["path"], design[group["window"]]) if dressed else None))
+        for group in design.get("groups", ()))

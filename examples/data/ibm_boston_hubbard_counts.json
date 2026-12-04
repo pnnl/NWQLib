@@ -58,7 +58,7 @@
   ]
  },
  "window_arm": "AB",
- "quartet_banks": 2,
+ "excitation_groups": 2,
  "caps": [
   8,
   16,

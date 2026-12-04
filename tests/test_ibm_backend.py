@@ -63,15 +63,16 @@ def runtime_api(monkeypatch):
     """
     instance = "crn:supplied-instance"
     requests = []
+    jobs = {}
 
     class API:
         _instance = instance
         status = "QUEUED"
         params = None
-        program_id = "executor"
         tags = ()
         reads = 0
         fail_status = False
+        repeat_job_id = False
         container_mode = "dedicated"
         cancel_calls = 0
         fail_cancel = False
@@ -87,9 +88,10 @@ def runtime_api(monkeypatch):
         def program_run(self, **kwargs):
             requests.append(kwargs)
             self.params = kwargs["params"]
-            self.program_id = kwargs["program_id"]
             self.tags = kwargs["job_tags"]
-            return {"id": "original-ibm-job", "backend": "ibm_supplied"}
+            job_id = "original-ibm-job" if len(requests) == 1 or self.repeat_job_id else f"ibm-job-{len(requests)}"
+            jobs[job_id] = kwargs
+            return {"id": job_id, "backend": "ibm_supplied"}
 
         def job_get(self, job_id, **kwargs):
             if self.fail_status:
@@ -97,23 +99,24 @@ def runtime_api(monkeypatch):
             return dict(
                 id=job_id,
                 backend="ibm_supplied",
-                program={"id": self.program_id},
+                program={"id": jobs[job_id]["program_id"]},
                 state={"status": self.status},
-                tags=self.tags,
+                tags=jobs[job_id]["job_tags"],
             )
 
         def session_details(self, session_id):
             return dict(id=session_id, backend_name="ibm_supplied", mode=self.container_mode, state="open")
 
         def job_cancel(self, job_id):
-            assert job_id == "original-ibm-job"
+            assert job_id in jobs
             self.cancel_calls += 1
             if self.fail_cancel:
                 raise ConnectionError("supplied interrupted cancellation")
 
         def job_results(self, job_id):
             self.reads += 1
-            program = executor_program(self.params)
+            # The HTTP transport fixture below injects its request directly.
+            program = executor_program(jobs[job_id]["params"] if job_id in jobs else self.params)
             estimator = program._semantic_role == "estimator_v2"
             data = executor_items(program, self.estimate_outcomes if estimator else counts_outcomes)
             # Reverse the PUBs: a Sampler result lists its items in reverse
@@ -609,6 +612,7 @@ def test_sampled_qpe_distinguishes_cloud_pubs_but_refuses_a_second_read_as_new_d
     from nwqlib.algorithms.qpe import QCELS
     from nwqlib.problems import Eigenproblem
 
+    runtime_api.api.repeat_job_id = True
     runtime_api.backend.configuration().simulator = True
     backend = runtime_api.connection.revise(initial_layout=(0, 1))
     choice = nwqlib.plan(Eigenproblem(A=np.diag([0.2, 0.7])),
@@ -685,6 +689,114 @@ def test_cloud_expectation_keeps_marginal_beta_means_for_two_parities_of_one_pub
 
 def counts_selection():
     return nwqlib.plan(problem(), method=ExpectationMethod(), shots=4, seed=7)
+
+
+def test_static_count_jobs_keep_per_setting_shots_and_results_on_reopen(tmp_path, runtime_api):
+    from nwqlib._prepared_execution import execute_static
+    from nwqlib.evidence.binary import BinaryReadoutMitigation
+
+    method = ExpectationMethod(mitigation=BinaryReadoutMitigation(calibration_shots=8))
+    selected = nwqlib.plan(problem((("X", 1.), ("Z", 1.))), method=method, shots=4, seed=7)
+    directory = tmp_path / "grouped"
+    prepared = nwqlib.prepare(selected, directory=directory, backend=runtime_api.connection)
+    with prepared.run as run:
+        execute_static(selected, run=run, group_counts=True)
+        assert run.trace.jobs == 2 and [event.shots for event in run.trace.events] == [4, 4, 8, 8]
+        assert [len(executor_program(request["params"]).items) for request in runtime_api.requests] == [2, 2]
+
+    runtime_api.api.status = "COMPLETED"
+    with nwqlib.load_run(directory, backend=runtime_api.connection) as run:
+        result = run.wait(timeout=10, poll_interval=0)
+        observed = {}
+        for chunk in result.data.observations.chunks:
+            histogram = chunk.histogram()
+            counts = dict(zip(histogram.index_list(), histogram.weights, strict=True))
+            observed[chunk.experiment] = chunk.job, chunk.chunk, chunk.returned_shots, counts[1]
+        # Both jobs return their PUBs in reverse order. Item zero of each
+        # job returns one 1 in four shots; item one returns three in four.
+        assert observed == {
+            "science_0": ("original-ibm-job", "0", 4, 1),
+            "science_1": ("original-ibm-job", "1", 4, 3),
+            "zero_0": ("ibm-job-2", "0", 8, 2),
+            "one_0": ("ibm-job-2", "1", 8, 6),
+        }
+        assert run.trace.jobs == 2 and len(runtime_api.requests) == 2
+
+
+def test_guided_qsci_groups_shots_and_reopens_original_ibm_jobs(tmp_path, runtime_api):
+    from nwqlib.algorithms import QSCI
+    from nwqlib.operators import ingest_fermion
+
+    pair = ((1, 1), (3, 1), (2, 0), (0, 0))
+    adjoint = tuple((mode, 1 - action) for mode, action in reversed(pair))
+    rows = [(-0.5, pair), (-0.5, adjoint)]
+    for spin in (0, 2):
+        rows.extend([(-1.0, ((spin, 1), (spin, 0))), (1.0, ((spin + 1, 1), (spin + 1, 0))),
+                     (0.2, ((spin, 1), (spin + 1, 0))), (0.2, ((spin + 1, 1), (spin, 0)))])
+    problem = nwqlib.ActiveSpaceProblem(
+        H=ingest_fermion(rows, num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
+        n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="two spatial orbitals", unit="Ha",
+    )
+    method = QSCI(reference=(0, 2))
+    plan = nwqlib.plan(problem, method=method, shots=6)
+    backend = runtime_api.connection.revise(initial_layout=(0, 1, 2, 3))
+    directory = tmp_path / "guided"
+    prepared = nwqlib.prepare(plan, backend=backend, directory=directory, progress=False)
+    with prepared.run as run:
+        nwqlib.submit(prepared)
+        assert len(runtime_api.requests) == run.trace.jobs == 2
+        assert [len(executor_program(request["params"]).items) for request in runtime_api.requests] == [2, 2]
+
+    runtime_api.api.status = "COMPLETED"
+    with nwqlib.load_run(directory, backend=backend) as run:
+        result = run.wait(timeout=10, poll_interval=0)
+        assert len(runtime_api.requests) == 2 and result.pools.returned_shots == 6
+        measured = run.plan.reconstruction.measurement_problem
+        assert run.plan.problem.orbital_basis == problem.orbital_basis != measured.orbital_basis
+        replay = method.analyze_counts(measured, acquisition=result.acquisition)
+        assert replay.eigenvalue == result.eigenvalue and replay.enrichment == result.enrichment
+        assert all(e.shots == 0 for e in replay.data.trace.events)
+        strata = result.acquisition.strata
+        assert [s.shots for s in strata] == [1, 2, 1, 2]
+        # The two one-shot circuits share a job, as do the two two-shot
+        # circuits. Each setting recovers its own PUB even after reopening.
+        locations = [dict(s.provenance) for s in strata]
+        assert [(p["job"], p["chunk"]) for p in locations] == [
+            ("original-ibm-job", "0"), ("ibm-job-2", "0"), ("original-ibm-job", "1"), ("ibm-job-2", "1"),
+        ]
+
+
+def test_qsci_supplied_circuits_share_one_ibm_job_and_keep_their_counts(tmp_path, runtime_api, monkeypatch):
+    import sys
+    from nwqlib.algorithms import QSCI
+    from test_qsci_workflow import _hubbard
+
+    problem = _hubbard()
+    guided = nwqlib.plan(problem, method=QSCI(reference=(0, 2), optimize_orbitals=False), shots=4)
+    circuits = guided.reconstruction.guided_preparations
+    method = QSCI.from_preparations(circuits, reference=(0, 2))
+    plan = nwqlib.plan(problem, method=method, shots=1)
+    outcomes = (0b0101, 0b0110, 0b1001, 0b1010)
+    monkeypatch.setattr(sys.modules[__name__], "counts_outcomes", lambda index, *args: outcomes[index])
+
+    backend = runtime_api.connection.revise(initial_layout=(0, 1, 2, 3))
+    directory = tmp_path / "supplied"
+    prepared = nwqlib.prepare(plan, directory=directory, backend=backend, progress=False)
+    with prepared.run:
+        nwqlib.submit(prepared)
+    runtime_api.api.status = "COMPLETED"
+    with nwqlib.load_run(directory, backend=backend) as run:
+        result = run.wait(timeout=10, poll_interval=0)
+        assert [len(executor_program(r["params"]).items) for r in runtime_api.requests] == [4]
+        assert result.pools.returned_shots == 4
+        counts = result.acquisition
+        for i, (stratum, setting, outcome) in enumerate(zip(
+                counts.strata, guided.reconstruction.settings, outcomes, strict=True)):
+            assert (stratum.setting, stratum.preparation) == (setting.experiment, setting.identity)
+            provenance = dict(stratum.provenance)
+            assert (provenance["job"], provenance["chunk"]) == ("original-ibm-job", str(i))
+            words, weights = counts.outcomes(i)
+            assert (words.tolist(), weights.tolist()) == ([[outcome]], [1])
 
 
 def estimate_selection(coefficient=1.0, state=None):

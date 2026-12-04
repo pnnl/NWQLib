@@ -29,7 +29,7 @@ from ibm_hardware_data import (REFERENCE_DETERMINANT_ENERGY_HA, SECTOR_GROUND_EN
 problem, measured_rule = boston_hubbard()                      # 8-site Hubbard chain on 16 qubits
 counts, recorded = read_boston_counts(problem.orbital_basis)   # the device's counts, as returned, and the run's metadata
 
-## NWQLib: analyze the recorded counts with the measured rule and the spin-string rule, on this computer
+## NWQLib: use the recorded nested solver to compare measured and spin-string candidates on the same counts
 spin_string_rule = measured_rule.revise(candidates="spin_strings")
 measured = measured_rule.analyze_counts(problem, acquisition=counts)          # on this computer
 spin_strings = spin_string_rule.analyze_counts(problem, acquisition=counts)   # the same counts again
@@ -149,11 +149,9 @@ def run_status(run, *, planned=None, show_folder=True):
     if run.result is not None:
         print("  The Run is complete and holds its Result.")
     elif planned is None:
-        print("  The Run has no Result yet. Continuing reads the known jobs and sends what the Method still needs, "
-              "as new jobs within the Run's limits.")
+        print("  Continuing checks the submitted jobs. The Method can request further circuits within the Run's limits.")
     elif sent < planned:
-        print(f"  Continuing this Run sends the {planned - sent} unsent circuit(s) as new jobs, within the Run's "
-              f"limits, each setting when the one before has returned.")
+        print(f"  Circuits still to submit: {planned - sent}. Continuing submits the remaining work within the Run's limits.")
     else:
         print("  Every circuit of the Plan has been sent. Continuing reads the existing jobs and sends no new one.")
 
@@ -176,7 +174,7 @@ def show_energy_curve(thetas, energies, chosen, chosen_energy):
 #
 # **What did the device return, and which determinants did each rule select?** This section reads the recorded counts and contacts nothing.
 #
-# Each setting is one prepared circuit that ran as one IBM Sampler job of 2,000 shots. Classical bit $k$ of a shot reports the occupation of mode $k$, alpha orbital $k$ for $k<8$ and beta orbital $k-8$ otherwise, in the chain's Hückel orbitals.
+# Each setting is one prepared circuit that ran as one IBM Sampler job of 2,000 shots. Classical bit $k$ of a shot reports the occupation of mode $k$, alpha orbital $k$ for $k<8$ and beta orbital $k-8$ otherwise, in the chain's Hückel orbitals. The preparation names recorded with the counts identify the two excitation groups and the AB window in that order.
 #
 # The two rules admit these determinants:
 #
@@ -201,7 +199,7 @@ show_table(rule_rows(measured, spin_strings, SECTOR_GROUND_ENERGY_HA),
            ("Recorded counts, analyzed here", "Measured rule, including spin partners", "Spin-string rule"), digits=5)
 
 # %% [markdown]
-# The two [quartet banks](../docs/algorithms/qsci.md#quartet-banks) and the [window ordering](../docs/algorithms/qsci.md#two-window-orbital-mixing) `window_AB` are particle-preserving circuits, so without noise every shot would hold two electrons of each spin. The shots counted above that hold another number show that the device departed from the ideal circuits.
+# Starting from the specified reference, the two [excitation groups](../docs/algorithms/qsci.md#double-excitation-groups) and the [window ordering](../docs/algorithms/qsci.md#two-window-orbital-mixing) `window_AB` ideally give two electrons of each spin in every shot. The shots counted above that hold another number show that the device departed from the ideal circuits.
 #
 # Each energy is the lowest eigenvalue of the Hermitian Hamiltonian on its 32 determinants, so it lies at or above the exact energy, and lower is closer. The spin-string rule gives the lower energy for these counts, which does not rank the two rules for other preparations, devices or samples.
 #
@@ -545,24 +543,26 @@ print(f"<Z> = {my_result.value:.4f} from {my_shots:,} shots on Aer, exact cos(2 
 #
 # **What does a live run send, and what can it cost?** Choose at most one example for each run folder. Your usage depends on your device, queue and IBM pricing plan, so the recorded values below describe those runs and are not a quote.
 #
-# - `LIVE = "sampler"` runs the Plan of Section 2, whose 3 settings each run as one Sampler job of 2,000 shots, sent one after another as the job before returns. On `ibm_boston` on 1 December 2026 it used 3 jobs and 0.111 IBM resource units and gave the energies of Section 1.
+# - `LIVE = "sampler"` submits all three circuits from Section 2 in one Sampler job because each requests 2,000 shots (6,000 total). Each circuit returns its own counts. The counts analyzed in Section 1 came from three jobs on `ibm_boston` on 1 December 2026, which used 0.111 IBM resource units in total.
 # - `LIVE = "estimator"` sends `dimer_plan` of Section 3, the two-site energy at `dimer_theta`, as one Estimator job at precision 0.05. It uses IBM's resilience level 0, so no error mitigation. On `ibm_fez` on 1 December 2026 it used 1 job and 0.0336 IBM resource units and gave the value of Section 3.
 #
 #   NWQLib counts no raw shots for it, so `max_total_shots` does not limit it. The one-circuit limit and `max_execution_time` do.
 # - `LIVE = "my_plan"` sends `my_plan`, your own problem from Section 4, which a run from the top defines before it reaches the live cells.
+#
+# The table describes the Sampler and Estimator examples. For `my_plan`, the Method determines which circuits can be submitted together and whether later circuits depend on earlier results.
 #
 # | Step | Call | Contacts IBM | Starts a job |
 # | --- | --- | --- | --- |
 # | Connection | `IBMRuntimeBackend(...)` | No, and it reads no key | No |
 # | Plan and estimate | `nwqlib.plan`, `nwqlib.estimate` | No | No |
 # | Prepare | `nwqlib.prepare(..., directory=RUN_DIR)` | Yes. It reads your account, opens the device, compiles the first setting on this computer and saves it | No |
-# | Submit | `nwqlib.submit(prepared)` | Sends the first setting and returns once IBM has acknowledged its job | Yes, one |
+# | Submit | `nwqlib.submit(prepared)` | Sends all three Sampler circuits together, or the single Estimator circuit | Yes, one |
 # | Reopen | `nwqlib.load_run(RUN_DIR, backend=...)` | No | No |
-# | Continue | `run.wait(timeout=...)` or `run.resume()` | Reads the known jobs and, when one has finished and settings remain, compiles and sends the next | One for each unsent setting |
+# | Continue after submission | `run.wait(timeout=...)` or `run.resume()` | Checks the submitted job and reads its results when ready | No |
 #
-# A job waits in IBM's queue until the device runs it. At its timeout `run.wait` raises `TimeoutError` and leaves the job queued and the Run saved. The cell that continues the Run catches the error and says that the Run is still waiting. Running that cell again later, also on another day, continues the same Run.
+# If the job is still queued or running after `WAIT_SECONDS`, `run.wait` raises `TimeoutError` and the cell prints its status. Run that cell again later to collect the same job from the saved Run.
 #
-# `MAX_EXECUTION_TIME` sets IBM's `max_execution_time` option, the execution time in seconds after which IBM cancels a job. The Run's limits restrict the circuits and shots that the Run sends in total.
+# `MAX_EXECUTION_TIME` sets IBM's execution time limit per job. For the Sampler, the example's 20-second limit covers all three circuits together. The recorded three-job run did not measure how long the grouped job takes. The Run's limits restrict the circuits and shots that the Run sends in total.
 
 # %%
 ## Setup: choose a workflow, IBM account, device and execution limits
@@ -571,7 +571,7 @@ DEVICE = "YOUR-IBM-DEVICE"              # placeholder: a device your instance ca
 INSTANCE = "YOUR-FULL-INSTANCE-CRN"     # placeholder: the full CRN, starting with crn:v1:
 ACCOUNT_NAME = "YOUR-SAVED-PROFILE"     # placeholder: your saved profile, or None for NWQLIB_IBM_RUNTIME_TOKEN
 RUN_DIR = Path.home() / "nwqlib-runs" / f"ibm-{LIVE}"   # keep it, so that the next run of this cell finds the Run here
-MAX_EXECUTION_TIME = 20                 # seconds of execution after which IBM stops each job
+MAX_EXECUTION_TIME = 20                 # seconds per IBM job, shared by all circuits in that job
 WAIT_SECONDS = 900                      # how long the cell that continues the Run waits before it returns
 
 # %% [markdown]
@@ -645,14 +645,14 @@ else:
                               "as it is. The folder cannot show whether an earlier attempt sent a job, so check your "
                               "job list at IBM before you start new work in another RUN_DIR.")
     else:
-        # Prepare the Plan into RUN_DIR and send its first setting.
+        # Save the Run before submitting to IBM.
         prepared = nwqlib.prepare(live_plan, backend=backend, directory=RUN_DIR, limits=live_limits)
         with prepared.run as live_run:
-            nwqlib.submit(prepared)   # sends the first setting to IBM: billed
+            nwqlib.submit(prepared)   # starts paid execution on IBM
             run_status(live_run, planned=live_circuits)
 
 # %% [markdown]
-# The next cell reopens the same Run and waits for it. It sends the settings that are still unsent, each when the one before has returned, and never sends a setting again whose job is known or whose submission may have reached IBM. Run it again until the Result is saved.
+# The next cell reopens the Run, reads the submitted job and saves its Result. If the wait times out, run the cell again to check the same job. If the kernel stopped before submission, continuing can submit the pending work.
 
 # %%
 ## NWQLib: continue the live Run, wait for it, and save and report its Result
@@ -701,14 +701,14 @@ else:
 # %% [markdown]
 # ## 7. Interruptions, reopening and what can cost money
 #
-# **Where does each interruption leave the Run, and what brings it back?** Every case keeps the folder, and none submits a replacement for a job that may have run. Only sending a setting for the first time starts a job.
+# **Where does each interruption leave the Run, and what brings it back?** The saved folder identifies the jobs that continuing the Run can collect. Continuing starts a job only for work that has yet to be submitted.
 #
 # | Situation | What the folder holds | Way back | New job |
 # | --- | --- | --- | --- |
 # | `prepare` failed, for example on a wrong profile name or device | A Run with nothing sent | Correct the values and use a new `RUN_DIR`, because the folder keeps the configuration it was created with | No |
-# | The kernel stopped after `prepare`, before `submit` | A Run whose first setting is prepared and unsent | Rebuild the Plans as Section 6 describes after a kernel restart, then run the two live cells again. The first reopens it, and the second sends the first setting | Yes, the first setting, for the first time |
+# | The kernel stopped after `prepare`, before `submit` | A Run whose first setting is prepared and unsent | Rebuild the Plans as Section 6 describes, then run both live cells. The first reopens the Run and the second submits the pending work | One job for the three Sampler circuits, or one for the Estimator circuit |
 # | `submit` was interrupted after sending | A submission whose job ID may be missing | Continue. NWQLib asks IBM for the job by the tag it carries and never sends it again. See the note below the table | No |
-# | `wait` reached its timeout | Queued or running jobs | Run the cell that continues the Run again later | Only unsent settings |
+# | `wait` reached its timeout after submission | A queued or running job | Run the cell that continues the Run again later to collect that job | No for the Sampler and Estimator examples |
 # | A job failed or was cancelled | The failure, its counted work and any completed settings | `RunFailed` reports it. Running the Plan again needs a new `RUN_DIR` | Only in that new Run |
 # | `RUN_DIR` exists but holds no Run | Another folder, or a Run whose creation stopped before saving it | Both live cells stop before contacting IBM and leave the folder as it is. The folder cannot show whether an earlier attempt sent a job, so check your job list at IBM, then choose another `RUN_DIR` | Not from these cells |
 # | `RUN_DIR` holds a Run of another Plan, for example after `LIVE` changed | That Run with its own Plan | Both live cells stop before sending anything. Restore the values it was started with, or choose a new `RUN_DIR` | No |
@@ -718,7 +718,7 @@ else:
 #
 # **`submit` interrupted after sending.** If IBM finds no job with the submission's tag, the submission stays uncertain, so check your job list at IBM before you start a new Run.
 #
-# [Continue an interrupted run](../docs/run_archives.md) describes these rules for every backend. [IBM Runtime](../docs/ibm.md) describes retries and cancellation. The cell below shows on Aer that a Run prepared and closed before `submit` reopens with nothing sent, and that a folder without a Run is refused.
+# [Continue an interrupted run](../docs/run_archives.md) describes these rules for every backend. [IBM Runtime](../docs/ibm.md) describes retries and cancellation. The saved output below is from the local Aer rehearsal. It shows a Run reopened before submission, with all three circuits still unsent, and the error from opening a folder without a Run.
 
 # %%
 ## NWQLib: prepare a Run on Aer and close it before submit, as a stopped kernel would

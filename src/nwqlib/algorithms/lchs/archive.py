@@ -21,7 +21,7 @@ from .method import LCHS
 from .primary_records import LCHSReconstruction
 
 # Layout of the saved LCHS manifest: Method, Plan, Problem, output, native data and selected blocks.
-FORMAT = "lchs/12"
+FORMAT = "lchs/13"
 
 
 _RECORD_MODULES = {name: "nwqlib." + module for module, names in (

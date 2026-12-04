@@ -55,15 +55,6 @@ MEASURED, PARTNER, POLICY_EXTRA, REFERENCE = 0, 1, 2, 3
 DIRECT, INFERRED, REPAIRED, RECOMBINED = 1, 2, 4, 8
 
 
-def solver_supports(candidates, solver):
-    """Return whether ``solver`` applies to ``candidates``.
-
-    The measured-space correction needs an explicitly enumerable admitted
-    set, which the spin-string policy does not form.
-    """
-    return solver == "nested" or candidates == "measured"
-
-
 @dataclass(frozen=True)
 class Reduction:
     """Result of `reduce_counts`. Label arrays are canonical (see `kernels`).
@@ -110,6 +101,7 @@ class Reduction:
     core_stop_reason: str
     string_applications: int
     measured_space: dict | None = field(default=None)
+    enrichment: dict | None = None
 
 
 def _halves(labels, m):
@@ -158,7 +150,7 @@ def _spin_partner_decision(skew, requested, spin_orbitals, n_alpha, n_beta, hart
 
 def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candidates, spin_partners, spin_orbitals,
                   exchange_skew, caps, hartree, half_source=None, prior=None, recovery_seed=None, solver="nested",
-                  max_bytes=None):
+                  max_bytes=None, exact_hermitian=False):
     """Reduce pooled occupation counts to a selected-configuration energy under one candidate policy.
 
     ``labels`` are distinct canonical outcome labels of every sector,
@@ -189,7 +181,8 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     half sets closed under F, ``A = B = A | B``.
 
     ``caps`` is the nested ACI schedule. With ``solver="measured_space"`` it is
-    the core schedule, and the correction then runs on the admitted set.
+    the core schedule on the measured set. For spin-string candidates a
+    final Ritz solve joins the corrected vector to coupled products.
 
     Raises:
         ValueError: For an invalid choice, a spin-partner request that cannot
@@ -211,8 +204,6 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
             raise ValueError("half_source='recovered' needs both an occupation prior and recovery_seed, and only it uses them")
     if hartree is not None and not (np.isfinite(hartree) and hartree > 0):
         raise ValueError("hartree must be a finite positive value of one hartree in the Problem's energy unit, or None")
-    if not solver_supports(candidates, solver):
-        raise ValueError("the measured-space correction needs candidates='measured', whose admitted set is explicit")
     if solver == "measured_space" and hartree is None:
         raise ValueError("the measured-space stop is 1e-4 hartree and the Problem's energy unit has no hartree conversion")
     m = action.m
@@ -231,10 +222,11 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     partners = np.setdiff1d(_partner(measured, m), measured) if partners_on else measured[:0]
     recovery, corrected = None, None
     admitted, alpha_strings, beta_strings = None, None, None
-    if candidates == "measured":
+    if candidates == "measured" or solver == "measured_space":
         admitted = np.union1d(np.union1d(measured, partners), reference)
-        admit = SortedAdmission(admitted)
-    else:
+        measured_rule = SortedAdmission(admitted)
+        admit = measured_rule
+    if candidates == "spin_strings":
         if half_source == "individual":
             alpha_strings, beta_strings = alpha[alpha_valid], beta[beta_valid]
         elif half_source == "joint":
@@ -250,13 +242,33 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
             alpha_strings = beta_strings = np.union1d(alpha_strings, beta_strings)
         admit = ProductAdmission(alpha_strings, beta_strings, m)
     eligible_dimension = admit.size
-    core = nested_aci(action, reference[0], caps, admit=admit, max_bytes=max_bytes)
-    correction = None
+    hybrid = candidates == "spin_strings" and solver == "measured_space"
+    core = nested_aci(action, reference[0], caps, admit=measured_rule if hybrid else admit,
+                      max_bytes=max_bytes)
+    correction = enrichment = None
     selected, coefficients, energy = core.states, core.vector, core.energy
+    stop = core.stop_reason
+    applications = core.string_applications
     if solver == "measured_space":
+        skew_tol = SKEW_TOL_HARTREE * hartree
         correction = measured_space(action, admitted, core, reference[0], residual_tol=RESIDUAL_TOL_HARTREE * hartree,
-                                    skew_tol=SKEW_TOL_HARTREE * hartree, max_bytes=max_bytes)
-        selected, coefficients, energy = correction.pop("labels"), correction.pop("vector"), correction["energy"]
+                                    skew_tol=skew_tol, max_bytes=max_bytes, keep_residual=hybrid)
+        stop = correction["stop_reason"]
+        applications += correction["string_applications"]
+        final = correction
+        if hybrid:
+            from .kernels import enrich_frontier
+            final = enrich_frontier(action, admitted, core, correction, admit, caps[-1], max_bytes, skew_tol,
+                                    exact_hermitian=exact_hermitian)
+            enrichment = dict(added=final["added"], residual=final["residual"], measured_energy=correction["energy"],
+                              measured_stop_reason=stop)
+            applications += final["string_applications"]
+            if final["added"]:
+                stop = "frontier_enriched"
+        selected, coefficients, energy = final["labels"], final["vector"], final["energy"]
+        correction.pop("labels")
+        correction.pop("vector")
+        correction.pop("residual_vector", None)
     position, observed = _positions_in(labels, selected)
     # Index only the observed positions: with no returned outcomes the
     # counts array is empty and every primary label has measured count zero.
@@ -280,11 +292,10 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
         returned_shots=int(counts.sum()), in_sector_shots=int(counts[valid].sum()), returned_distinct=len(labels),
         measured=measured, partners=partners, admitted=admitted, alpha_strings=alpha_strings,
         beta_strings=beta_strings, eligible_dimension=eligible_dimension, recovery=recovery, curve=core.curve,
-        steps=core.steps, stop_reason=core.stop_reason if correction is None else correction["stop_reason"],
+        steps=core.steps, stop_reason=stop,
         selected=selected, coefficients=coefficients, energy=energy,
         raw_counts=raw_counts, membership=membership,
         membership_counts={name: int(np.count_nonzero(membership == code)) for code, name in names.items()},
         flags=flags, core_selected=core.states, core_coefficients=core.vector, core_energy=core.energy,
         core_stop_reason=core.stop_reason,
-        string_applications=core.string_applications + (0 if correction is None else correction["string_applications"]),
-        measured_space=correction)
+        string_applications=applications, measured_space=correction, enrichment=enrichment)

@@ -84,7 +84,8 @@ def test_problem_normal_orders_its_strings_and_refuses_non_hermitian_or_spin_cha
 def test_counts_select_the_exact_two_site_energy_and_reopen_in_a_fresh_process(tmp_path):
     problem = _hubbard()
     counts = _counts()
-    result = QSCI(reference=(0, 2), caps=(1, 2, 4)).analyze_counts(problem, acquisition=counts)
+    result = QSCI(reference=(0, 2), caps=(1, 2, 4), candidates="measured", solver="nested").analyze_counts(
+        problem, acquisition=counts)
     # Cap 1 keeps the reference |a0 b0>, whose energy is U.
     assert result.curve[0].dimension == 1 and result.curve[0].energy == pytest.approx(U, abs=1e-14)
     # The four sector determinants span the sector; 1e-12 covers the 4x4 eigensolve rounding.
@@ -121,7 +122,7 @@ def test_live_counts_export_and_a_second_rule_reuse_them_without_new_measurement
     caller.h(2)
     caller.cx(2, 3)
     caller.x(3)
-    method = QSCI(reference=(0, 2), caps=(1, 2, 4), preparations=(library, caller))
+    method = QSCI.from_preparations((library, caller), reference=(0, 2), caps=(1, 2, 4))
     live = solve(problem, method=method, shots=64, seed=11)
     acquisition = live.acquisition
     assert [s.preparation for s in acquisition.strata] == [p.reference.identity for p in method.preparations]
@@ -135,14 +136,15 @@ def test_live_counts_export_and_a_second_rule_reuse_them_without_new_measurement
     returned = dict(zip(live.determinants, live.returned_counts.tolist()))
     assert returned[10] == 64 and returned[5] + returned[9] == 64 and set(returned) == {5, 6, 9, 10}
 
-    same = method.analyze_counts(problem, acquisition=acquisition)
-    fields = ("eigenvalue", "dimension", "curve", "pools", "spin_partners", "stop_reason")
+    same = QSCI(reference=(0, 2), caps=(1, 2, 4)).analyze_counts(problem, acquisition=acquisition)
+    fields = ("eigenvalue", "dimension", "curve", "pools", "spin_partners", "stop_reason", "enrichment")
+    assert live.enrichment is not None and live.measured_space is not None
     assert all(getattr(same, name) == getattr(live, name) for name in fields)
     arrays = ("determinant_words", "coefficients", "membership")
     assert all(np.array_equal(getattr(same, name), getattr(live, name)) for name in arrays)
     assert same.plan.content_id != live.plan.content_id
 
-    other = method.revise(candidates="spin_strings", spin_partners="off").analyze_counts(
+    other = method.revise(candidates="measured", spin_partners="off").analyze_counts(
         problem, acquisition=acquisition)
     assert other.plan.content_id not in (same.plan.content_id, live.plan.content_id)
     for result in (same, other):
@@ -169,7 +171,7 @@ def test_counts_collected_out_of_plan_order_export_in_plan_order_with_their_own_
     # reverse order, and the Run is closed and reopened.
     problem = _hubbard()
     states = (ingest_occupation((1, 0, 1, 0), num_qubits=4), ingest_occupation((0, 1, 1, 0), num_qubits=4))
-    method = QSCI(reference=(0, 2), caps=(1, 2), preparations=states)
+    method = QSCI.from_preparations(states, reference=(0, 2), caps=(1, 2), candidates="measured")
     plan = nwqlib.plan(problem, method=method, shots=4, seed=5)
     with Run(plan, directory=tmp_path / "run", progress=False) as run:
         chunks = [submit_experiment(prepare_experiment(plan.resolve(e.name), run=run), run=run)
@@ -194,11 +196,77 @@ def test_counts_collected_out_of_plan_order_export_in_plan_order_with_their_own_
     assert submissions == 2
 
 
+@pytest.mark.parametrize("skew", [0.0, 7e-10])
+def test_spin_string_enrichment_matches_contracted_complex_matrix_and_reopens(skew, tmp_path):
+    # In the one-alpha, one-beta sector, a†_a a†_b a_d a_c is |ab><cd|.
+    modes = [(0, 2), (1, 2), (0, 3), (1, 3)]
+    lower = np.array([[0, 0, 0, 0], [.4j, 0, 0, 0], [.5, -.33j, 0, 0],
+                      [.41 + .23j, -.7, .15j, 0]], dtype=complex)
+    H = lower + lower.conj().T + np.diag([0., .8, .63, .74])
+    H[0, 2] += 1j * skew
+    rows = [(H[i, j], ((a, 1), (b, 1), (d, 0), (c, 0)))
+            for i, (a, b) in enumerate(modes) for j, (c, d) in enumerate(modes) if H[i, j]]
+    problem = _hubbard(H=ingest_fermion(rows, num_modes=4), hermitian_tol=1e-9)
+    counts = _counts(table={"0101": 70, "1010": 30})
+    method = QSCI(reference=(0, 2), caps=(2,), candidates="measured", spin_partners="off")
+    measured = method.analyze_counts(problem, acquisition=counts)
+    result = method.revise(candidates="spin_strings").analyze_counts(problem, acquisition=counts)
+    assert measured.determinants == [5, 10] and result.determinants == [5, 6, 9, 10]
+    # Keep the independent ground vector on {5, 10} and the two coordinate vectors on {6, 9}.
+    U = np.eye(4, dtype=complex)[:, [0, 1, 2]]
+    U[[0, 3], 0] = np.linalg.eigh(H[np.ix_([0, 3], [0, 3])])[1][:, 0]
+    energies, vectors = np.linalg.eigh(U.conj().T @ ((H + H.conj().T) / 2) @ U)
+    expected = U @ vectors[:, 0]
+    assert result.eigenvalue == pytest.approx(energies[0], rel=0, abs=2e-14)
+    assert abs(np.vdot(expected, result.coefficients)) == pytest.approx(1., abs=2e-14, rel=0)
+    residual = np.linalg.norm(H @ result.coefficients - result.eigenvalue * result.coefficients)
+    assert result.enrichment.residual == pytest.approx(residual, abs=2e-14, rel=0)
+    assert result.enrichment.added == 2 and result.enrichment.measured_energy == measured.eigenvalue
+    assert result.measured_space == measured.measured_space
+    assert result.returned_counts.tolist() == [70, 0, 0, 30]
+    assert result.origins.tolist() == [17, 8, 8, 1]
+    assert result.stop_reason == "frontier_enriched" and result.string_applications <= result.plan.reconstruction.string_applications
+    assert all(event.shots == 0 for event in result.data.trace.events)
+    reopened = load_result(result.save(tmp_path / "enriched"))
+    assert reopened.enrichment == reopened.analyze().enrichment == result.enrichment
+    np.testing.assert_array_equal(reopened.coefficients, result.coefficients)
+
+
+def test_recovered_frontier_preserves_measured_solution_when_all_products_were_measured():
+    problem, counts = _hubbard(), _counts()
+    rule = SpinStrings(halves="recovered", prior=((.5, .5), (.5, .5)), seed=1)
+    method = QSCI(reference=(0, 2), candidates="measured", caps=(2,))
+    original = method.analyze_counts(problem, acquisition=counts)
+    result = method.revise(candidates=rule).analyze_counts(problem, acquisition=counts)
+    assert result.enrichment.added == 0 and result.recovery.seed == 1
+    assert result.enrichment.measured_stop_reason == original.stop_reason == result.stop_reason
+    assert result.eigenvalue == original.eigenvalue and result.enrichment.residual == original.measured_space.residual
+    np.testing.assert_array_equal(result.coefficients, original.coefficients)
+    with pytest.raises(ValueError, match="measurement orbitals.*optimize_orbitals=False"):
+        nwqlib.plan(problem, method=QSCI(reference=(0, 2), candidates=rule), shots=4)
+
+
+def test_guided_default_enriches_the_same_counts_as_the_measured_option():
+    problem = _hubbard()
+    counts = _counts(table={"0101": 70, "1010": 30})
+    default = nwqlib.plan(problem, method=QSCI(reference=(0, 2), optimize_orbitals=False), shots=100)
+    measured = nwqlib.plan(problem, method=default.method.revise(candidates="measured"), shots=100)
+    assert default.reconstruction.guided_preparations == measured.reconstruction.guided_preparations
+    before = measured.method.analyze_counts(problem, acquisition=counts)
+    after = default.method.analyze_counts(problem, acquisition=counts)
+    # Both observed determinants have energy U and no mutual hopping.
+    # The reference couples to the symmetric pair of split-site products with amplitude sqrt(2)*t.
+    expected = (U - np.hypot(U, 2 * np.sqrt(2) * T)) / 2
+    assert before.enrichment is None and before.eigenvalue == U
+    assert after.eigenvalue == pytest.approx(expected, abs=1e-12, rel=0)
+    assert after.enrichment.added == 2 and after.enrichment.measured_energy == before.eigenvalue
+
+
 def test_measured_space_reports_the_corrected_vector_and_keeps_the_core_apart():
     # Core cap 1 is the reference alone (energy U); the correction searches all
     # four measured determinants, so its Rayleigh quotient lies in [EXACT, U) when
     # the first direction lowers the energy, and the core stays U.
-    result = QSCI(reference=(0, 2), caps=(1,), solver="measured_space").analyze_counts(
+    result = QSCI(reference=(0, 2), caps=(1,), candidates="measured").analyze_counts(
         _hubbard(), acquisition=_counts())
     space = result.measured_space
     assert space.core_energy == pytest.approx(U, abs=1e-14) and result.curve[-1].energy == space.core_energy
@@ -248,17 +316,17 @@ def test_spin_partners_and_the_measured_space_stop_follow_the_value_of_one_hartr
     assert (result.spin_partners.requested, result.spin_partners.realized) == ("if_verified", "off")
     assert result.spin_partners.reason and result.pools.spin_partners == 0
     # The Hubbard H is exactly unchanged by exchanging the spins, so partners need no hartree value.
-    exact = QSCI(reference=(0, 2), caps=(2,), spin_partners="on").analyze_counts(_hubbard(unit=None),
-                                                                                acquisition=_counts())
+    nested = QSCI(reference=(0, 2), caps=(2,), candidates="measured", solver="nested")
+    exact = nested.revise(spin_partners="on").analyze_counts(_hubbard(unit=None), acquisition=_counts())
     assert (exact.spin_partners.realized, exact.spin_partners.skew, exact.spin_partners.tolerance) == ("on", 0, None)
     # An alpha-only term of 1e-12 breaks the exchange symmetry below 1e-9 hartree: without the value of
     # one hartree only exact invariance counts, with it the allowance 1e-9 * u admits the partners.
     skewed = _hubbard(unit="custom energy", extra=[(1e-12, ((0, 1), (0, 0)))])
     with pytest.raises(ApplicabilityError, match="hartree_in_unit"):
-        QSCI(reference=(0, 2), caps=(2,), spin_partners="on").analyze_counts(skewed, acquisition=_counts())
-    unknown = QSCI(reference=(0, 2), caps=(2,)).analyze_counts(skewed, acquisition=_counts())
+        nested.revise(spin_partners="on").analyze_counts(skewed, acquisition=_counts())
+    unknown = nested.analyze_counts(skewed, acquisition=_counts())
     assert unknown.spin_partners.realized == "off" and unknown.spin_partners.skew == pytest.approx(1e-12, abs=1e-24)
-    stated = QSCI(reference=(0, 2), caps=(2,), hartree_in_unit=1.0).analyze_counts(skewed, acquisition=_counts())
+    stated = nested.revise(hartree_in_unit=1.0).analyze_counts(skewed, acquisition=_counts())
     assert stated.spin_partners.realized == "on" and stated.spin_partners.tolerance == 1e-9
     with pytest.raises(ApplicabilityError, match="hartree_in_unit"):
         QSCI(reference=(0, 2), caps=(1,), solver="measured_space").analyze_counts(_hubbard(unit=None),
@@ -270,9 +338,9 @@ def test_spin_partners_and_the_measured_space_stop_follow_the_value_of_one_hartr
     alpha_only = _hubbard(H=ingest_fermion([(1.0, ((0, 1), (0, 0)))], num_modes=4))
     occupation = ingest_occupation((1, 0, 1, 0), num_qubits=4)
     with pytest.raises(ApplicabilityError, match="above 1e-09"):
-        nwqlib.plan(alpha_only, method=QSCI(reference=(0, 2), preparations=(occupation,), caps=(1,),
-                                            spin_partners="on"), shots=8)
-    assert nwqlib.plan(alpha_only, method=QSCI(reference=(0, 2), preparations=(occupation,), caps=(1,)), shots=8)
+        nwqlib.plan(alpha_only, method=QSCI.from_preparations((occupation,), reference=(0, 2), caps=(1,),
+                                                             spin_partners="on"), shots=8)
+    assert nwqlib.plan(alpha_only, method=QSCI.from_preparations((occupation,), reference=(0, 2), caps=(1,)), shots=8)
 
 
 def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_written_in():
@@ -288,17 +356,18 @@ def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_wri
                  "contraction": [row for a, b in ((0, 2), (1, 3))
                                  for row in ((U, ((b, 1), (b, 0))), (-U, ((a, 0), (a, 1), (b, 1), (b, 0))))]}
     dimer = _counts(table={"0101": 60, "0110": 40}, basis="dimer")
+    measured = QSCI(reference=(0, 2), caps=(1, 2, 4), candidates="measured", solver="nested")
     for name, onsite in spellings.items():
         problem = _hubbard(H=ingest_fermion(hops + onsite, num_modes=4), orbital_basis="dimer")
-        result = QSCI(reference=(0, 2), caps=(1, 2, 4)).analyze_counts(problem, acquisition=dimer)
+        result = measured.analyze_counts(problem, acquisition=dimer)
         assert result.eigenvalue == pytest.approx(1 - np.sqrt(3), abs=1e-12), name
         assert result.determinants == [5, 6, 9] and (result.spin_partners.realized, result.spin_partners.skew) == (
             "on", 0), name
         # Exact invariance needs no value of one hartree, and "off" keeps the measured determinants alone.
         bare = problem.revise(unit=None)
-        assert QSCI(reference=(0, 2), caps=(1, 2, 4), spin_partners="on").analyze_counts(
+        assert measured.revise(spin_partners="on").analyze_counts(
             bare, acquisition=dimer).determinants == [5, 6, 9]
-        off = QSCI(reference=(0, 2), caps=(1, 2, 4), spin_partners="off").analyze_counts(bare, acquisition=dimer)
+        off = measured.revise(spin_partners="off").analyze_counts(bare, acquisition=dimer)
         assert off.determinants == [5, 6] and off.eigenvalue == pytest.approx(1 - np.sqrt(2), abs=1e-12)
     # The exchange pairs alpha_modes[k] with beta_modes[k]. Energy e on both spin orbitals of site 0, with
     # e (1 - a_2 a+_2) for the beta one, is unchanged when beta_modes = (2, 3) pairs mode 0 with 2, and changes by e
@@ -318,7 +387,7 @@ def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_wri
                                                                      acquisition=_counts()).spin_partners
             assert (check.skew, check.tolerance, check.realized) == (d, 1e-9, realized)
             with pytest.raises(ApplicabilityError, match="hartree_in_unit"):
-                QSCI(reference=(0, 2), caps=(2,), spin_partners="on").analyze_counts(
+                measured.revise(spin_partners="on").analyze_counts(
                     _hubbard(extra=extra, unit=None), acquisition=_counts())
 
 
@@ -326,7 +395,7 @@ def test_scaling_h_and_the_hartree_value_together_scales_every_energy_and_keeps_
     # Under H' = aH with u' = a u every energy, gap and residual scales by a, so the two-state ranking,
     # the hartree-stated allowances and the correction's stop are the same decisions.
     a = 27.0
-    method = QSCI(reference=(0, 2), caps=(1,), solver="measured_space")
+    method = QSCI(reference=(0, 2), caps=(1,), candidates="measured")
     base = method.analyze_counts(_hubbard(), acquisition=_counts())
     scaled = method.revise(hartree_in_unit=a).analyze_counts(_hubbard(scale=a, unit="custom energy"),
                                                             acquisition=_counts())
@@ -343,15 +412,17 @@ def test_plan_counts_known_preparation_gates_and_other_eigen_methods_are_inappli
     occupation = ingest_occupation((1, 0, 1, 0), num_qubits=4)
     caller = QuantumCircuit(4)
     caller.x([0, 2])
-    known = estimate(nwqlib.plan(problem, method=QSCI(reference=(0, 2), preparations=(occupation,)), shots=100))
-    unknown = estimate(nwqlib.plan(problem, method=QSCI(reference=(0, 2), preparations=(caller,)), shots=100))
+    occupation_method = QSCI.from_preparations((occupation,), reference=(0, 2))
+    caller_method = QSCI.from_preparations((caller,), reference=(0, 2))
+    known = estimate(nwqlib.plan(problem, method=occupation_method, shots=100))
+    unknown = estimate(nwqlib.plan(problem, method=caller_method, shots=100))
     # Two X gates per shot on the library occupation state; a caller's circuit has no cost rule.
     assert known.quantity("single_qubit").fact.value.numerator == 2 * 100
     assert unknown.quantity("single_qubit").fact.availability == "unknown"
     assert known.quantity("shots").fact.value.numerator == unknown.quantity("shots").fact.value.numerator == 100
     others = (Lanczos(), ADAPT(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),)),
               QFD(initial_state=ingest_product([[2**-0.5, 2**-0.5]]), time_step=0.5, powers=(0, 1)), QCELS())
-    rows = compare(problem, methods=(QSCI(reference=(0, 2), preparations=(caller,)), *others), shots=100)
+    rows = compare(problem, methods=(caller_method, *others), shots=100)
     # Each eigen Method refuses the ActiveSpaceProblem before reading its fields and names QSCI.
     assert rows.rows[0].plan is not None
     assert all(row.plan is None and "use QSCI for an ActiveSpaceProblem" in row.reason for row in rows.rows[1:])
@@ -360,17 +431,17 @@ def test_plan_counts_known_preparation_gates_and_other_eigen_methods_are_inappli
         nwqlib.plan(problem, method=others[2], execution="classical")
 
 
-def test_a_quartet_bank_preparation_records_its_gates_and_survives_save_and_load(tmp_path):
+def test_a_excitation_group_preparation_records_its_gates_and_survives_save_and_load(tmp_path):
     # Pair hopping -0.5 couples |a0 b0> (label 5) and |a1 b1> (label 10), whose own energies are zero.
-    # One bank holds the single coupled double excitation with p = 1/2: X on the two reference modes,
+    # One group holds the single coupled double excitation with p = 1/2: X on the two reference modes,
     # then one RY and three CX, and its two determinants give the exact energy -0.5.
     rows = [(-0.5, ((1, 1), (3, 1), (2, 0), (0, 0))), (-0.5, ((0, 1), (2, 1), (3, 0), (1, 0)))]
     problem = ActiveSpaceProblem(H=ingest_fermion(rows, num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
                                  n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="pair",
                                  unit="Hartree")
-    (bank,) = quartet_preparations(problem, reference=(0, 2), banks=1)
-    assert bank.logical_counts == {"x": 2, "ry": 1, "cx": 3}
-    method = QSCI(reference=(0, 2), caps=(2,), preparations=(bank, bank))
+    (group,) = quartet_preparations(problem, reference=(0, 2), groups=1)
+    assert group.logical_counts == {"x": 2, "ry": 1, "cx": 3}
+    method = QSCI.from_preparations((group, group), reference=(0, 2), caps=(2,))
     live = solve(problem, method=method, shots=64, seed=2)
     assert dict(live.plan.reconstruction.settings[1].logical_counts) == {"x": 2, "ry": 1, "cx": 3}
     # The estimate counts the listed gates of both settings: 3 one-qubit gates and 3 CX in each of 2 x 64 shots.
@@ -378,8 +449,8 @@ def test_a_quartet_bank_preparation_records_its_gates_and_survives_save_and_load
     assert [counted.quantity(name).fact.value.numerator for name in ("single_qubit", "cx", "two_qubit")] == [384] * 3
     # Each of the two determinants has probability 1/2, so missing one in 128 shots has probability 2**-127.
     assert live.pools.measured_distinct == 2 and live.eigenvalue == pytest.approx(-0.5, abs=1e-14)
-    reopened = load_result(live.save(tmp_path / "bank"))
-    assert reopened.plan.method.preparations == (bank, bank) and reopened.analyze().eigenvalue == live.eigenvalue
+    reopened = load_result(live.save(tmp_path / "group"))
+    assert reopened.plan.method.preparations == (group, group) and reopened.analyze().eigenvalue == live.eigenvalue
     # A two-qubit gate acts on two different qubits, which the gate list shows before any setting is measured.
     for gate, angle in (("cx", None), ("cp", 0.3), ("xx_plus_yy", 0.3)):
         with pytest.raises(ValueError, match="two different bits"):
@@ -395,7 +466,7 @@ def test_a_quartet_bank_preparation_records_its_gates_and_survives_save_and_load
     # give s(x) s(f) = -1; the four active modes alone would give +1.
     ((0, 1, 3), (2, 4, 5), (0, 3, 4), (0, 4), (1, 2), None),
 ])
-def test_a_quartet_bank_takes_the_sign_of_the_native_coupling_in_any_mode_order(alpha, beta, reference, holes,
+def test_a_excitation_group_takes_the_sign_of_the_native_coupling_in_any_mode_order(alpha, beta, reference, holes,
                                                                                   particles, mixed):
     # H = 0.5 (T + T^dagger) with T = a+_xa a+_xb a_fb a_fa and no diagonal term. The prepared amplitude ratio
     # c_x / c_f must be -sign(H_xf) for the determinants in ascending modes of H, the qubit basis, which gives the
@@ -411,8 +482,8 @@ def test_a_quartet_bank_takes_the_sign_of_the_native_coupling_in_any_mode_order(
                                  n_alpha=sum(mode in alpha for mode in reference),
                                  n_beta=sum(mode in beta for mode in reference), spin_orbitals="unrestricted",
                                  orbital_basis="sites", unit="Hartree")
-    (bank,) = quartet_preparations(problem, reference=reference, banks=1)
-    state = Statevector(circuit_of(bank.operations, q, wires=[*alpha, *beta])).data
+    (group,) = quartet_preparations(problem, reference=reference, groups=1)
+    state = Statevector(circuit_of(group.operations, q, wires=[*alpha, *beta])).data
     f = sum(1 << mode for mode in reference)
     x = f ^ sum(1 << mode for mode in holes + particles)
     jw = problem.H.fermion_terms().to_pauli(mapping="jw")
@@ -522,14 +593,14 @@ def test_a_candidate_that_no_setting_returned_is_absent_and_a_short_count_total_
     counts = occupation_counts(strata, [{"0101": 40, "0110": 10}, {"0101": 20, "1010": 30}],
                                orbital_basis="two sites")
     # The caps grow the basis from the reference, so 10 enters through its coupling to 6.
-    method = QSCI(reference=(0, 2), caps=(1, 2, 4))
+    method = QSCI(reference=(0, 2), caps=(1, 2, 4), candidates="measured", solver="nested")
     unpaired = method.revise(spin_partners="off").analyze_counts(_hubbard(), acquisition=counts)
     # On {5, 6, 10}, (5 - 10)/sqrt(2) decouples at U and (5 + 10)/sqrt(2) couples to 6 through sqrt(2) t,
     # so the lowest eigenvalue is (U - sqrt(U**2 + 8 t**2)) / 2.
     assert unpaired.determinants == [5, 6, 10]
     assert unpaired.eigenvalue == pytest.approx((U - np.sqrt(U * U + 8 * T * T)) / 2, abs=1e-12)
     assert [(row.setting, row.shots, row.distinct) for row in unpaired.settings] == [("s0", 50, 2), ("s1", 50, 2)]
-    # The default rule admits 9 as the spin partner of the returned 6 on the same counts.
+    # Spin-exchange symmetry admits 9 as the partner of the returned 6 on the same counts.
     paired = method.analyze_counts(_hubbard(), acquisition=counts)
     assert paired.determinants == [5, 6, 9, 10] and paired.membership.tolist() == [0, 0, 1, 0]
     assert paired.eigenvalue == pytest.approx(EXACT, abs=1e-12)
@@ -551,7 +622,8 @@ def test_the_cap_ceiling_is_a_forecast_and_the_work_bound_counts_every_string_ap
     table = {a | (b << m): 1 for a in halves for b in halves}
     counts = occupation_counts([CountStratum(setting="all", modes=tuple(range(2 * m)), shots=400)], [table],
                                orbital_basis="sites")
-    method = QSCI(reference=(0, 1, 2, 6, 7, 8), caps=(400,), max_bytes=1_000_000)
+    method = QSCI(reference=(0, 1, 2, 6, 7, 8), caps=(400,), max_bytes=1_000_000,
+                  candidates="measured", solver="nested")
     result = method.analyze_counts(problem, acquisition=counts)
     assert (result.eigenvalue, result.dimension, result.stop_reason) == (6.0, 1, "frontier_exhausted")
     assert result.plan.reconstruction.max_dimension == 400 and result.plan.reconstruction.workspace_bytes > 1_000_000
@@ -561,8 +633,9 @@ def test_the_cap_ceiling_is_a_forecast_and_the_work_bound_counts_every_string_ap
     # 2 and 4: 10 sources, 60 applications. The measured-space correction with core cap 1 projects the
     # reference once and builds its operator over the 4 admitted determinants: 5 sources, 30. Counting the
     # strings applied in every connection pass of these two reductions gives the same 60 and 30.
-    nested = QSCI(reference=(0, 2), caps=(1, 2, 4)).analyze_counts(_hubbard(), acquisition=_counts())
-    space = QSCI(reference=(0, 2), caps=(1,), solver="measured_space").analyze_counts(_hubbard(), acquisition=_counts())
+    measured = QSCI(reference=(0, 2), candidates="measured")
+    nested = measured.revise(caps=(1, 2, 4), solver="nested").analyze_counts(_hubbard(), acquisition=_counts())
+    space = measured.revise(caps=(1,)).analyze_counts(_hubbard(), acquisition=_counts())
     for result, applications in ((nested, 60), (space, 30)):
         (kernel,) = result.plan.construction.kernels
         (law,) = kernel.resource_laws
@@ -575,8 +648,8 @@ def test_unequal_alpha_and_beta_mode_counts_are_refused_before_a_shot():
     # The Problem may hold two alpha and one beta orbital; QSCI pairs alpha k with beta k.
     problem = ActiveSpaceProblem(H=ingest_fermion([(0.75, ())], num_modes=3), alpha_modes=(0, 1), beta_modes=(2,),
                                  n_alpha=1, n_beta=1, spin_orbitals="unrestricted", orbital_basis="spin orbitals")
-    method = QSCI(reference=(0, 2), preparations=(ingest_occupation((1, 0, 1), num_qubits=3),), caps=(1,),
-                  spin_partners="off")
+    method = QSCI.from_preparations((ingest_occupation((1, 0, 1), num_qubits=3),), reference=(0, 2),
+                                    caps=(1,), spin_partners="off")
     with pytest.raises(ApplicabilityError, match="as many alpha as beta"):
         nwqlib.plan(problem, method=method, shots=8)
 
@@ -598,8 +671,8 @@ def test_a_setting_that_returned_nothing_or_a_zero_h_leaves_the_reference_alone(
     # applications and the reference energy is 0; the unshifted H is the control.
     zero = _hubbard(H=ingest_fermion([(0.75, ()), (-0.75, ())], num_modes=4))
     assert len(zero.H.fermion_terms()) == 0
-    method = QSCI(reference=(0, 2), caps=(1, 4), spin_partners="off",
-                  preparations=(ingest_occupation((1, 0, 1, 0), num_qubits=4),))
+    method = QSCI.from_preparations((ingest_occupation((1, 0, 1, 0), num_qubits=4),), reference=(0, 2),
+                                    caps=(1, 4), spin_partners="off")
     assert nwqlib.plan(zero, method=method, shots=3).reconstruction.string_applications == 0
     counts = occupation_counts([CountStratum(setting="s", modes=(0, 1, 2, 3))], [{5: 3}], orbital_basis="two sites")
     shifted, control = (method.analyze_counts(h, acquisition=counts) for h in (zero, problem))
@@ -626,7 +699,7 @@ def test_every_origin_of_a_determinant_is_kept_through_a_fresh_process(tmp_path)
     counts = occupation_counts([CountStratum(setting="s", modes=(0, 1, 2, 3))], [{5: 8, 2: 4}],
                                orbital_basis="two sites")
     rule = SpinStrings(halves="recovered", prior=((0.5, 0.5), (0.0, 1.0)), seed=132)
-    result = QSCI(reference=(0, 2), caps=(1, 3, 4), spin_partners="off", candidates=rule).analyze_counts(
+    result = QSCI(reference=(0, 2), caps=(1, 3, 4), spin_partners="off", candidates=rule, solver="nested").analyze_counts(
         problem, acquisition=counts)
     assert result.determinants == [5, 6, 9, 10] and result.eigenvalue == pytest.approx(-2.0, abs=1e-12)
     assert result.membership.tolist() == [0, 2, 2, 2]
@@ -661,7 +734,8 @@ def test_the_counts_of_a_run_whose_analysis_failed_after_the_shots_are_reanalyze
     uniform.h(range(2 * m))
     terms = problem.H.fermion_terms()
     # Planning checks the action of H and the projection of the reference before any shot.
-    method = QSCI(reference=(0, 1, 2, 6, 7, 8), preparations=(uniform,), caps=(1, 4, 16, 32, 64, 128, 256))
+    method = QSCI.from_preparations((uniform,), reference=(0, 1, 2, 6, 7, 8), candidates="measured",
+                                    solver="nested", caps=(1, 4, 16, 32, 64, 128, 256))
     with pytest.raises(ResourceLimitError, match="action"):
         nwqlib.plan(problem, method=method.revise(max_bytes=action_bytes(terms) - 1), shots=4000)
     # 20 kB holds those two and the circuit. The counts carry the selection past 29 determinants,
@@ -685,3 +759,24 @@ def test_the_counts_of_a_run_whose_analysis_failed_after_the_shots_are_reanalyze
     again = method.analyze_counts(problem, acquisition=counts)
     assert again.dimension >= 29 and sum(event.shots for event in again.data.trace.events) == 0
     assert np.array_equal(again.acquisition.outcomes(0)[1], counts.outcomes(0)[1])
+
+
+def test_compare_keeps_supplied_preparations_for_complex_hopping():
+    # One alpha electron hops with amplitudes ±i, giving energies ±1 Ha.
+    # The beta electron occupies mode 2 in both supplied preparations.
+    rows = [(1j, ((0, 1), (1, 0))), (-1j, ((1, 1), (0, 0)))]
+    problem = ActiveSpaceProblem(H=ingest_fermion(rows, num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
+                                 n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="two sites", unit="Ha")
+    preparations = []
+    for alpha in (0, 1):
+        circuit = QuantumCircuit(4)
+        circuit.x([alpha, 2])
+        preparations.append(circuit)
+    guided = QSCI(reference=(0, 2))
+    supplied = QSCI.from_preparations(preparations, reference=(0, 2))
+    unavailable, available = compare(problem, methods=(guided, supplied), shots=4, seed=5).rows
+    assert unavailable.plan is None and unavailable.reason and not unavailable.resource_limited
+    assert available.plan is not None
+    result = solve(available, progress=False)
+    assert result.eigenvalue == pytest.approx(-1., abs=1e-13, rel=0)
+    assert result.pools.sector_shots == result.pools.returned_shots == 8

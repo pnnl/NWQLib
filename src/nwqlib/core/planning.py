@@ -1465,9 +1465,10 @@ class Plan(Record):
             computation.
         output (OutputRecord): Required. The requested output.
         execution: Required. `"quantum"` or `"classical"`.
-        shots: Default `None`, which means exact readout. Positive number of
-            shots per sampled measurement. Exact readout is computed without
-            shot sampling, subject to numerical rounding.
+        shots: Positive number of shots when the Plan specifies a common
+            count per sampled measurement. With the default `None`, the
+            Plan can request exact readout or set the shot count in each
+            measurement batch. Exact readout is subject to numerical rounding.
         selection_accuracy: Default `None`. The accuracy request that chose
             the shots. It is a request, not an achieved error bound.
         randomness: Required. Root seed and the states of the named random
@@ -1533,7 +1534,7 @@ class Plan(Record):
         if len({item.name for item in self.experiments}) != len(self.experiments):
             raise ValueError("experiment names must be unique within the Plan")
         if self.shots == 0:
-            raise ValueError(f"shots must be a positive int or None for exact readout, got {self.shots!r}")
+            raise ValueError(f"shots must be a positive int or None, got {self.shots!r}")
         if not all(callable(getattr(self.method, name, None)) for name in ("plan", "execute", "analyze", "error_model")):
             raise TypeError("Plan requires its configured scientific Method")
         return self
@@ -1554,16 +1555,19 @@ class Plan(Record):
         return self.model_dump(mode="json", exclude_computed_fields=True)
 
     def __str__(self):
-        """Summarize the Plan from the records it holds, without computing anything.
+        """Summarize the Plan from its selected records, without preparing or running it.
 
         The first line names the Method, Problem and output types, the
         execution mode, the shots and the number of experiments. A Method may
         add lines that qualify the Plan, such as a premise the user asserted.
         `model_dump()` or `to_record()` returns every field in full.
         """
+        sampling = f"shots={self.shots}, experiments={len(self.experiments)}"
+        per_setting = getattr(self.reconstruction, "_plan_sampling_summary", None)
+        if self.execution == "quantum" and self.shots is None and per_setting is not None:
+            sampling = per_setting(self)
         head = (f"Plan(method={type(self.method).__name__}, problem={type(self.problem).__name__}, "
-                f"output={type(self.output).__name__}, execution={self.execution}, "
-                f"shots={self.shots}, experiments={len(self.experiments)})")
+                f"output={type(self.output).__name__}, execution={self.execution}, {sampling})")
         return "\n".join((head, *getattr(self.reconstruction, "_plan_summary_lines", tuple)()))
 
     def __repr__(self):

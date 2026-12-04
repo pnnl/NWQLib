@@ -294,6 +294,7 @@ def live_counts(plan, data):
 
     rec = plan.reconstruction
     settings = {setting.experiment: setting for setting in rec.settings}
+    requested = {experiment.name: plan._point_shots(experiment) for experiment in plan.experiments}
     targets = {receipt.content_id: receipt.target.name for receipt in data.receipts}
     returned = {}
     for chunk, _ in matched_chunks(plan, data):
@@ -308,7 +309,7 @@ def live_counts(plan, data):
         provenance = tuple((name, str(value)) for name, value in (
             ("run", chunk.run_id), ("attempt", chunk.attempt), ("job", chunk.job), ("chunk", chunk.chunk),
             ("prepared", chunk.prepared_id), ("target", targets.get(chunk.prepared_id)),
-            ("requested_shots", plan.shots)) if value is not None)
+            ("requested_shots", requested[chunk.experiment])) if value is not None)
         returned[chunk.experiment] = (
             CountStratum(setting=chunk.experiment, modes=tuple(range(rec.num_modes)), shots=total or None,
                          preparation=settings[chunk.experiment].identity, provenance=provenance),
@@ -323,7 +324,7 @@ def live_counts(plan, data):
     # The Run is complete, so its id names this one dataset, and every export of
     # it carries the same identity.
     return OccupationCounts._make(
-        plan.problem.orbital_basis, rec.num_modes, strata, np.ascontiguousarray(np.concatenate(words)),
+        rec.measurement_problem.orbital_basis, rec.num_modes, strata, np.ascontiguousarray(np.concatenate(words)),
         np.concatenate(counts), offsets, identity=f"run-counts:{data.trace.run_id}")
 
 
@@ -341,7 +342,7 @@ def run_counts(run):
 
         run = nwqlib.load_run(directory)
         counts = run_counts(run)
-        result = method.revise(max_bytes=None).analyze_counts(run.plan.problem, acquisition=counts)
+        result = method.revise(max_bytes=None).analyze_counts(run.plan.reconstruction.measurement_problem, acquisition=counts)
 
     Args:
         run (Run): An open Run of a quantum QSCI Plan, for example from

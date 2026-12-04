@@ -621,6 +621,8 @@ class ActiveSpaceProblem(ProblemRecord):
     spin_orbitals: Literal["restricted", "unrestricted"]
     orbital_basis: Text
     hermitian_tol: Annotated[Real, Field(ge=0)] = 0.0
+    # Actual largest adjoint-coefficient difference, computed while validating H.
+    _hermitian_skew: float | None = PrivateAttr(default=None)
     # The largest change of a normal-ordered coefficient of H when alpha orbital k and beta orbital k are
     # exchanged (`_fermion_structure`), found by the check of H below. None without the data of H or when the
     # two mode lists differ in length.
@@ -654,6 +656,7 @@ class ActiveSpaceProblem(ProblemRecord):
             return self
         skew, scale, nonconserving, self._exchange_skew = _fermion_structure(
             self.H.fermion_terms(), self.alpha_modes, self.beta_modes)
+        self._hermitian_skew = skew
         if nonconserving:
             raise ValueError(f"{nonconserving} normal-ordered strings of H change the number of alpha or beta "
                              "electrons; the sector of n_alpha and n_beta electrons is not invariant under H")

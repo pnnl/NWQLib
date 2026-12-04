@@ -114,7 +114,7 @@ On December 1, 2026, all 13 built-in Methods completed a small problem on H2-1LE
 | QLS | 1 | 4,000 | Normalized observable | 0.9102 | 0.9231 |
 | LCHS | 4 | 4 | Quadratic form | ≈0 | 0.6570 |
 
-For QSCI, a four-mode Hubbard calculation used a supplied circuit, a quartet bank and a two-window preparation. Both selection policies gave −1.2360679775 Ha from the same 384 shots, in agreement with independent diagonalization in each selected space.
+For QSCI, a four-mode Hubbard calculation used a supplied circuit, an excitation group and a two-window preparation. Both selection policies gave −1.2360679775 Ha from the same 384 shots, in agreement with independent diagonalization in each selected space.
 
 For QCELS, SPE, RFE and RWPE, the sampling model treats distinct provider acquisitions as independent observations. NWQLib checks the job and item identities and rejects known sampling-stream reuse. The emulator does not expose its random stream. The four LCHS shots exercised compilation, data collection and recovery, but gave a poor estimate of the quadratic form.
 

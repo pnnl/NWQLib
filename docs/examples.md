@@ -4,6 +4,8 @@ The notebooks in [`examples/`](https://github.com/pnnl/NWQLib/tree/main/examples
 
 The resource-estimation notebook plans problems too large to simulate and reports only their cost. The notebooks in the repository include their outputs, so they can be read on GitHub without running them.
 
+The QSCI notebook runs the [guided workflow](algorithms/qsci.md#guided-ground-state) from a Hamiltonian, a reference and a total shot budget. Section 4 shows how to supply circuits, import counts, replay a Result or run on IBM hardware.
+
 ## Start from the problem you have
 
 | You have | Notebook | Methods | Largest simulated circuit | Run time | Extras |
@@ -11,7 +13,7 @@ The resource-estimation notebook plans problems too large to simulate and report
 | A linear system, $A x = b$ | [`examples/qls_linear_system_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qls_linear_system_intro.ipynb): steady heat in a plate | QSVT (quantum singular value transformation) inverse, Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) | 12 qubits | about 12 s | `aer,notebook` |
 | A linear ODE, $du/dt = -A u + b$ | [`examples/lchs_linear_dynamics_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/lchs_linear_dynamics_intro.ipynb): a pulse carried and spread by a flow | LCHS (linear combination of Hamiltonian simulation) kernels, quadratures and state preparation | 12 qubits | about 29 s | `aer,notebook,tensor` |
 | A Hamiltonian | [`examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb): ground-state energy of a stretched H4 chain | ADAPT-GCiM (generator coordinate inspired method), QFD (quantum filter diagonalization), Chebyshev Lanczos, QCELS | 9 qubits | about 15 s | `aer,notebook,chemistry` |
-| An active-space Hamiltonian and states to sample, or occupation counts measured elsewhere | [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb): lowest energy of a six-site Hubbard chain from sampled determinants, and both candidate rules on recorded `ibm_boston` counts of an eight-site chain | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates | 12 qubits. The 16-qubit device counts are read, not simulated | about 4 s | `aer,notebook` |
+| An active-space Hamiltonian, supplied circuits or occupation counts | [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb): a guided two-site ground energy, custom circuits and counts, and a selection comparison on six- and eight-site Hubbard chains | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates | 4 and 12 qubits on Aer, plus recorded 16-qubit IBM counts | about 15 s | `aer,notebook` |
 | An objective, bounds and optional constraints | [`examples/qhd_optimization_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qhd_optimization_intro.ipynb): a two-valley function of two variables and a quadratic on the unit disk | Quantum Hamiltonian descent (QHD), augmented Lagrangian for constraints | 12 qubits | about 31 s | `aer,notebook` |
 | A molecule, and a limit on circuit depth or measurement cost | [`examples/gcim_qfd_shallow_workflows.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/gcim_qfd_shallow_workflows.ipynb): measurement and basis choices for H2 and a stretched H4 chain, and a planned 26-qubit model | ADAPT-GCiM with default and bounded growth, `FixedGCIM`, QFD | 9 qubits | about 37 s | `aer,notebook,chemistry` |
 | A problem from a paper: heat flow with a boundary penalty | [`examples/lchs_scientific.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/lchs_scientific.ipynb) | LCHS with a constant source | 10 qubits | about 22 s | `aer,notebook` |
@@ -59,7 +61,7 @@ Each introduction solves one nontrivial problem. Its result card gives the answe
 
 In the QLS, LCHS, GCiM and QHD introductions, Sections 1 to 5 cover whether a problem will run, its cost and accuracy, its largest practical size and the method's assumptions. Section 1 gives a request that reaches a limit and shows how to change it.
 
-These four notebooks show how to substitute your own input in Section 6. Their Go deeper sections explain the parameters that control accuracy and cost. Their appendices give the full resource estimate or, for the GCiM eigenvalue notebook, circuit counts, and show how to reopen and reanalyze a saved result. The QSCI introduction makes that substitution in Section 4. Its later sections explain the circuit design, compare two determinant-selection rules on the same counts, and reopen the saved result.
+These four notebooks show how to substitute your own input in Section 6. Their Go deeper sections explain the parameters that control accuracy and cost. Their appendices give the full resource estimate or, for the GCiM eigenvalue notebook, circuit counts, and show how to reopen and reanalyze a saved result. The QSCI introduction takes a Hamiltonian in its first cell. Section 4 covers custom circuits, external counts, saved Results and optional IBM execution.
 
 The notebook names start with the algorithms they cover, followed by the mathematical problem, so a reader with an equivalent problem from another field can find them.
 
@@ -108,7 +110,7 @@ The GCiM eigenvalue introduction, `gcim_lanczos_qpe_eigenvalue_intro.ipynb`, sho
 - the grouped and termwise setting counts with finite shots
 - Chebyshev Lanczos, QCELS and QFD from the fermionic step on the H4 Hamiltonian
 
-The QSCI introduction, `qsci_active_space_intro.ipynb`, shows measured determinants and their spin partners, recombination of measured spin strings, and comparison with the exact sector energy, also on the recorded counts of an eight-site chain from `ibm_boston`.
+The QSCI introduction, `qsci_active_space_intro.ipynb`, starts from a Hamiltonian, shows the total and per-circuit shot budgets, and reanalyzes counts in their measurement orbitals. It also compares determinant selection rules on a six-site chain and on recorded eight-site counts from `ibm_boston`.
 
 The QHD introduction, `qhd_optimization_intro.ipynb`, shows:
 

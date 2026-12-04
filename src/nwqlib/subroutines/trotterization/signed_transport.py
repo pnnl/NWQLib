@@ -621,7 +621,7 @@ def _validated(hamiltonian, order, time, degree, gram_power):
     from .error_budget import _validate_time, _validated_terms
     order = validate_formula_order(order)
     time = _validate_time(time)
-    degree = order + 8 if degree is None else int(degree)
+    degree = order + 8 if degree is None else _count(degree, "degree")
     if degree < order + 1:
         raise ValueError(f"degree must be at least order + 1 = {order + 1}; got {degree}")
     if gram_power < 1 or gram_power & (gram_power - 1):
@@ -695,6 +695,13 @@ def _limited(steps, reason, *, order, time, degree, gram_power, error_budget, wo
                                 gram_power=gram_power, work=work, limit_stage=stage, reason=reason)
 
 
+def _positive_budget(error_budget):
+    value = float(error_budget)
+    if not 0 < value < float("inf"):
+        raise ValueError(f"error budget must be positive and finite; got {error_budget!r}")
+    return value
+
+
 def select_signed_transport_steps(
     hamiltonian: SparsePauliOp,
     *,
@@ -744,9 +751,7 @@ def select_signed_transport_steps(
             first sufficient count.
     """
     order, time, degree, terms = _validated(hamiltonian, order, time, degree, gram_power)
-    budget_value = float(error_budget)
-    if not budget_value > 0 or budget_value == float("inf"):
-        raise ValueError(f"error budget must be positive and finite; got {error_budget!r}")
+    budget_value = _positive_budget(error_budget)
     counts = sorted({_count(steps, "candidates") for steps in candidates})
     if not counts:
         raise ValueError("candidates must name at least one positive integer")
@@ -807,7 +812,7 @@ def signed_transport_bound(
     """
     order, time, degree, terms = _validated(hamiltonian, order, time, degree, gram_power)
     steps = _count(steps, "steps")
-    budget_value = None if error_budget is None else float(error_budget)
+    budget_value = None if error_budget is None else _positive_budget(error_budget)
     return _run(terms, order, time, degree, gram_power, [steps], max_work, max_bytes, budget_value)[0]
 
 
