@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import importlib
 import math
+from decimal import Decimal, localcontext
 from fractions import Fraction
+from itertools import product
 
 import numpy as np
 import pytest
@@ -264,6 +266,128 @@ def test_commuting_hamiltonian_has_zero_bound_and_exact_circuit() -> None:
     assert np.max(np.abs(Operator(circuit.decompose()).data - exact)) <= 1.0e-12
 
 
+@pytest.mark.parametrize("order", [4, 6])
+def test_higher_order_selection_bounds_and_builds_the_suzuki_product(order):
+    operator = SparsePauliOp.from_list([("X", 0.5), ("Z", -0.25)])
+    time, budget = 1.25, 0.01
+    # Expand only these small oracles. Each Strang stage has total absolute
+    # generator norm 3/4 times its duration in the five-fold Suzuki recursion.
+    with localcontext() as ctx:
+        ctx.prec = 70
+        stages = [Decimal(1)]
+        for p in range(4, order + 1, 2):
+            u = 1 / (4 - Decimal(4) ** (Decimal(1) / (p - 1)))
+            stages = [s * factor for factor in (u, u, 1 - 4*u, u, u) for s in stages]
+        mass = Decimal("0.75")
+        path = mass * sum(map(abs, stages))
+        degree = order + 1
+        exact_coefficient = (mass**degree + path**degree) / math.factorial(degree)
+        reported = Decimal.from_float(trotter_bound_coefficient(operator, order=order, bound_variant="suzuki_norm"))
+        # At these orders at most two factors (4+x)/(4-x), x<2, are rounded
+        # through their roots. Each root rises by at most one binary64 ulp at
+        # one, and the relative sensitivity to an absolute change in x is <1.
+        assert exact_coefficient <= reported <= exact_coefficient * (1 + 4*degree*Decimal(2)**-52)
+        one_step_bound = exact_coefficient * Decimal.from_float(time)**degree
+
+    options = {"order": order, "bound_variant": "suzuki_norm"}
+    selection = select_trotter_step_count(operator, time=time, error_budget=budget, **options)
+    r = selection.step_count
+    assert one_step_bound / r**order <= Decimal.from_float(budget) < one_step_bound / (r - 1)**order
+    assert evaluate_trotter_bound(operator, time=time, steps=r, **options) == selection.bound_value
+    # The recorded upward-rounded bound at r is the first binary64 budget
+    # that admits r. An allowance just below it requires another repetition.
+    for limit, count in ((selection.bound_value, r), (math.nextafter(selection.bound_value, 0), r + 1)):
+        assert select_trotter_step_count(operator, time=time, error_budget=limit, **options).step_count == count
+    assert selection.to_dict()["bound_method"] == "taylor_remainder"
+    assert selection.bound_variant == "suzuki_norm"
+
+    matrices = _term_matrices(operator)
+    step = np.eye(2, dtype=complex)
+    for duration in stages:
+        step = _dense_product_formula(matrices, float(duration) * time / r, 1, 2) @ step
+    approximate = Operator(build_trotter_evolution_circuit(operator, selection).decompose()).data
+    # Fewer than 400 one-qubit rotations give roundoff below this threshold;
+    # changing order or dropping the negative middle stage changes the action.
+    np.testing.assert_allclose(approximate, np.linalg.matrix_power(step, r), rtol=0, atol=1e-12)
+    actual_error = np.linalg.norm(approximate - expm(-1j*time*sum(matrices)), ord=2)
+    assert actual_error <= selection.bound_value <= budget
+
+
+@pytest.mark.parametrize("a_terms,b_terms", [
+    ([("Z", 0.125)], [("X", 1.0)]),
+    ([("X", 1.0)], [("Z", 0.125)]),
+    ([("XYI", 0.75), ("IIY", -0.5), ("XYY", -0.125)], [("ZZI", -0.5), ("IIZ", 0.25), ("IZZ", 0.125)]),
+])
+def test_fourth_order_two_blocks_dominate_the_published_commutator_sum(a_terms, b_terms):
+    # Childs et al., arXiv:1912.08854v3, Eqs. (305) and (319).
+    # A is the outer half step. The first two cases distinguish exchanging the blocks.
+    a, b = (SparsePauliOp.from_list(terms).to_matrix() for terms in (a_terms, b_terms))
+    weighted_norms = []
+    numerators = [47, 57, 46, 74, 97, 97, 173, 284]
+    for letters, numerator in zip(product((a, b), repeat=3), numerators, strict=True):
+        term = b @ a - a @ b
+        for generator in reversed(letters):
+            term = generator @ term - term @ generator
+        weighted_norms.append(numerator * _spectral_norm_from_below(term) / 10000)
+
+    operator = SparsePauliOp.from_list(a_terms + b_terms)
+    coefficient = trotter_bound_coefficient(operator, order=4, bound_variant="two_block")
+    # Dyadic matrix entries are exact through degree five for these small inputs.
+    # The site-based upper bound is strictly above the spectral sum in each case.
+    assert 0 < math.fsum(weighted_norms) < coefficient
+    assert coefficient == trotter_bound_coefficient(operator, order=4)
+
+
+def test_two_block_step_budget_on_the_three_site_chain():
+    operator = _anchor_three_qubit()
+    t, eps = 0.9, 1e-6
+    selection = select_trotter_step_count(operator, time=t, error_budget=eps, order=4)
+    # For A = ZZI + IZZ and B = 0.8*(XII+IXI+IIX), the site-overlap bound on
+    # [B,A] is 2 * 4 * 0.8. The largest incident masses are 2 for A
+    # at the middle site and 1.6 for B across one ZZ bond. Inserting
+    # these in Eq. (319), using [A,[B,[B,A]]] = [B,[A,[B,A]]],
+    # gives W = 28.58057728 before binary64 rounding of the inputs.
+    assert selection.step_count == 65
+    assert selection.bound_variant == "two_block"
+    assert selection.bound_method == "pauli_triangle"
+    assert selection.pair_commutation_checks == selection.nested_commutation_checks == 0
+    assert evaluate_trotter_bound(operator, time=t, steps=64, order=4) > eps
+    assert selection.bound_value == evaluate_trotter_bound(operator, time=t, steps=65, order=4) <= eps
+    assert select_trotter_step_count(operator, time=t, error_budget=eps, order=4,
+                                     bound_variant="suzuki_norm").step_count > selection.step_count
+
+
+def test_fourth_order_two_block_eligibility_uses_the_supplied_order_and_nonzero_terms():
+    commuting = SparsePauliOp.from_list([("ZI", 1), ("XX", 0), ("IZ", -0.5), ("ZZ", 0.25)])
+    selection = select_trotter_step_count(commuting, time=1, error_budget=1e-12, order=4)
+    assert (selection.step_count, selection.bound_value) == (1, 0)
+
+    # Collecting the Z terms into one qubit-wise commuting block would change the formula.
+    alternating = SparsePauliOp.from_list([("ZI", 1), ("XI", 0.5), ("ZZ", -0.25)])
+    default = select_trotter_step_count(alternating, time=1, error_budget=0.01, order=4)
+    assert default.bound_variant == "suzuki_norm"
+    assert default.bound_value == evaluate_trotter_bound(alternating, time=1, steps=default.step_count,
+                                                        order=4, bound_variant="suzuki_norm")
+    with pytest.raises(ValueError, match="contiguous"):
+        trotter_bound_coefficient(alternating, order=4, bound_variant="two_block")
+    with pytest.raises(ValueError, match="order 6"):
+        trotter_bound_coefficient(commuting, order=6, bound_variant="two_block")
+
+
+@pytest.mark.parametrize("limit", [{"max_work": 325}, {"max_bytes": 2560}])
+def test_fourth_order_under_a_limit_that_fits_only_the_term_norm_bound(limit):
+    # Five terms on three qubits need 16*5*(3+1)+5 work units and
+    # 128*5*(3+1) bytes for the norm-only route.
+    operator = _anchor_three_qubit()
+    args = dict(time=0.9, error_budget=1e-6, order=4, **limit)
+    auto = select_trotter_step_count(operator, **args)
+    norm = select_trotter_step_count(operator, bound_variant="suzuki_norm", **args)
+    assert auto.bound_variant == "suzuki_norm"
+    assert (auto.step_count, auto.bound_value) == (norm.step_count, norm.bound_value)
+    with pytest.raises(ResourceLimitError, match="two_block"):
+        select_trotter_step_count(operator, bound_variant="two_block", **args)
+
+
 @pytest.mark.parametrize("order,time,budget,scale", [
     (1, 1.0, 0.125, 1.0),
     (2, 1.0, 0.03125, 1.0),
@@ -372,7 +496,8 @@ def test_tail_sum_cancellation_makes_structural_bound_strictly_looser(
     assert structural > dense
 
 
-def test_production_bound_uses_no_dense_operator_or_spectral_norm(monkeypatch) -> None:
+@pytest.mark.parametrize("order,step_count", [(2, 7), (4, 5)])
+def test_production_bound_uses_no_dense_operator_or_spectral_norm(monkeypatch, order, step_count) -> None:
     error_budget_module = importlib.import_module(
         "nwqlib.subroutines.trotterization.error_budget"
     )
@@ -382,9 +507,9 @@ def test_production_bound_uses_no_dense_operator_or_spectral_norm(monkeypatch) -
     monkeypatch.setattr(SparsePauliOp, "to_matrix", fail)
     monkeypatch.setattr(error_budget_module, "_spectral_norm", fail)
     selection = select_trotter_step_count(
-        _anchor_three_qubit(), time=0.9, error_budget=0.05, order=2
+        _anchor_three_qubit(), time=0.9, error_budget=0.05, order=order
     )
-    assert selection.step_count == 7
+    assert selection.step_count == step_count
     assert selection.bound_method == "pauli_triangle"
     assert selection.bound_value_status == "structural_upper_bound"
 
@@ -401,6 +526,8 @@ def test_two_term_pauli_laws_zero_coefficients_and_identity_contract() -> None:
     with_zero = SparsePauliOp.from_list([("X", 0.5), ("Z", 0.0)])
     assert trotter_bound_coefficient(with_zero, order=1) == 0.0
     assert trotter_bound_coefficient(with_zero, order=2) == 0.0
+    one_term = select_trotter_step_count(with_zero, time=1, error_budget=1e-12, order=4)
+    assert (one_term.step_count, one_term.bound_value) == (1, 0.0)
     with pytest.raises(ValueError, match="identity term"):
         trotter_bound_coefficient(SparsePauliOp.from_list([("I", 0.0)]), order=1)
 
@@ -635,3 +762,134 @@ def test_nonnegative_sums_keep_one_term_exact_and_refuse_nonfinite_input():
             _upward_sum(np.array(values))
     with pytest.raises(ValueError):
         _upward_sum(np.array([1.0, -0.0, -2.0**-1074]))
+
+
+def _schubert_mendl_coefficient(terms, order):
+    """Evaluate the s = 1 commutator coefficient of Schubert and Mendl, arXiv:2306.10603v2, Theorem 1, Eq. (9).
+
+    (1/(p+1)!) sum_{j>=2} sum_{q_2+...+q_j=p, q_j>0} binom(p; q) ||ad_{A_2}^{q_2} ... ad_{A_j}^{q_j} B_j||
+    for the unmerged stages A_k = s_k c_{g(k)} P_{g(k)}, A_1 acting first and B_j = sum_{l<j} A_l. The
+    multinomial sum is formed as truncated noncommutative word polynomials in the term indices:
+    T_j = prod_{i=2..j} sum_r |s_i|**r g(i)**r / r!, read left to right as outer to inner, and the
+    length-p part of T_j - T_{j-1} holds exactly the q with q_j > 0. Each word's coefficient times p!
+    multiplies the spectral norm of its nested commutator of the signed c P matrices on the signed
+    prefix B_j; contributions are never cancelled against each other. The durations come from
+    _lchs_suzuki_reference.suzuki_stage_weights. Test oracle for small m and p only.
+    """
+    from _lchs_suzuki_reference import pauli_matrix, suzuki_stage_weights
+
+    matrices = [value * pauli_matrix(label) for label, value in terms]
+    stages = suzuki_stage_weights(len(terms), order)
+    previous = {(): 1.0}
+    prefix = np.zeros_like(matrices[0]) + stages[0][1] * matrices[stages[0][0]]
+    total = 0.0
+    for index, duration in stages[1:]:
+        current = dict(previous)
+        for word, weight in previous.items():
+            for power in range(1, order - len(word) + 1):
+                key = word + (index,) * power
+                current[key] = current.get(key, 0.0) + weight * abs(duration) ** power / math.factorial(power)
+        for word, weight in current.items():
+            if len(word) == order and weight != previous.get(word, 0.0):
+                nested = prefix
+                for outer in reversed(word):
+                    nested = matrices[outer] @ nested - nested @ matrices[outer]
+                total += math.factorial(order) * (weight - previous.get(word, 0.0)) * np.linalg.norm(nested, 2)
+        prefix = prefix + duration * matrices[index]
+        previous = current
+    return total / math.factorial(order + 1)
+
+
+@pytest.mark.parametrize("terms,order", [
+    ([("X", 1.0), ("Z", 1.0)], 1), ([("X", 1.0), ("Z", 1.0)], 2),
+    ([("X", 1.0), ("Z", 0.5)], 4), ([("Z", 0.5), ("X", -1.0)], 4), ([("X", 1.0), ("Z", 0.5)], 6),
+    ([("XI", 0.5), ("YZ", -0.75), ("IZ", 0.25), ("ZX", 0.5)], 4),
+    ([("X", 1.0), ("Z", 0.5), ("X", -1.0)], 4),
+    ([("XX", 1.0), ("YY", 0.5)], 4),
+])
+def test_connected_tree_coefficient_dominates_the_published_commutator_sum(terms, order):
+    """W_SM <= W_tree for the supplied order, on two-term, three-block, repeated-label and commuting inputs.
+
+    For unscaled X, Z the published sum is 1 at order 1 and 7/6 at order 2 (Lie: ||[Z, X]||/2; Strang:
+    (2 + 1 + 4)/6), and the tree coefficients are lambda*D = 2 and 2*lambda*D**2 = 4. The repeated X, Z, -X
+    word has a nonzero product error although its terms sum to Z. XX and YY commute, so W_SM is zero, while
+    the per-site estimate of their neighbor mass is positive and only gives a valid upper bound. The norms
+    are of small matrices with dyadic entries; 1e-12 covers their binary64 evaluation.
+    """
+    oracle = _schubert_mendl_coefficient(terms, order)
+    tree = error_budget.connected_tree_coefficient(terms, order)
+    if terms == [("X", 1.0), ("Z", 1.0)]:
+        assert oracle == pytest.approx({1: 1.0, 2: 7 / 6}[order], rel=1e-12)
+        assert tree == {1: 2, 2: 4}[order]
+    assert oracle <= float(tree) * (1 + 1e-12)
+    if terms == [("XX", 1.0), ("YY", 0.5)]:
+        assert oracle == 0.0 < tree
+
+
+def _chain(length, *, even_odd=False):
+    """Ordered Z_i X_{i+1} terms on length + 1 sites, ascending or with even i first, then odd i."""
+    order = sorted(range(length), key=lambda i: (i % 2, i)) if even_odd else range(length)
+    labels = []
+    for i in order:
+        label = ["I"] * (length + 1)
+        label[length - i], label[length - 1 - i] = "Z", "X"
+        labels.append(("".join(label), 1.0))
+    return SparsePauliOp.from_list(labels)
+
+
+@pytest.mark.parametrize("order", [4, 6])
+def test_connected_tree_bound_reduces_steps_on_the_forty_term_chain(order):
+    """On the ordered 40-term Z_i X_{i+1} chain, the tree bound beats the norm bound by the analytic ratio.
+
+    lambda = 40 and the site scan gives D = 2 exactly, so W_tree/W_norm =
+    V**(p+1)/(1+V**(p+1)) * 2**p (p+1)**(p-1) (2/40)**p, below 1/80 at p = 4 and 0.016807 at p = 6, with the
+    same upward V_p in both. The count is the least r with W*t**(p+1)/r**p <= epsilon, so r - 1 fails it.
+    Every adjacent pair anticommutes, so the ascending chain has 40 qubit-wise commuting blocks and no
+    two-block bound; reordering even sites before odd ones gives two blocks, a different product.
+    """
+    chain = _chain(40)
+    time, budget = 1.0, 1e-3
+    norm = Fraction(trotter_bound_coefficient(chain, order=order, bound_variant="suzuki_norm"))
+    tree = error_budget.connected_tree_coefficient([(label, 1.0) for label in chain.paulis.to_labels()], order)
+    variation = error_budget._suzuki_variation_upper(order) ** (order + 1)
+    ratio = variation / (1 + variation) * 2**order * (order + 1) ** (order - 1) * Fraction(1, 20) ** order
+    assert tree / (norm if order == 2 else error_budget._suzuki_norm_coefficient(
+        [(label, 1.0) for label in chain.paulis.to_labels()], order)) == ratio
+    assert float(ratio) < {4: 1 / 80, 6: 0.016807}[order]
+    auto = select_trotter_step_count(chain, time=time, error_budget=budget, order=order)
+    previous = select_trotter_step_count(chain, time=time, error_budget=budget, order=order, bound_variant="suzuki_norm")
+    assert auto.bound_variant == "connected_tree" and auto.bound_method == "connected_commutator_tree"
+    assert auto.step_count < previous.step_count
+    r = auto.step_count
+    assert tree * Fraction(time) ** (order + 1) / r**order <= Fraction(budget)
+    assert r == 1 or tree * Fraction(time) ** (order + 1) / (r - 1) ** order > Fraction(budget)
+    assert auto.bound_value == evaluate_trotter_bound(chain, time=time, steps=r, order=order,
+                                                      bound_variant="connected_tree")
+    with pytest.raises(ValueError, match="contiguous"):
+        trotter_bound_coefficient(chain, order=4, bound_variant="two_block")
+    if order == 4:
+        reordered = select_trotter_step_count(_chain(40, even_odd=True), time=time, error_budget=budget, order=4)
+        assert reordered.bound_variant == "two_block"
+
+
+def test_auto_keeps_the_cheaper_bound_on_dense_conflicts_and_feasible_estimates_under_limits():
+    """Auto takes the norm bound when every pair conflicts, and the explicit-limit rule keeps earlier admissions.
+
+    X, Y, Z on one qubit give lambda = 3 and D = 2, so the tree coefficient exceeds the norm one. On the
+    40-term chain a work limit that fits the norm pass (16*40*42 + 40 units) but not the tree pass leaves
+    auto with the norm bound, as before the tree bound existed, and an explicit tree request reports the
+    work of the norm bound. The same default call with an explicit large memory limit selects the same bound.
+    """
+    triple = SparsePauliOp.from_list([("X", 1.0), ("Y", 1.0), ("Z", 1.0)])
+    selection = select_trotter_step_count(triple, time=1.0, error_budget=1e-3, order=4)
+    assert selection.bound_variant == "suzuki_norm"
+    chain = _chain(40)
+    norm_work = 16 * 40 * 42 + 40
+    args = dict(time=1.0, error_budget=1e-3, order=6)
+    limited = select_trotter_step_count(chain, max_work=norm_work, **args)
+    norm = select_trotter_step_count(chain, bound_variant="suzuki_norm", **args)
+    assert (limited.bound_variant, limited.step_count) == ("suzuki_norm", norm.step_count)
+    with pytest.raises(ResourceLimitError, match=f"bound_variant='suzuki_norm', needs work={norm_work}"):
+        select_trotter_step_count(chain, max_work=norm_work, bound_variant="connected_tree", **args)
+    default = select_trotter_step_count(chain, **args)
+    assert select_trotter_step_count(chain, max_bytes=10**9, **args).to_dict() == default.to_dict()

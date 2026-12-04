@@ -1027,6 +1027,24 @@ For $P=p(p-1)/2$, $E=|A|$ and packed width $w=\lceil q/64\rceil$, the work of th
 
 The coefficient used by the library is evaluated with scaled binary64 upper products and sums, followed by rational rescaling. Its value $W_{\mathrm{up}}$ bounds the chosen triangle expression. For formula order $o\in\{1,2\}$, time multiplication, division by $r^o$ and integer step inversion use exact rationals formed from $W_{\mathrm{up}}$ and the binary64 time. Reported bounds are rounded upward. This upward rounding preserves a positive bound below the binary64 range and reports a range error above it. The resulting step count is minimal for $W_{\mathrm{up}}$, which can exceed the exact triangle coefficient. The result records whether the full or the relaxed expression was used. Pruning consumes its allowance before step selection, and a zero remaining allowance permits only a zero coefficient.
 
+#### Fourth-order Suzuki bound for two Pauli blocks
+
+Suppose the ordered terms form two contiguous blocks $A$ and $B$ such that on each qubit all nonidentity letters within a block share one Pauli axis. Each block then exponentiates exactly as the product of its term exponentials. In the Strang stage $S_2(h)=e^{-ihA/2}e^{-ihB}e^{-ihA/2}$ the first block supplies the two outer half steps. This identifies the circuit with the orientation in [Childs et al., arXiv:1912.08854v3, Appendix J, Eq. (305)](https://arxiv.org/pdf/1912.08854v3#page=71) without rearranging any terms.
+
+Write $\operatorname{ad}_X(Y)=[X,Y]$. For $v=XYZ$ in lexicographic order from $AAA$ through $BBB$, let $K_v=\operatorname{ad}_X\operatorname{ad}_Y\operatorname{ad}_Z[B,A]$. [Proposition J.1, Eq. (319)](https://arxiv.org/pdf/1912.08854v3#page=74) bounds the error of one fourth-order step by $|h|^5\sum_v b_v\|K_v\|$, with $10^4 b_v=(47,57,46,74,97,97,173,284)$. The following estimates of the eight norms use the Pauli letters and coefficient magnitudes.
+
+Let $M_G$ be the sum of coefficient magnitudes in block $G$, and $m_G(s)$ the corresponding sum over terms acting nontrivially at site $s$. Let $F$ contain the sites where the two blocks have distinct nonidentity axes. An anticommuting pair across the blocks must differ at one or more sites in $F$. Each such pair contributes twice the product of its coefficient magnitudes to the triangle bound on $\|[B,A]\|$. Counting pairs at each differing site can count a pair more than once, so an upper bound on the sum of these contributions is
+
+```math
+C=2\min\!\left(M_A M_B,\sum_{s\in F}m_A(s)m_B(s)\right).
+```
+
+For a single term $P$ of the opposite block, the mass of terms in $G$ that can anticommute with $P$ is bounded by $\sum_{s\in F\cap\mathrm{supp}(P)}m_G(s)$. Denote the maximum of this sum over opposite-block terms by $D_G$. Starting with $C$ and one term from each block, append the three outer commutators from innermost to outermost. To survive, a new term from $G$ must anticommute with the product of the previous terms, hence with at least one prior term from the opposite block. If there are $n$ such prior terms, their combined incompatible mass is at most $\min(M_G,nD_G)$. Multiply the bound by $2\min(M_G,nD_G)$ and increment the count of terms from $G$. This bounds each $\|K_v\|$ by induction and requires no enumeration of Pauli pairs or nested commutators.
+
+Two pairs of these commutators are equal. With $T=[B,A]$, the Jacobi identity gives $(\operatorname{ad}_A\operatorname{ad}_B-\operatorname{ad}_B\operatorname{ad}_A)T=[[A,B],T]=[-T,T]=0$. Applying one more commutator gives $K_{AAB}=K_{ABA}$ and $K_{BAB}=K_{BBA}$. Either estimate in an equal pair bounds the same norm, so use the smaller estimate for both weights.
+
+If the resulting coefficient is $W$, telescoping $r$ unitary steps gives an error at most $Wt^5/r^4$. The [standalone selector](api/subroutines/trotterization.md#fourth-and-higher-even-orders) also computes a Taylor remainder bound from the sum of Pauli term norms, applicable at every supported even order above two.
+
 #### Step selection on a common QPE time grid
 
 For a common-grid QPE trajectory, nonnegative integer power $k$ targets $t_k=k\,\operatorname{val}(\tau)$, where $\operatorname{val}(\tau)$ is the exact real value of the binary64 time unit. Write $W$ for an upper bound on the second-order coefficient of the kept nonidentity generator, $C$ for the L1 norm of its coefficients, and $d_{\mathrm{drop}}$ for the L1 norm of the dropped coefficients.

@@ -506,8 +506,10 @@ class _LCHSTrotterNodeRecord:
             applications zero.
         nested_commutation_checks: Nested commutation tests newly performed
             for that bound, counted as the pair tests are.
-        bound_variant: Pauli-triangle expression of pf_bound_value,
-            "exact_census" or "relaxed_prefix", or None when no census
+        bound_variant: Expression of pf_bound_value: the Pauli-triangle
+            "exact_census" or "relaxed_prefix" at orders 1 and 2, and above
+            them "suzuki_norm", "two_block" (order 4) or "connected_tree"
+            (``_higher_order_node_coefficients``). None when no coefficient
             produced it (no kept term, not evaluated or not applicable).
     """
 
@@ -525,9 +527,15 @@ class _LCHSTrotterNodeRecord:
 
     @property
     def bound_method(self) -> str | None:
-        """Return ``pauli_triangle`` for a structural bound, otherwise None."""
+        """Return the method of a structural bound, otherwise None.
+
+        ``taylor_remainder`` for "suzuki_norm", ``connected_commutator_tree``
+        for "connected_tree" and ``pauli_triangle`` for the Pauli commutator
+        sums, including the zero bound of an empty kept generator.
+        """
+        from nwqlib.subroutines.trotterization.error_budget import _BOUND_METHODS
         if self.bound_value_status == "structural_upper_bound":
-            return "pauli_triangle"
+            return _BOUND_METHODS.get(self.bound_variant, "pauli_triangle")
         return None
 
     @property
@@ -1054,7 +1062,12 @@ def _node_bound_coefficients(
     work_used: int = 0,
     linear_and_other_work: int = 0,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return each listed node's Pauli-triangle W_up from one shared structure that passed the limit checks.
+    """Return each listed node's W_up from one shared structure that passed the limit checks.
+
+    At orders 1 and 2 this is the Pauli-triangle census below. Above order 2
+    each node takes the smallest of its applicable ideal-product bounds
+    (``_higher_order_node_coefficients``), admitted before any node is
+    evaluated, with no pair table.
 
     The shared basis ``labels`` is the sorted union of the nonidentity
     labels of L and H (_union_nonidentity_labels), and node_terms maps each
@@ -1111,7 +1124,7 @@ def _node_bound_coefficients(
         that chose the expression, and ``nested_checks`` the nested tests
         made, zero for "relaxed_prefix".
     """
-    from nwqlib._limits import exceeds, memory_limit
+    from nwqlib._limits import memory_limit
     from nwqlib.subroutines.trotterization import error_budget as eb
 
     keys = tuple(keys)
@@ -1126,20 +1139,14 @@ def _node_bound_coefficients(
     limit = memory_limit(max_bytes)
 
     def admit(stage, work, size):
-        reasons = []
-        if exceeds(work, max_work):
-            reasons.append(f"{limit_owner}({work_field}=...) to at least {work + field_work_offset} "
-                           f"(now {max_work + field_work_offset})")
-        if exceeds(size, limit):
-            reasons.append(f"{limit_owner}(max_bytes=...) to at least {size} (now {max_bytes})"
-                           if max_bytes is not None else
-                           f"memory: it needs {size} bytes, above the physical memory ({limit} bytes)")
-        if reasons:
-            raise ResourceLimitError(
-                f"LCHS census {stage} exceeds its allowance. Raise " + " and ".join(reasons)
-                + f". The bytes include {census_held} bytes held by LCHS. These figures admit the "
-                "census only. Later LCHS stages are admitted separately")
+        _admit_bound_work(stage, work, size, max_work=max_work, max_bytes=max_bytes, limit=limit,
+                          limit_owner=limit_owner, work_field=work_field, field_work_offset=field_work_offset,
+                          census_held=census_held)
 
+    if order > 2:
+        return _higher_order_node_coefficients(node_terms, keys, num_qubits=q, order=order, admit=admit,
+                                               prior=work_used + linear_and_other_work, census_held=census_held,
+                                               ledger=ledger)
     admit("pair scan", prior + words * (p * (p - 1) // 2),
           census_held + eb.census_bytes(p, q, 0, order=1, variant="exact_census"))
     census = eb.census_structure(labels, q, order, weightings=nodes, max_bytes=max_bytes)
@@ -1184,6 +1191,97 @@ def _node_bound_coefficients(
                   variant=census.variant, pair_checks=census.pair_tests, nested_checks=nested_checks,
                   word_tests=census.word_tests, selection_count=census.selection_count, structures=1,
                   contractions=nodes)
+    return evaluations, ledger
+
+
+def _admit_bound_work(stage, work, size, *, max_work, max_bytes, limit, limit_owner, work_field,
+                      field_work_offset, census_held):
+    """Refuse a bound-coefficient stage whose work or bytes exceed the caller's limits, naming each field and value."""
+    reasons = []
+    if exceeds(work, max_work):
+        reasons.append(f"{limit_owner}({work_field}=...) to at least {work + field_work_offset} "
+                       f"(now {max_work + field_work_offset})")
+    if exceeds(size, limit):
+        reasons.append(f"{limit_owner}(max_bytes=...) to at least {size} (now {max_bytes})"
+                       if max_bytes is not None else
+                       f"memory: it needs {size} bytes, above the physical memory ({limit} bytes)")
+    if reasons:
+        raise ResourceLimitError(
+            f"LCHS census {stage} exceeds its allowance. Raise " + " and ".join(reasons)
+            + f". The bytes include {census_held} bytes held by LCHS. These figures admit the "
+            "census only. Later LCHS stages are admitted separately")
+
+
+def _higher_order_node_coefficients(node_terms, keys, *, num_qubits, order, admit, prior, census_held, ledger):
+    """Return each node's W_up for an even order p > 2, the smallest of its applicable ideal-product bounds.
+
+    For each node the kept nonidentity rows, in the shared lexical order that
+    the circuit applies, give three candidates, all evaluated in exact
+    rational arithmetic:
+
+    - the Taylor term-norm bound (error_budget._suzuki_norm_coefficient),
+    - at order 4, the two-block commutator bound when the node's nonzero rows
+      form at most two contiguous qubit-wise commuting groups
+      (trotterization._two_block, arXiv:1912.08854v3, Prop. J.1, Eq. (319)),
+    - the connected-support bound (error_budget.connected_tree_coefficient),
+      derived from arXiv:2306.10603v2, Theorem 1.
+
+    The smallest is kept: two-block wins a tie with the norm bound, and the
+    tree bound replaces the others only when strictly smaller, so the
+    choice depends on the input alone. A pruned row is absent from the node's rows, and the
+    product that omits it equals the union-word product with its zero
+    rotations, so every candidate bounds the circuit the node runs.
+
+    Every candidate is a nondecreasing function of the coefficient
+    magnitudes for a fixed label list and term order: a sum of products with
+    nonnegative weights, a minimum or maximum of such functions, and for the
+    two-block bound a polynomial with positive weights in group masses whose
+    groups the whole row's support fixes. A row of absolute coefficient caps
+    over a continuous bucket (sampled_plan._pair_bias) therefore bounds every
+    node of the bucket. Its two-block groups are those of the full support,
+    and each node's rows restricted to them still form two qubit-wise
+    commuting groups in the same order.
+
+    Work, with p_k the kept rows of node k on q qubits, sum_k of
+    p_k + connected_tree_work(p_k, q), plus two_block_work(p_k, q) at order
+    4, is admitted with ``census_held`` and 128*(max p_k + 1)*(q + 1) bytes
+    of label views and site masses before any node is evaluated. These units
+    are proxies for the limit checks, not timings.
+    """
+    from nwqlib.subroutines.trotterization import error_budget as eb
+    from nwqlib.subroutines.trotterization._two_block import two_block_coefficient, two_block_work
+    q = num_qubits
+    sizes = [len(node_terms[key]) for key in keys]
+    work = sum(size + eb.connected_tree_work(size, q) + (two_block_work(size, q) if order == 4 else 0)
+               for size in sizes)
+    size_bytes = census_held + 128 * (max(sizes) + 1) * (q + 1)
+    admit(f"(order-{order} structural bounds, {len(keys)} nodes)", prior + work, size_bytes)
+    evaluations, variants = {}, set()
+    for key, size in zip(keys, sizes, strict=True):
+        terms = []
+        for label, coefficient in node_terms[key]:
+            value = complex(coefficient)
+            # The absolute imaginary-residue admission of the census path.
+            if abs(value.imag) > _PAULI_COEFFICIENT_ATOL:
+                raise ValueError(
+                    "Hamiltonian coefficients must be real for Trotter error bounds; "
+                    f"term {label!r} has coefficient {value} (build the operator from "
+                    "real coefficients or simplify away numerical imaginary parts)"
+                )
+            terms.append((label, value.real))
+        coefficient, variant = eb._suzuki_norm_coefficient(terms, order), "suzuki_norm"
+        if order == 4:
+            block = two_block_coefficient(terms, q, label_bytes=0, base_work=0, max_bytes=None, max_work=None)
+            if block is not None and block <= coefficient:
+                coefficient, variant = block, "two_block"
+        tree = eb.connected_tree_coefficient(terms, order)
+        if tree < coefficient:
+            coefficient, variant = tree, "connected_tree"
+        evaluations[key] = eb._BoundCoefficientEvaluation(coefficient=coefficient, pauli_term_count=size,
+                                                          pair_commutation_checks=0, nested_commutation_checks=0,
+                                                          bound_variant=variant)
+        variants.add(variant)
+    ledger.update(work=work, bytes=size_bytes, variant=",".join(sorted(variants)), contractions=len(keys))
     return evaluations, ledger
 
 
@@ -1327,6 +1425,9 @@ def _fixed_trotter_certificate_records(
     max_steps=None,
     counts=None,
     held_bytes: int = 0,
+    pf_bound: str = "commutator",
+    transport_degree: int | None = None,
+    notes: list[str] | None = None,
 ) -> tuple[list[_LCHSTrotterNodeRecord], ...]:
     """Explicitly bound already fixed node schedules of several applications, without step selection.
 
@@ -1368,6 +1469,21 @@ def _fixed_trotter_certificate_records(
     node work accumulates in the supplied counters, and first evaluations
     carry the census tests.
 
+    With ``pf_bound="signed_transport"`` each nonzero node and application
+    also evaluates trotterization.signed_transport_bound of the node's kept
+    rows at its (elapsed_time, step_count), whose bound depends on both, and
+    the record keeps the smallest of three upper bounds on the same ideal
+    product: the commutator bound above, the transported signed enclosure and
+    the step-norm sum of the same local model, with the variant of the one
+    used (``bound_variant`` ``"signed_transport"`` or ``"step_norm_sum"`` for
+    the last two). Each evaluation gets what remains of max_structural_work
+    and of max_bytes above the bytes held here. Its consumed work is added to
+    ``structural_work`` and ``signed_transport_work``, and its byte estimate
+    plus the held bytes to ``known_peak_bytes``, whether or not it completed.
+    An evaluation stopped by a limit keeps the commutator bound for that node
+    and appends its reason to ``notes``. Equal (node, time, steps)
+    evaluations are reused.
+
     max_structural_work governs this explicitly requested structural
     refinement independently of max_dense_work. Each limit set to None
     sets no limit, and max_bytes=None uses the physical memory.
@@ -1389,6 +1505,10 @@ def _fixed_trotter_certificate_records(
                  "nested_commutation_checks", "dense_bound_attempts", "dense_bound_completed",
                  "dense_term_matrices", "dense_matrix_products", "dense_spectral_norms"):
         counts.setdefault(name, 0)
+    if pf_bound == "signed_transport":
+        for name in ("signed_transport_bounds", "signed_transport_resource_limited", "signed_transport_work",
+                     "signed_transport_peak_bytes", "signed_transport_selected", "step_norm_sum_selected"):
+            counts.setdefault(name, 0)
     order = int(method.ham_evo.order)
     if type(nodes) is not LCHSProductFormulaNodes:
         raise ValueError("fixed certificates read an existing stored node table")
@@ -1471,6 +1591,8 @@ def _fixed_trotter_certificate_records(
             counts["dense_term_matrices"] += p
             counts["dense_matrix_products"] += products*p
             counts["dense_spectral_norms"] += order*p
+    from nwqlib.subroutines.trotterization.signed_transport import signed_transport_bound
+    transport: dict = {}
     used: set[str] = set()
     results = []
     for elapsed_time, steps in schedules:
@@ -1499,17 +1621,45 @@ def _fixed_trotter_certificate_records(
             # nonzero bound is positive (trotterization.error_budget._finite_bound).
             structural = trotter_error_budget._finite_bound(
                 evaluation.coefficient, elapsed_time, order, int(step_count))
+            variant = evaluation.bound_variant
             dense = None
             if dense_validation:
                 dense = trotter_error_budget._finite_bound(
                     dense_coefficients[key], elapsed_time, order, int(step_count))
                 # The Pauli-triangle sum is an upper bound on the dense commutator
-                # norms. A 64-ulp window relative to max(1, structural, dense)
+                # norms. It is checked before the signed transport bound may
+                # replace it: both bound the same error from above, and neither
+                # need exceed the other. A 64-ulp window relative to max(1, structural, dense)
                 # keeps binary64 rounding in either evaluation from reading as a
                 # violation of that relation.
                 comparison_scale = max(1.0, structural, dense)
                 if structural + 64.0 * np.finfo(float).eps * comparison_scale < dense:
                     raise RuntimeError("structural Trotter bound does not upper-bound dense validation")
+            if pf_bound == "signed_transport":
+                signed = transport.get((key, elapsed_time, int(step_count)))
+                if signed is None:
+                    remaining = None if max_structural_work is None else max_structural_work - counts["structural_work"]
+                    # The child gets the byte allowance left above the data held here.
+                    allowance = None if max_bytes is None else max(1, max_bytes - held)
+                    signed = signed_transport_bound(
+                        SparsePauliOp.from_list(list(rows[key])), time=elapsed_time, steps=int(step_count),
+                        order=order, degree=transport_degree, max_work=remaining, max_bytes=allowance)
+                    counts["structural_work"] += signed.work
+                    counts["signed_transport_work"] += signed.work
+                    counts["signed_transport_peak_bytes"] = max(counts["signed_transport_peak_bytes"],
+                                                                signed.estimated_bytes)
+                    counts["known_peak_bytes"] = max(counts["known_peak_bytes"], held + signed.estimated_bytes)
+                    if signed.status == "enclosed":
+                        counts["signed_transport_bounds"] += 1
+                    else:
+                        counts["signed_transport_resource_limited"] += 1
+                        if notes is not None:
+                            notes.append(f"node {key} at t={elapsed_time!r}, r={int(step_count)}: {signed.reason}")
+                    transport[key, elapsed_time, int(step_count)] = signed
+                if signed.status == "enclosed" and signed.decision_upper < structural:
+                    structural, variant = signed.decision_upper, signed.decision_upper_source
+                    counts["signed_transport_selected" if variant == "signed_transport"
+                           else "step_norm_sum_selected"] += 1
             records.append(
                 _LCHSTrotterNodeRecord(
                     pf_bound_value=structural,
@@ -1523,7 +1673,7 @@ def _fixed_trotter_certificate_records(
                     pauli_term_count=evaluation.pauli_term_count,
                     pair_commutation_checks=evaluation.pair_commutation_checks,
                     nested_commutation_checks=evaluation.nested_commutation_checks,
-                    bound_variant=evaluation.bound_variant,
+                    bound_variant=variant,
                 )
             )
         results.append(records)
@@ -1624,6 +1774,8 @@ def _trotter_budget_quadrature_terms(
     from nwqlib.subroutines.trotterization import (
         TROTTER_BOUND_REFERENCE,
     )
+    from nwqlib.subroutines.trotterization.error_budget import CONNECTED_TREE_REFERENCE
+    from nwqlib.subroutines.trotterization._schedule import stage_count
 
     records = [
         selection
@@ -1647,6 +1799,7 @@ def _trotter_budget_quadrature_terms(
     work_counts = [record.algebraic_work_counts for record in records]
     terms = {
         "trotter_formula_order": int(method.ham_evo.order),
+        "trotter_stages_per_step": stage_count(int(method.ham_evo.order)),
         "trotter_step_counts": [record.step_count for record in records],
         "trotter_bound_value_max": (
             float(max(bound for bound in bound_values if bound is not None))
@@ -1654,8 +1807,13 @@ def _trotter_budget_quadrature_terms(
             else None
         ),
         "trotter_synthesis_error_bound": trotter_synthesis_error_bound,
-        "trotter_bound_reference": TROTTER_BOUND_REFERENCE,
-        "trotter_bound_method": "pauli_triangle" if evaluated else None,
+        "trotter_bound_reference": TROTTER_BOUND_REFERENCE + (
+            "; " + CONNECTED_TREE_REFERENCE
+            if any(record.bound_variant == "connected_tree" for record in records) else ""),
+        "trotter_bound_method": (
+            ",".join(sorted({record.bound_method for record in records if record.bound_method is not None}))
+            or "pauli_triangle"
+        ) if evaluated else None,
         "trotter_bound_variants": sorted({record.bound_variant for record in records
                                           if record.bound_variant is not None}),
         "trotter_bound_status": (
@@ -1970,11 +2128,13 @@ def lchs_quadrature_summary(
     l_norm = quadrature_data.l_norm
     coefficient_plan = quadrature_data.coefficient_plan
     provider_record = coefficient_plan.record()
+    # The name carries the selected order: Lie at order 1 and the recursive
+    # Suzuki product of that even order otherwise.
     trotter_formula = (
         {
             "trotter_formula": "lie_1_sorted_pauli_product"
             if method.ham_evo.order == 1
-            else "suzuki_2_sorted_pauli_product"
+            else f"suzuki_{int(method.ham_evo.order)}_sorted_pauli_product"
         }
         if he_backend == "trotter"
         else {}
@@ -2360,6 +2520,24 @@ def _build_product_formula_select_plan(
         for label in sorted(set(decomposition.l_coefficients) | set(decomposition.h_coefficients))
         if label != decomposition.identity_label
     )
+    # One step of the union word has W occurrences, a closed form in the
+    # label count and order (trotterization._schedule.occurrence_count). The
+    # template (128 bytes per occurrence for its tuple, label reference and
+    # multiplier) and at least one repetition block of angle tables (8*W*S
+    # bytes, W*S entries filled) are admitted before the template exists, so
+    # a high-order step that cannot fit is refused before it is expanded.
+    from nwqlib.subroutines.trotterization._schedule import occurrence_count
+    width = occurrence_count(len(pauli_labels), int(method.ham_evo.order))
+    minimum_table = width*padded_node_count
+    _check_bytes(selection_bytes + 128*width + 8*minimum_table, max_bytes,
+                 f"product-formula occurrence word ({width} occurrences per step) and one angle-table block")
+    if exceeds(selection_work + 9*minimum_table, max_select_work):
+        raise ResourceLimitError(
+            f"product-formula angle-table selection needs {selection_work + 9*minimum_table} units of "
+            f"max_select_work, above the {max_select_work} left after {charged_before} already charged; this stage "
+            f"needs max_select_work to be at least {selection_work + 9*minimum_table + charged_before} "
+            f"(now {max_select_work+charged_before}). One repetition block holds {width} occurrences per step on "
+            f"{padded_node_count} address slots")
     occurrence_template = product_formula_occurrence_template(
         pauli_labels,
         order=method.ham_evo.order,
@@ -2459,7 +2637,7 @@ def _build_product_formula_select_plan(
     ):
         angle_peak_bytes += 24 * padded_node_count
     _check_bytes(
-        selection_bytes + angle_peak_bytes,
+        selection_bytes + 128*len(occurrence_template) + angle_peak_bytes,
         max_bytes,
         "product-formula angle tables",
     )

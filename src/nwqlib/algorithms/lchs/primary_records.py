@@ -60,9 +60,14 @@ class LCHSPairBias(Record):
     Product-formula stage. A branch at elapsed time t whose node k lies in
     bucket b runs at least r_b order-p product-formula steps, so its
     operator error is ``delta <= Wbar*t**(p+1)/r_b**p``, with Wbar the
-    Pauli-triangle census of its coefficients k*l_P + h_P in the emitted
-    label order (Childs et al., doi:10.1103/PhysRevX.11.011020,
-    Propositions 9-10). A row runs max(r_b(x), r_b(y)) steps on both
+    product-formula coefficient of its coefficients k*l_P + h_P in the
+    emitted label order. At orders 1 and 2 it is the Pauli-triangle census
+    of Childs et al., doi:10.1103/PhysRevX.11.011020, Propositions 9-10.
+    At a higher even order it is the smallest of the Taylor term-norm bound
+    (arXiv:1912.08854v3, Eq. (14)), the two-block bound at order 4
+    (arXiv:1912.08854v3, Prop. J.1, Eq. (319)) and the connected-support
+    bound derived from arXiv:2306.10603v2, Theorem 1, each an upper bound on the same
+    coefficient. A row runs max(r_b(x), r_b(y)) steps on both
     branches, so each branch keeps its own bound whatever its partner. For
     independent branch draws,
 

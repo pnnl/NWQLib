@@ -1,4 +1,4 @@
-"""Deterministic Trotter error budgets with commutator scaling.
+"""Deterministic error budgets for Lie–Trotter and recursive Suzuki product formulas.
 
 Implements the tight low-order product-formula error bounds of Childs, Su,
 Tran, Wiebe, and Zhu, "Theory of Trotter error with commutator scaling",
@@ -14,11 +14,20 @@ rule in Sec. 5.2 (p. 40).
   p. 011020-22.
 - Second-order Suzuki bound: Proposition 10, Eq. (121), Sec. V A,
   p. 011020-22.
+- Even orders above two: use Suzuki's recursive formula in
+  arXiv:1912.08854v3, Sec. 2.3, Eq. (14), and the Taylor remainder bound
+  derived in ``_suzuki_norm_coefficient``. At order four, two contiguous
+  qubit-wise commuting groups also admit the commutator bound in its
+  Proposition J.1, Eq. (319). At every order the connected-support bound
+  (T1) of ``connected_tree_coefficient``, derived here from Schubert and
+  Mendl, arXiv:2306.10603v2, Theorem 1, applies to any term list. These bounds
+  describe the ideal product formula. Errors in forming gate angles and
+  compiling gates are separate.
 - Step-count selection: the Sec. V B rule (p. 011020-23). Divide the
   evolution into ``r`` Trotter steps, apply the per-step bound within each
   step, and take the smallest ``r`` for which the total
   ``r * bound(t / r)`` is at most the requested budget. The paper finds this
-  ``r`` by binary search. Both bounds here are closed-form monomials in
+  ``r`` by binary search. The bounds here are monomials in
   ``1 / r``, so the smallest ``r`` is exact ceil arithmetic.
 
 Ordering convention. Both propositions are stated for t >= 0 with the
@@ -41,15 +50,15 @@ number of nested tests, w the mask words per test and K the number of
 weightings contracted with the same masks, so the count is the larger of
 the w N(A) nested word tests and the K N(A) weight products.
 
-Outward evaluation. The Pauli-triangle coefficient is evaluated with scaled
+Outward evaluation. The low-order Pauli-triangle coefficient is evaluated with scaled
 binary64 upper products and sums, followed by rational rescaling. Its value
-W_up bounds the chosen triangle expression. For formula order o in {1,2},
+W_up bounds the chosen triangle expression. For every supported order o,
 time multiplication, division by r**o and integer step inversion use exact
 rationals formed from W_up and the stored binary64 time. Returned bounds
 are rounded upward (``_upward_float``). This keeps a positive bound
 below the binary64 range positive and reports a range error above it. The
-chosen count is minimal for W_up, which can exceed the exact triangle
-coefficient. The record names the full or relaxed expression. Pruning uses
+chosen count is minimal for W_up. The record identifies the coefficient
+expression in its bound_variant field. Pruning uses
 its share of the allowance before the step count is chosen, and a zero
 remaining allowance accepts only a zero coefficient. The function
 ``dense_trotter_bound_coefficient`` evaluates the tail-sum
@@ -95,6 +104,9 @@ References:
     Childs, A. M., Su, Y., Tran, M. C., Wiebe, N., & Zhu, S. (2021). Theory of Trotter
     error with commutator scaling. Physical Review X, 11, 011020.
     doi:10.1103/PhysRevX.11.011020 arXiv:1912.08854v3
+
+    Schubert, A., & Mendl, C. B. (2023). Trotter error with commutator scaling for
+    the Fermi-Hubbard model. arXiv:2306.10603v2
 """
 
 from __future__ import annotations
@@ -102,8 +114,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import reduce
-from math import ceil, frexp, fsum, gcd, inf, isfinite, isqrt, nextafter
-from sys import float_info
+from math import ceil, factorial, frexp, fsum, gcd, inf, isfinite, isqrt, nextafter
+from sys import float_info, maxsize
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -125,6 +137,12 @@ TROTTER_BOUND_REFERENCE = (
     "Proposition, equation and section numbers follow Phys. Rev. X"
 )
 """Citation text of the Trotter error bounds, Childs et al., Phys. Rev. X 11, 011020 (2021), doi:10.1103/PhysRevX.11.011020, with the note that cited proposition, equation and section numbers follow that journal version."""
+
+CONNECTED_TREE_REFERENCE = (
+    "Schubert and Mendl, Trotter error with commutator scaling for the Fermi-Hubbard model, "
+    "arXiv:2306.10603v2, Theorem 1, Eqs. (6), (9)-(10), majorized by connected anticommutation trees"
+)
+"""Citation text of the connected-support bound (``connected_tree_coefficient``)."""
 
 BOUND_VARIANTS = ("exact_census", "relaxed_prefix")
 # "auto" chooses the exact second-order census when N(A)*max(w, K) is at
@@ -190,6 +208,11 @@ _VARIANT_STEP_FORMULAS = {
         f"upper coefficient {_SEC_VB}"
     ),
 }
+_TWO_BLOCK_FORMULA = (
+    "W_up * t^5 / r^4 for the ideal fourth-order Suzuki product. W_up bounds the weighted "
+    "sum of eight nested commutator norms for qubit-wise commuting groups A and B by incident Pauli mass "
+    "at differing axes and opposite-group neighbor mass (arXiv:1912.08854v3, Prop. J.1, Eq. (319))."
+)
 _COMMON_BOUND_FORMULA = (
     "Unitary composition of the ordered second-order step gives "
     f"r*W_up*abs(val(h_hat))**3 {_PROP10}"
@@ -199,7 +222,23 @@ _COMMON_STEP_FORMULA = (
     "the represented step against every prefix's completed structural allowance."
 )
 
-_SYNTHESIS_METHODS = {1: "lie_trotter", 2: "suzuki_trotter"}
+_SUZUKI_BOUND_FORMULA = (
+    "W_up * t^(p+1) / r^p for the ideal order-p Suzuki product formula, "
+    "W_up = (1 + A_p^(p+1)) * (sum_i |c_i|)^(p+1) / (p+1)! "
+    "(zero for at most one nonzero term). A_p bounds the sum of absolute "
+    "Strang stage durations at unit time. Taylor remainder applied to the recursion "
+    "in arXiv:1912.08854v3, Eq. (14)."
+)
+_CONNECTED_TREE_FORMULA = (
+    "W_up * t^(p+1) / r^p for the ideal order-p product formula in the given term order, "
+    "W_up = 2^p (p+1)^(p-1) V_p^(p+1) lambda D^p / (p+1)!, lambda = sum_a |c_a|, "
+    "D >= max_a sum over the anticommuting neighbors b of a of |c_b| from per-site axis masses, "
+    "V_p >= the absolute stage duration of one term. Nonzero nested Pauli commutators of the "
+    "Schubert-Mendl sum (arXiv:2306.10603v2, Theorem 1, Eqs. (6), (9)-(10), pivot s = 1) "
+    "have connected anticommutation graphs, bounded by spanning trees (Cayley's count)."
+)
+_BOUND_METHODS = {"suzuki_norm": "taylor_remainder", "connected_tree": "connected_commutator_tree",
+                  "signed_transport": "signed_transport", "step_norm_sum": "signed_transport_step_norm_sum"}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -210,17 +249,19 @@ class TrotterStepSelection:
     returns it. Its `step_count` field holds the result, and `bound_value` is
     its certified error bound. The fields below are read-only.
 
-    The fields follow the quantities of Childs et al. (2021).
     ``bound_value`` is the certified total additive Trotter error bound
     ``step_count * bound(evolution_time / step_count)`` at the chosen step
     count (at most ``error_budget``). The properties ``bound_formula`` and
     ``step_formula`` give the per-application bound and the smallest-r
     arithmetic as text with their sources.
 
-    The Pauli-triangle coefficient used for the bound, ``W_up``, is
-    evaluated with scaled binary64 products and sums rounded upward,
-    followed by exact rational rescaling. ``bound_variant`` identifies the
-    expression that this coefficient bounds.
+    For orders 1 and 2, the Pauli-triangle coefficient ``W_up`` uses
+    scaled binary64 products and sums rounded upward, followed by exact
+    rational rescaling. Higher orders bound the Taylor remainder using
+    the sum of the term norms. At order four, two contiguous qubit-wise
+    commuting groups may give a smaller commutator bound. The bounds
+    describe ideal product-formula error. ``bound_variant`` identifies
+    the coefficient expression.
 
     **Common selection.** A common selection, made by ``select_common_step``
     for QPE (quantum phase estimation) powers on a common time grid, uses one
@@ -263,7 +304,7 @@ class TrotterStepSelection:
       ``r_max`` the largest of those counts.
 
     Attributes:
-        formula_order: Lie-Trotter order 1 or symmetric Suzuki order 2.
+        formula_order: Lie–Trotter order 1 or the positive even order of the Suzuki formula.
             On a common selection, it is the order of the shared ordered
             product-formula step. Common QPE trajectories use the symmetric
             second-order Suzuki formula.
@@ -295,11 +336,14 @@ class TrotterStepSelection:
         nested_commutation_checks: Number of new nested commutation tests
             that this selection performed, zero for `"relaxed_prefix"` or a
             reused Pauli commutation table.
-        bound_variant: Pauli-triangle expression used, `"exact_census"` for
+        bound_variant: Coefficient expression used, `"exact_census"` for
             the full expression over the anticommuting pairs and, at second
             order, every later term anticommuting with each pair product, or
             `"relaxed_prefix"` for the second-order degree-capped suffix
-            relaxation. Order 1 uses `"exact_census"`.
+            relaxation. Order 1 uses `"exact_census"`. Higher even orders
+            use `"suzuki_norm"`, the Taylor bound based on the sum of term norms,
+            `"connected_tree"` for the connected-support commutator bound, or
+            `"two_block"` for the fourth-order two-group commutator bound.
         common_tau: Finite positive binary64 time unit. The exact target
             time at integer power p is p times its represented value.
         common_g: Greatest common divisor of the positive requested integer
@@ -346,6 +390,13 @@ class TrotterStepSelection:
     common_prefix_bounds: tuple[tuple[int, float], ...] | None = None
 
     def __post_init__(self):
+        _validate_order(self.formula_order)
+        if self.formula_order > 2:
+            variants = ("suzuki_norm", "two_block", "connected_tree") if self.formula_order == 4 else (
+                "suzuki_norm", "connected_tree")
+            if self.bound_variant not in variants or self.common_recheck_outcome is not None:
+                raise ValueError(f"order {self.formula_order} selections use {variants} for a single evolution time")
+            return
         if self.bound_variant not in BOUND_VARIANTS:
             raise ValueError(f"unknown Pauli-triangle bound variant {self.bound_variant!r}")
         if self.formula_order == 1 and self.bound_variant == "relaxed_prefix":
@@ -358,30 +409,41 @@ class TrotterStepSelection:
         For a common selection, it names the composition of the step that
         the circuit uses.
         """
-        order = 1 if self.formula_order == 1 else 2
+        if self.formula_order > 2:
+            if self.bound_variant == "two_block":
+                return _TWO_BLOCK_FORMULA
+            if self.bound_variant == "connected_tree":
+                return _CONNECTED_TREE_FORMULA
+            return _SUZUKI_BOUND_FORMULA
         if self.common_recheck_outcome is not None:
             return _COMMON_BOUND_FORMULA
-        return _VARIANT_BOUND_FORMULAS[order, self.bound_variant]
+        return _VARIANT_BOUND_FORMULAS[self.formula_order, self.bound_variant]
 
     @property
     def step_formula(self) -> str:
         """Integer inversion of ``W_up*abs(t)**(order+1)/r**order`` against the remaining error budget."""
-        order = 1 if self.formula_order == 1 else 2
+        if self.formula_order > 2:
+            return "Smallest positive integer r satisfying r^p >= W_up * t^(p+1) / epsilon, p = formula_order"
         if self.common_recheck_outcome is not None:
             return _COMMON_STEP_FORMULA
-        return _VARIANT_STEP_FORMULAS[order]
+        return _VARIANT_STEP_FORMULAS[self.formula_order]
 
     @property
     def synthesis_method(self) -> str:
-        """Qiskit product formula used for the circuit: `"lie_trotter"` at order 1, `"suzuki_trotter"` at order 2."""
+        """Qiskit synthesis name, `"lie_trotter"` at order 1 and `"suzuki_trotter"` at even orders."""
 
-        return _SYNTHESIS_METHODS[self.formula_order]
+        return "lie_trotter" if self.formula_order == 1 else "suzuki_trotter"
 
     @property
     def bound_method(self) -> str:
-        """Name of the bound, `"pauli_triangle"`: commutator norms bounded by the Pauli triangle inequality."""
+        """Name of the operator-norm bound.
 
-        return "pauli_triangle"
+        `"pauli_triangle"` for the Pauli commutator sums of orders 1 and 2 and
+        the fourth-order two-block bound, `"taylor_remainder"` for term norms,
+        or `"connected_commutator_tree"` for the connected-support bound.
+        """
+
+        return _BOUND_METHODS.get(self.bound_variant, "pauli_triangle")
 
     @property
     def bound_value_status(self) -> str:
@@ -577,8 +639,7 @@ def _validated_terms(hamiltonian: SparsePauliOp) -> list[tuple[str, float]]:
 
     Rejects non-real coefficients, because the bounds and the delegated
     rotations require Hermitian summands. Also rejects identity terms. An
-    identity summand commutes with everything, so every commutator in
-    Eqs. (120)-(121) vanishes and it contributes only the global phase
+    identity summand commutes with every other term and contributes only the global phase
     ``exp(-i t c)``, which the compact Pauli-evolution representation cannot
     carry. Callers of the public functions remove it and track that phase
     themselves. The QPE Methods split it off in the same way
@@ -607,24 +668,24 @@ def _validated_terms(hamiltonian: SparsePauliOp) -> list[tuple[str, float]]:
             )
         if set(label) == {"I"}:
             raise ValueError(
-                "Hamiltonian contains an identity term, which only shifts the "
-                "global phase and does not change any Trotter error bound "
-                "(all its commutators vanish); remove it from the operator "
-                "and track exp(-i * time * coefficient) classically"
+                "Hamiltonian contains an identity term. Remove it from the operator "
+                "and track its global phase exp(-i * time * coefficient) separately."
             )
         terms.append((label, value.real))
     return terms
 
 
 def _validate_order(order: int) -> int:
-    """Return ``order`` as int if it is 1 (Lie-Trotter) or 2 (second-order Suzuki), else raise ValueError."""
-    if order not in _SYNTHESIS_METHODS:
-        raise ValueError(
-            "formula order must be 1 (first-order Lie-Trotter, CSTWZ Phys. Rev. X "
-            "doi:10.1103/PhysRevX.11.011020 "
-            f"Prop. 9) or 2 (second-order Suzuki, Prop. 10); got {order!r}"
-        )
-    return int(order)
+    """Validate an order for which Qiskit can index a recursive Suzuki step."""
+    if order in (1, 2):
+        return int(order)
+    if not isinstance(order, (int, np.integer)) or order < 4 or order % 2:
+        raise ValueError(f"formula order must be 1 (Lie-Trotter) or a positive even integer (Suzuki); got {order!r}")
+    order = int(order)
+    levels = order // 2 - 1
+    if levels >= maxsize.bit_length() or 5**levels > maxsize:
+        raise ValueError("step estimate unavailable: a single Suzuki step has more Strang stages than sys.maxsize")
+    return order
 
 
 def _validate_time(time: float) -> float:
@@ -682,18 +743,16 @@ def _tail_commutator_norms(terms, order: int) -> list[tuple[float, ...]]:
 class _BoundCoefficientEvaluation:
     """Prefactor W_up of bound(t) = W_up*t**(order+1) with the census work that produced it.
 
-    The coefficient is the rational upper enclosure produced by scaled
-    binary64 products and sums rounded upward, followed by exact rational
-    rescaling in ``coefficient_up``.
+    The coefficient is a rational upper enclosure of the selected
+    commutator or Taylor remainder bound.
 
     Attributes:
-        coefficient: W_up, a rational upper bound on the chosen
-            Pauli-triangle expression (``coefficient_up``).
+        coefficient: W_up for the selected commutator or Taylor bound.
         pauli_term_count: Number of Pauli terms in the census.
         pair_commutation_checks: Logical pair tests performed, P = p(p-1)/2.
         nested_commutation_checks: Logical nested tests performed, N(A) for
             the exact order-2 census and zero otherwise.
-        bound_variant: "exact_census" or "relaxed_prefix".
+        bound_variant: "exact_census", "relaxed_prefix", "suzuki_norm" or "two_block".
         nested_word_tests: w*N(A), the logical nested word tests of the
             full expression, whether or not the tests were made. For one
             weighting it is the count that chose the expression at order 2
@@ -1247,6 +1306,160 @@ def _validate_limit(value, name, *, minimum):
     return int(value)
 
 
+def _ceil_nth_root(value: int, degree: int) -> int:
+    """Smallest integer whose degree-th power reaches a nonnegative integer."""
+    if value < 2:
+        return value
+    # Integer Newton iteration from above gives floor((value - 1)**(1/degree)).
+    target = value - 1
+    root = 1 << ((target.bit_length() + degree - 1) // degree)
+    while True:
+        smaller = ((degree - 1) * root + target // root**(degree - 1)) // degree
+        if smaller >= root:
+            return root + 1
+        root = smaller
+
+
+def _suzuki_norm_coefficient(terms, order):
+    """Bound the Taylor remainder of one ideal Suzuki step without expanding it.
+
+    Eq. (14) of arXiv:1912.08854v3 gives an order-p product S_p(h). The
+    Taylor coefficients of S_p(h) and exp(-ihH) at zero agree through p.
+    Put n = p+1 and L = sum |c_i|. Along real h, all factors are unitary.
+    The product rule and the multinomial theorem bound the n-th derivative
+    of S_p by (A_p L)**n, where A_p bounds the sum of the absolute durations
+    of its Strang stages at unit time. The derivative of exp(-ihH) has
+    norm at most L**n. The two integral Taylor remainders therefore sum to
+    at most (A_p**n+1) * L**n * |h|**n/n!.
+
+    At recursion order k the four positive weights u=1/(4-x) and one
+    negative weight 1-4u multiply the sum of absolute durations by
+    8u-1=(4+x)/(4-x), x=4**(1/(k-1)). This ratio increases with x.
+    Round x up to a binary64-spaced dyadic using an integer root, then
+    compute the bound entirely in rational arithmetic.
+    """
+    if sum(c != 0 for _, c in terms) <= 1:
+        return Fraction(0)
+    mass = sum(Fraction(abs(c)) for _, c in terms)
+    variation = _suzuki_variation_upper(order)
+    n = order + 1
+    return (1 + variation**n) * mass**n / factorial(n)
+
+
+def _suzuki_variation_upper(order):
+    """Return a rational upper bound on V_p, the absolute Strang-stage duration of one term in a unit Suzuki step.
+
+    V_1 = V_2 = 1. At recursion order k the four positive weights u = 1/(4-x)
+    and one negative weight 1-4u multiply it by 8u-1 = (4+x)/(4-x) with
+    x = 4**(1/(k-1)), a ratio that increases with x. With S = 2**52, the
+    integer R_k = ceil((4*S**(k-1))**(1/(k-1))) gives R_k/S >= x and
+    R_k/S < 4, so the product of (4*S + R_k)/(4*S - R_k) over k = 4, 6, ..., p
+    bounds V_p from above (``_suzuki_norm_coefficient``,
+    ``connected_tree_coefficient``).
+    """
+    scale = 1 << (float_info.mant_dig - 1)
+    variation = Fraction(1)
+    for k in range(4, order + 1, 2):
+        upper_root = _ceil_nth_root(4 * scale**(k - 1), k - 1)
+        variation *= Fraction(4 * scale + upper_root, 4 * scale - upper_root)
+    return variation
+
+
+# Connected-support bound for an ordered Pauli sum at every supported order.
+#
+# Let H = sum_a c_a P_a be the ordered real list that the product applies,
+# w_a = |c_a|, lambda = sum_a w_a, and a ~ b when P_a P_b = -P_b P_a (so a is
+# never a neighbor of itself and equal labels at different positions commute).
+# Let D >= max_{a: w_a > 0} sum_{b ~ a} w_b. Then for every real h
+#
+#   ||S_p(h) - exp(-i h H)|| <= |h|**(p+1) W_tree,
+#   W_tree = 2**p (p+1)**(p-1) V_p**(p+1) lambda D**p / (p+1)!,      (T1)
+#
+# for p = 1 (Lie) and every positive even p (Strang and the recursive Suzuki
+# products of arXiv:1912.08854v3, Eq. (14)), with V_p the absolute stage
+# duration of one term in a unit step (``_suzuki_variation_upper``).
+#
+# Derivation. Schubert and Mendl, "Trotter error with commutator scaling for
+# the Fermi-Hubbard model", arXiv:2306.10603v2, Theorem 1, Eqs. (6), (9)-(10),
+# bound the error of a general order-p splitting S_p(h) = exp(-ihA_K) ...
+# exp(-ihA_1), A_1 acting first, with A_j holding all scalar weights. At the
+# pivot s = 1 the first sum of their Eq. (9) is empty and the coefficient of
+# |h|**(p+1) is at most
+#   (1/(p+1)!) sum_{j=2}^K sum_{q_2+...+q_j = p, q_j > 0} binom(p; q_2..q_j)
+#       ||ad_{A_2}^{q_2} ... ad_{A_j}^{q_j} B_j||,   B_j = sum_{l<j} A_l.
+# Write A_k = s_k c_{g(k)} P_{g(k)} for the unmerged stage list with signed
+# durations s_k. (1) Expanding B_j by linearity and the triangle inequality,
+# the multinomial counts the ordered p-tuples of positions in {2..j} with the
+# given multiplicities and maximum j; each tuple gets one copy of the norm.
+# (2) Label the p+1 occurrences of a summand 0..p (repeats included) and join
+# two that anticommute. A nonzero nested Pauli commutator is twice the outer
+# Pauli times the inner product, up to a unit phase, so the outer Pauli
+# anticommutes with an odd number of earlier occurrences: every nonzero
+# summand has a connected graph and norm at most 2**p prod |s_k| w_{g(k)}.
+# (3) The terms are nonnegative, so the sum extends to all independent
+# positions k_0..k_p in {1..K}. Each input index has absolute duration sum
+# V_p over its stages, so the sum is V_p**(p+1) times the sum over input-index
+# tuples of prod w_{a_v} times the connectivity indicator. (4) A connected
+# graph on p+1 labelled vertices has a spanning tree. For each of the
+# (p+1)**(p-1) labelled trees (Cayley), summing a leaf's index with its
+# parent fixed costs at most D, and after p leaves the root costs lambda.
+#
+# D is computed by one site scan, without a pair table: with
+# M_z(b) = sum_{a: P_a(z) = b} w_a, an anticommuting neighbor of a differs
+# from it on some site with two different nonidentity axes, so
+# L_a = sum_{z: P_a(z) != I} sum_{b != P_a(z)} M_z(b) counts its weight at
+# least once, and lambda - w_a counts every other term. Their minimum, maxed
+# over a with w_a > 0, is a valid D.
+# The input weights are binary64 values, hence dyadic rationals. With one
+# common power-of-two denominator, lambda, the site masses, L_a and
+# lambda - w_a are exact integers, and (T1) is formed with exact rationals
+# from the upper V_p. The bound concerns the ideal product. Angle rounding,
+# compilation and noise are separate.
+
+
+def connected_tree_work(terms: int, width: int) -> int:
+    """Return the work units of ``connected_tree_coefficient`` for ``terms`` labels of ``width`` characters.
+
+    Two passes over the label characters (2*m*q), the common denominator
+    and integer weights (2*m) and the 4*q site mass cells (three axes and
+    their sum). These are proxies for an explicit work limit, not timings.
+    """
+    return 2 * terms * width + 2 * terms + 4 * width
+
+
+def connected_tree_coefficient(terms, order):
+    """Return the exact rational W_tree of (T1) for ordered real ``(label, coefficient)`` terms.
+
+    Zero for at most one nonzero term or when every positive-weight pair
+    commutes at every site. Labels are equal-width I/X/Y/Z strings and
+    repeated labels are allowed. Zero coefficients contribute nothing.
+    """
+    weights = [(label, Fraction(abs(float(c)))) for label, c in terms if c]
+    if len(weights) <= 1:
+        return Fraction(0)
+    denominator = max(weight.denominator for _, weight in weights)
+    integers = [(label, int(weight * denominator)) for label, weight in weights]
+    width = len(integers[0][0])
+    # M_z(b) for b = X, Y, Z, and their sum over the three axes at each site.
+    site = {"X": [0] * width, "Y": [0] * width, "Z": [0] * width}
+    total = 0
+    for label, weight in integers:
+        total += weight
+        for z, axis in enumerate(label):
+            if axis != "I":
+                site[axis][z] += weight
+    occupied = [x + y + z for x, y, z in zip(site["X"], site["Y"], site["Z"], strict=True)]
+    neighbors = 0
+    for label, weight in integers:
+        crossing = sum(occupied[z] - site[axis][z] for z, axis in enumerate(label) if axis != "I")
+        neighbors = max(neighbors, min(total - weight, crossing))
+    if neighbors == 0:
+        return Fraction(0)
+    n = order + 1
+    return (Fraction(2**order * n**(order - 1), factorial(n)) * _suzuki_variation_upper(order) ** n
+            * Fraction(total, denominator) * Fraction(neighbors, denominator) ** order)
+
+
 def _bound_coefficient_evaluation(
     hamiltonian: SparsePauliOp,
     *,
@@ -1255,7 +1468,7 @@ def _bound_coefficient_evaluation(
     max_work: int | None = None,
     max_bytes: int | None = None,
 ) -> _BoundCoefficientEvaluation:
-    """Validate the terms, choose the census expression and evaluate the operator's Pauli-triangle W_up.
+    """Validate the terms and evaluate the coefficient of the requested product formula.
 
     The label conversion, ``128*p*(q+1)`` bytes for p terms on q qubits,
     is checked against ``max_bytes`` (None: the physical memory) before
@@ -1265,13 +1478,69 @@ def _bound_coefficient_evaluation(
     ``w*p(p-1)/2`` pair tests is checked before the labels are converted,
     and that work plus ``census_work`` of the chosen expression after the
     pair scan and before any nested test. A refusal states the requirement
-    and, for the exact census, the work of the relaxed one.
+    and, for the exact census, the work of the relaxed one. Above order
+    two, the norm bound uses label conversion and the sum of the term
+    norms. The optional fourth-order two-block bound also visits the
+    sites of the supplied terms.
     """
     order = _validate_order(order)
     if max_work is not None:
         max_work = _validate_limit(max_work, "max_work", minimum=1)
     p, q = int(hamiltonian.size), int(hamiltonian.num_qubits)
-    check_memory(128 * p * (q + 1), max_bytes, "Pauli label conversion of the census")
+    check_memory(128 * p * (q + 1), max_bytes, "Pauli label conversion")
+    if order > 2:
+        variants = ("auto", "suzuki_norm", "two_block", "connected_tree") if order == 4 else (
+            "auto", "suzuki_norm", "connected_tree")
+        if bound_variant not in variants:
+            raise ValueError(f"order {order} requires bound_variant in {variants}; got {bound_variant!r}")
+        work = 16 * p * (q + 1) + p
+        if exceeds(work, max_work):
+            raise ResourceLimitError(f"Suzuki term-norm bound needs work={work}, above max_work={max_work}")
+        terms = _validated_terms(hamiltonian)
+        norm_work = work
+        two_block = None
+        if order == 4 and bound_variant in ("auto", "two_block"):
+            from ._two_block import two_block_coefficient, two_block_work
+
+            try:
+                two_block = two_block_coefficient(terms, q, label_bytes=128 * p * (q + 1),
+                                                  base_work=work, max_bytes=max_bytes, max_work=max_work)
+            except ResourceLimitError:
+                if bound_variant == "two_block":
+                    raise
+            else:
+                work += two_block_work(p, q)
+            if bound_variant == "two_block":
+                if two_block is None:
+                    raise ValueError("two_block requires at most two contiguous qubit-wise commuting Pauli groups")
+                return _BoundCoefficientEvaluation(two_block, p, 0, 0, "two_block")
+        tree = None
+        if bound_variant in ("auto", "connected_tree"):
+            # The tree pass is the explicit request, or under "auto" the
+            # optional structural pass of the standalone selector, skipped
+            # when the caller's explicit limits leave no room for it, as for
+            # the fourth-order two-block pass. Its arrays are three integer
+            # site masses per qubit and one integer weight per term.
+            need = work + connected_tree_work(p, q)
+            tree_bytes = 128 * p * (q + 1) + 128 * p + 128 * q
+            try:
+                if exceeds(need, max_work):
+                    raise ResourceLimitError(f"connected-tree bound needs work={need}, above max_work={max_work}")
+                check_memory(tree_bytes, max_bytes, "connected-tree site masses")
+            except ResourceLimitError as error:
+                if bound_variant == "connected_tree":
+                    raise ResourceLimitError(f"{error}. The Taylor term-norm bound, bound_variant='suzuki_norm', "
+                                             f"needs work={norm_work}") from None
+            else:
+                tree = connected_tree_coefficient(terms, order)
+            if bound_variant == "connected_tree":
+                return _BoundCoefficientEvaluation(tree, p, 0, 0, "connected_tree")
+        best = _BoundCoefficientEvaluation(_suzuki_norm_coefficient(terms, order), p, 0, 0, "suzuki_norm")
+        if two_block is not None and two_block <= best.coefficient:
+            best = _BoundCoefficientEvaluation(two_block, p, 0, 0, "two_block")
+        if tree is not None and tree < best.coefficient:
+            best = _BoundCoefficientEvaluation(tree, p, 0, 0, "connected_tree")
+        return best
     linear = 16 * p * (q + 1) + p * q
     pair_scan = linear + (q + 63) // 64 * (p * (p - 1) // 2)
     if exceeds(pair_scan, max_work):
@@ -1303,16 +1572,18 @@ def trotter_bound_coefficient(
 ) -> float:
     """Return the time-independent prefactor `W_up` of the Trotter error bound `W_up * t**(order + 1)`.
 
-    ``W_up`` is an outward upper bound on the Pauli-triangle expression
-    chosen by ``bound_variant``, which bounds the commutator sum of Childs
-    et al. (2021), Prop. 9 (``order=1``) or Prop. 10 (``order=2``). One
-    product-formula application therefore obeys
+    At orders 1 and 2, ``W_up`` bounds the commutator sum of Childs et al.
+    (2021), Prop. 9 or Prop. 10, through the chosen Pauli-triangle expression.
+    Higher even orders use a Taylor remainder bound based on the sum of
+    term norms and the absolute Suzuki stage durations. Order four also
+    supports the two-block commutator bound of arXiv:1912.08854v3,
+    Proposition J.1, Eq. (319). Each ideal
+    product-formula application obeys
     ``bound(t) = W_up * t**(order + 1)``, and the Sec. V B ``r``-step total
     is ``W_up * t**(order + 1) / r**order``.
 
-    The function evaluates the coefficient without dense matrices. `W_up`
-    can exceed the exact triangle coefficient, and it is returned rounded
-    upward to binary64.
+    The function evaluates the coefficient without dense matrices and
+    rounds the result upward to binary64.
 
     The Pauli commutation table, which holds the anticommuting Pauli pairs
     and, at order 2, the later terms anticommuting with each pair product,
@@ -1325,14 +1596,24 @@ def trotter_bound_coefficient(
             imaginary part of at most 1e-12 in absolute value is accepted),
             and identity terms are rejected, so remove them and keep their
             global phase `exp(-i t c)` yourself.
-        order (int): Default `1`. Product-formula order, 1 (Lie-Trotter) or
-            2 (second-order Suzuki).
+        order (int): Default `1` (Lie–Trotter). Positive even orders select
+            the recursive Suzuki formula.
         bound_variant (str): Default `"auto"`. At order 2, `"exact_census"`
             selects the full Pauli-triangle expression and `"relaxed_prefix"`
             the degree-capped suffix relaxation, which needs pair tests only
             and can give a larger bound. `"auto"` uses the full expression
             when it needs at most 1,300,000,000 nested word tests (one per
-            64 qubits of each test). Order 1 has one expression.
+            64 qubits of each test). Higher even orders accept `"suzuki_norm"`
+            for the Taylor remainder bound and `"connected_tree"` for the
+            connected-support commutator bound, which scales with the mass
+            of each term's anticommuting neighbors. At order 4, `"two_block"`
+            uses two contiguous qubit-wise commuting groups. `"auto"` uses
+            the smallest of these bounds. The structural ones, two-block and
+            connected-tree, are evaluated when an explicit `max_work` or
+            `max_bytes` leaves room for their site passes, and otherwise
+            `"auto"` uses the bounds that fit. An explicit request that does
+            not fit raises `ResourceLimitError` with the work of the norm
+            bound.
         max_work (int | None): Default `None`, no limit. Optional work limit
             of label preparation, pair and nested tests and coefficient
             contraction.
@@ -1344,9 +1625,9 @@ def trotter_bound_coefficient(
         coefficient (float): `W_up`, rounded upward to binary64.
 
     Raises:
-        ValueError: If `W_up` exceeds the largest binary64 number, a limit is
-            not a positive integer, or the Pauli commutation table does not
-            fit ``max_work`` or ``max_bytes``.
+        ValueError: If the order, variant, input terms or limits are invalid,
+            one recursive step exceeds the platform's list index range,
+            `W_up` exceeds binary64, or evaluation exceeds a resource limit.
     """
 
     coefficient = _upward_float(
@@ -1367,13 +1648,15 @@ def dense_trotter_bound_coefficient(
     """Return the dense tail-sum coefficient of Props. 9-10 of Childs et al. (2021) for validation on small instances.
 
     This evaluates the spectral norms in Eqs. (120)-(121) from dense matrices,
-    so its cost is exponential in the qubit count. The other functions of
-    this module use the Pauli-triangle upper bound, which is never smaller.
+    so its cost is exponential in the qubit count. The supported orders
+    are 1 and 2. Their Pauli-triangle coefficients upper-bound these norms.
     """
 
-    return _dense_bound_coefficient_from_terms(
-        tuple(_validated_terms(hamiltonian)), _validate_order(order)
-    )
+    order = _validate_order(order)
+    if order > 2:
+        raise ValueError("dense commutator coefficients are available at orders 1 and 2; "
+                         "use trotter_bound_coefficient for the higher-order Suzuki norm bound")
+    return _dense_bound_coefficient_from_terms(tuple(_validated_terms(hamiltonian)), order)
 
 
 def _finite_bound(coefficient, time: float, order: int, steps: int = 1) -> float:
@@ -1425,14 +1708,24 @@ def evaluate_trotter_bound(
             product formula, as for `select_trotter_step_count`.
         time (float): Total evolution time.
         steps (int): Positive number of product-formula steps.
-        order (int): Default `1`. Product-formula order, 1 (Lie-Trotter) or
-            2 (second-order Suzuki).
+        order (int): Default `1` (Lie–Trotter). Positive even orders select
+            the recursive Suzuki formula.
         bound_variant (str): Default `"auto"`. At order 2, `"exact_census"`
             selects the full Pauli-triangle expression and `"relaxed_prefix"`
             the degree-capped suffix relaxation, which needs pair tests only
             and can give a larger bound. `"auto"` uses the full expression
             when it needs at most 1,300,000,000 nested word tests (one per
-            64 qubits of each test). Order 1 has one expression.
+            64 qubits of each test). Higher even orders accept `"suzuki_norm"`
+            for the Taylor remainder bound and `"connected_tree"` for the
+            connected-support commutator bound, which scales with the mass
+            of each term's anticommuting neighbors. At order 4, `"two_block"`
+            uses two contiguous qubit-wise commuting groups. `"auto"` uses
+            the smallest of these bounds. The structural ones, two-block and
+            connected-tree, are evaluated when an explicit `max_work` or
+            `max_bytes` leaves room for their site passes, and otherwise
+            `"auto"` uses the bounds that fit. An explicit request that does
+            not fit raises `ResourceLimitError` with the work of the norm
+            bound.
         max_work (int | None): Default `None`, no limit. Optional work limit
             of label preparation, pair and nested tests and coefficient
             contraction.
@@ -1445,7 +1738,7 @@ def evaluate_trotter_bound(
 
     Raises:
         ValueError: If `time` is not positive and finite, `steps` is not a
-            positive integer, `order` is not 1 or 2, `bound_variant` is
+            positive integer, `order` is unsupported, `bound_variant` is
             unknown, a coefficient is not finite or has an imaginary part
             above 1e-12, `hamiltonian` has an identity term, or as for
             `trotter_bound_coefficient`.
@@ -1483,12 +1776,14 @@ def select_trotter_step_count(
       ``r = max(1, ceil(t^2 * W_up / epsilon))``.
     - order 2: total ``= W_up * t^3 / r^2``, so
       ``r = max(1, ceil(sqrt(ceil(t^3 * W_up / epsilon))))``.
+    - Higher even order `p`: the least positive integer `r` with
+      `r**p >= W_up * t**(p+1) / epsilon` for the ideal Suzuki formula.
+      This bound excludes gate-angle rounding and compiler approximations.
 
     `W_up` is the outward upper bound of the ``bound_variant`` expression
     selected for the supplied terms. At order 2, the default ``auto`` chooses
     between ``exact_census`` and ``relaxed_prefix`` by the work rule below.
-    The count is minimal for `W_up` and can exceed the count obtained with
-    the exact triangle coefficient.
+    The count is minimal for the selected upper coefficient.
 
     At order 2, let ``W_2`` and ``W_2,rel`` be the full and relaxed
     Pauli-triangle coefficients before outward numerical evaluation, and
@@ -1514,14 +1809,24 @@ def select_trotter_step_count(
         time (float): Positive finite evolution time `t`.
         error_budget (float): Positive finite allowed operator-norm error
             `epsilon` of the whole evolution.
-        order (int): Default `1`. Product-formula order, 1 (Lie-Trotter) or
-            2 (second-order Suzuki).
+        order (int): Default `1` (Lie–Trotter). Positive even orders select
+            the recursive Suzuki formula.
         bound_variant (str): Default `"auto"`. At order 2, `"exact_census"`
             selects the full Pauli-triangle expression and `"relaxed_prefix"`
             the degree-capped suffix relaxation, which needs pair tests only
             and can give a larger bound. `"auto"` uses the full expression
             when it needs at most 1,300,000,000 nested word tests (one per
-            64 qubits of each test). Order 1 has one expression.
+            64 qubits of each test). Higher even orders accept `"suzuki_norm"`
+            for the Taylor remainder bound and `"connected_tree"` for the
+            connected-support commutator bound, which scales with the mass
+            of each term's anticommuting neighbors. At order 4, `"two_block"`
+            uses two contiguous qubit-wise commuting groups. `"auto"` uses
+            the smallest of these bounds. The structural ones, two-block and
+            connected-tree, are evaluated when an explicit `max_work` or
+            `max_bytes` leaves room for their site passes, and otherwise
+            `"auto"` uses the bounds that fit. An explicit request that does
+            not fit raises `ResourceLimitError` with the work of the norm
+            bound.
         max_work (int | None): Default `None`, no limit. Optional work limit
             of label preparation, pair and nested tests and coefficient
             contraction.
@@ -1538,7 +1843,7 @@ def select_trotter_step_count(
 
     Raises:
         ValueError: If `time` or `error_budget` is not positive and finite,
-            `order` is not 1 or 2, `bound_variant` is unknown, a coefficient
+            `order` or `bound_variant` is unsupported, a coefficient
             is not finite or has an imaginary part above 1e-12, `hamiltonian`
             has an identity term, or as for `trotter_bound_coefficient`.
 
@@ -1578,10 +1883,9 @@ def _smallest_step_count(one_step_bound: Fraction, budget: float | Fraction, ord
     positive binary64 value or exact rational. Let n = ceil(one_step_bound / budget). Order 1 needs r >= n, so
     r = max(1, n). Order 2 needs r**2 >= one_step_bound / budget, and since
     r**2 is an integer this is r**2 >= n, so r = ceil(sqrt(n)) =
-    1 + isqrt(n - 1) for n >= 1, and r = 1 for n = 0. The ratio is exact, so
-    rounded division or sqrt cannot move r across an integer boundary, and
-    incrementing a huge integer needs no float comparison. Minimality refers
-    to the supplied bound, not to the product-formula error itself. Used by
+    1 + isqrt(n - 1) for n >= 1, and r = 1 for n = 0. Higher orders take
+    the ceiling of the p-th root of n in integer arithmetic. Minimality
+    refers to the supplied bound. Used by
     ``_selection_from_evaluation``, ``algorithms/qpe/powers._corrected_steps``
     and the periodic LCHS Strang selection
     (``algorithms/lchs/periodic.select_periodic_parameters``).
@@ -1589,7 +1893,9 @@ def _smallest_step_count(one_step_bound: Fraction, budget: float | Fraction, ord
     required_power = ceil(one_step_bound / Fraction(budget))
     if order == 1:
         return max(1, required_power)
-    return 1 + isqrt(max(0, required_power - 1))
+    if order == 2:
+        return 1 + isqrt(max(0, required_power - 1))
+    return max(1, _ceil_nth_root(required_power, order))
 
 
 def _selection_from_evaluation(
@@ -2189,7 +2495,7 @@ def build_trotter_evolution_circuit(
         time_step=selection.evolution_time,
         evolution_synthesis=selection.synthesis_method,
         reps=selection.step_count,
-        order=2 if selection.formula_order == 2 else None,
+        order=None if selection.formula_order == 1 else selection.formula_order,
     )
 
 

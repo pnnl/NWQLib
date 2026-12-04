@@ -1,12 +1,14 @@
 """Trotterization subroutines.
 
-Product-formula step selection under the commutator-scaling bounds of
-Childs, Su, Tran, Wiebe and Zhu, Phys. Rev. X 11, 011020 (2021),
-doi:10.1103/PhysRevX.11.011020. Unless marked as arXiv:1912.08854v3,
-proposition and equation numbers in this package follow that Phys. Rev. X
-version. The module ``error_budget`` lists the proposition,
-equation and page for each bound, their arXiv:1912.08854v3 equivalents and
-the term-ordering convention the bounds assume.
+At orders 1 and 2, step selection uses the commutator bounds of Childs,
+Su, Tran, Wiebe and Zhu (doi:10.1103/PhysRevX.11.011020). Higher even
+orders use a Taylor remainder bound for the recursive Suzuki formula of
+arXiv:1912.08854v3, Eq. (14), and a connected-support commutator bound
+derived from Schubert and Mendl, arXiv:2306.10603v2, Theorem 1. Order four also
+supports the two-block commutator bound in Proposition J.1, Eq. (319). The
+module ``error_budget`` gives the derivations and the term-ordering
+convention. The module ``signed_transport`` gives an opt-in enclosure of
+the global error that keeps cancellation between steps.
 """
 
 from nwqlib.subroutines.trotterization.error_budget import (
@@ -18,13 +20,23 @@ from nwqlib.subroutines.trotterization.error_budget import (
     select_trotter_step_count,
     trotter_bound_coefficient,
 )
+from nwqlib.subroutines.trotterization.signed_transport import (
+    SignedTransportBound,
+    SignedTransportSelection,
+    select_signed_transport_steps,
+    signed_transport_bound,
+)
 
 __all__ = [
+    "SignedTransportBound",
+    "SignedTransportSelection",
     "TROTTER_BOUND_REFERENCE",
     "TrotterStepSelection",
     "build_trotter_evolution_circuit",
     "dense_trotter_bound_coefficient",
     "evaluate_trotter_bound",
+    "select_signed_transport_steps",
     "select_trotter_step_count",
+    "signed_transport_bound",
     "trotter_bound_coefficient",
 ]

@@ -47,6 +47,8 @@ PF_CASES = {
     "mixed2_lie_a3": (_mixed_two_problem,1,1,.5,1.),
     "mixed2_suzuki_a4": (_mixed_two_problem,2,1,.5,2.),
     "heat4_suzuki_steps2_a5": (lambda: _heat_problem(2),2,2,.1,2.),
+    "mixed2_suzuki4_a4": (_mixed_two_problem,4,1,.5,2.),
+    "heat4_suzuki6_steps2_a5": (lambda: _heat_problem(2),6,2,.1,2.),
 }
 
 @pytest.mark.parametrize(
@@ -275,19 +277,21 @@ def _xx_generator_problem():
     return LinearDynamics(A=matrix + .1j*np.kron([[0, 1], [1, 0]], [[0, 1], [1, 0]]), initial_state=np.ones(4), time=.3)
 
 
-def test_branch_controlled_product_formula_law_bounds_the_built_select():
+@pytest.mark.parametrize("order", (1, 4))
+def test_branch_controlled_product_formula_law_bounds_the_built_select(order):
     """The branch-controlled product-formula law is an upper bound on the transpiled built leaf.
 
     Gray-code and phase-polynomial prices for the controlled RZ, H and
     parity CX give 0.88 of the build at three address bits for two-qubit X
-    labels.
+    labels. At order 4 each branch replays its stored 25-stage word, and
+    the law counts the same merged rotations.
     """
     from qiskit import transpile
     from nwqlib import plan
     from nwqlib.algorithms.lchs.native import construct_select
     problem = _xx_generator_problem()
     grid = ProviderConfig(implementation='signed_binary_uniform', parameters={'num_qubits': 3, 'lsb_position': -1})
-    selected = plan(problem, method=LCHS(ham_evo=Trotter(steps=1, order=1),
+    selected = plan(problem, method=LCHS(ham_evo=Trotter(steps=1, order=order),
                                          lcu_select='branch_controlled', k_quadrature=grid))
     record = next(item for item in selected.construction.selections if item.signature.name == 'lchs_select')
     law = next(item.value for item in record.resource_laws if not item.adjoint)

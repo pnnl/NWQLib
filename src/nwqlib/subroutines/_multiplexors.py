@@ -802,6 +802,7 @@ def product_formula_select_resource_law(
     a plan whose affine certificate is eligible and replace each complete
     UCRZ table with its affine construction.
     """
+    from nwqlib.subroutines.trotterization._schedule import stage_count
 
     padded_branches = int(plan.padded_node_count)
     if padded_branches < 1 or padded_branches & (padded_branches - 1):
@@ -870,6 +871,7 @@ def product_formula_select_resource_law(
             "select_physical_branch_count": physical_branches,
             "select_padded_branch_count": padded_branches,
             "select_formula_order": int(plan.formula_order),
+            "select_formula_stages_per_step": stage_count(plan.formula_order),
             "select_formula_occurrence_count": occurrence_count,
             "select_stored_occurrence_count": stored_occurrence_count,
             "select_occurrence_block_repetitions": list(block_repetitions),
@@ -897,6 +899,7 @@ def product_formula_select_resource_law(
         "select_physical_branch_count": physical_branches,
         "select_padded_branch_count": padded_branches,
         "select_formula_order": int(plan.formula_order),
+        "select_formula_stages_per_step": stage_count(plan.formula_order),
         "select_formula_occurrence_count": occurrence_count,
         "select_stored_occurrence_count": stored_occurrence_count,
         "select_occurrence_block_repetitions": list(block_repetitions),

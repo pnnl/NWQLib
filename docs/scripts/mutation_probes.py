@@ -1256,10 +1256,10 @@ PROBES = (
     ),
     single_replacement_probe(
         name="lchs_order_one_schedule_to_suzuki",
-        module="nwqlib.algorithms.lchs.select_synthesis",
-        qualname="product_formula_occurrence_template",
-        old="        synthesis = LieTrotter()\n",
-        new="        synthesis = SuzukiTrotter(order=2)\n",
+        module="nwqlib.subroutines.trotterization._schedule",
+        qualname="occurrence_weights",
+        old="    if order == 1:\n",
+        new="    if order == 0:\n",
         pytest_args=("tests/test_lchs_structured_select.py::test_structured_and_multiplexed_select_match_independent_dense_blocks[_mixed_problem-2-1]",),
     ),
     single_replacement_probe(

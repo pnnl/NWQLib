@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import numpy as np
 import pytest
 from qiskit import QuantumCircuit
@@ -9,7 +11,8 @@ from qiskit.circuit import ParameterVector
 from qiskit.quantum_info import Operator, Statevector
 from scipy.linalg import expm
 
-from _lchs_suzuki_reference import sorted_pauli_lie_1_reference, sorted_pauli_suzuki_2_reference
+from _lchs_suzuki_reference import (sorted_pauli_lie_1_reference, sorted_pauli_reference, sorted_pauli_suzuki_2_reference,
+                                     suzuki_stage_weights)
 from conftest import lchs_dense_quadrature
 from nwqlib import LinearDynamics
 from nwqlib.algorithms.lchs import LCHS, SampledPairs, Trotter
@@ -88,7 +91,8 @@ def _signed_address_structure(address_qubits: int) -> dict[str, object]:
 
 @pytest.mark.parametrize(
     ("problem_factory", "address_qubits", "order"),
-    ((_mixed_problem, 2, 1), (_mixed_problem, 2, 2), (_mixed_problem, 4, 2), (_heat_problem, 3, 2)),
+    ((_mixed_problem, 2, 1), (_mixed_problem, 2, 2), (_mixed_problem, 4, 2), (_heat_problem, 3, 2),
+     (_mixed_problem, 2, 4)),
 )
 def test_structured_and_multiplexed_select_match_independent_dense_blocks(
     problem_factory: object,
@@ -124,7 +128,8 @@ def test_structured_and_multiplexed_select_match_independent_dense_blocks(
     machine_tolerance = 64.0 * structured.shape[0] * np.finfo(float).eps
     matrix = problem.A.dense_array()
     l_part, h_part = (matrix + matrix.conj().T) / 2, (matrix - matrix.conj().T) / (2j)
-    reference = sorted_pauli_lie_1_reference if order == 1 else sorted_pauli_suzuki_2_reference
+    reference = (sorted_pauli_lie_1_reference if order == 1 else sorted_pauli_suzuki_2_reference if order == 2
+                 else partial(sorted_pauli_reference, order=order))
     for branch in range(plan.padded_node_count):
         indices = [branch + (basis << address_qubits) for basis in range(system_dimension)]
         # The signed address uses lsb=2^-2; the Cauchy coefficients are real
@@ -239,16 +244,15 @@ DIRECTIONS = (PSI_INITIAL, PSI_SOURCE)
 
 
 def product_formula(l_terms, h_terms, time, node, steps, order):
-    """Ordered expm product of r Lie-1 or Suzuki-2 steps over the sorted labels, and its factor count."""
+    """Ordered expm product of r order-p steps over the sorted labels, and its factor count.
+
+    The stage weights are those of _lchs_suzuki_reference.suzuki_stage_weights.
+    """
     width = len(next(iter({**l_terms, **h_terms})))
     identity = "I" * width
     labels = sorted((set(l_terms) | set(h_terms)) - {identity})
     coefficient = {label: node * l_terms.get(label, 0.0) + h_terms.get(label, 0.0) for label in labels}
-    if order == 1:
-        sequence = [(label, time / steps) for label in labels]
-    else:
-        half = [(label, time / (2 * steps)) for label in labels[:-1]]
-        sequence = [*half, (labels[-1], time / steps), *reversed(half)]
+    sequence = [(labels[index], weight * time / steps) for index, weight in suzuki_stage_weights(len(labels), order)]
     step = np.eye(2**width, dtype=complex)
     for label, duration in sequence:
         step = expm(-1j * duration * coefficient[label] * dense(label)) @ step
@@ -341,9 +345,10 @@ def mixed_case(implementation, steps=3, order=1):
     return plan, times, nodes, kinds, theta, chi, factors
 
 
+@pytest.mark.parametrize("order", [1, 4])
 @pytest.mark.parametrize("implementation", ["multiplexor", "structured"])
-def test_mixed_pair_matches_ordered_expm_and_phase_aware_score(implementation):
-    plan, times, nodes, kinds, theta, (chi_x, chi_y), factors = mixed_case(implementation)
+def test_mixed_pair_matches_ordered_expm_and_phase_aware_score(implementation, order):
+    plan, times, nodes, kinds, theta, (chi_x, chi_y), factors = mixed_case(implementation, order=order)
     term = "XY"
     pair = build_pair_circuit(plan, preparations=PREPARATIONS, kinds=kinds, theta=theta, term_label=term,
                               implementation=implementation)

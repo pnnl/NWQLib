@@ -529,3 +529,276 @@ def test_branch_controlled_select_checks_its_bytes_before_qiskit_expands_a_branc
     chosen = {selection.content_id for selection in construction.selections}
     with pytest.raises(ValueError, match="branch-controlled product-formula SELECT needs about"):
         lower_qiskit(construction, blocks=tuple(block for block in huge.blocks if block.record.content_id in chosen))
+
+
+# One-qubit generator k*L + H with L = 0.5*I + 0.2*Z - 0.1*Y and H = 0.3*X:
+# three mutually anticommuting labels X, Y, Z in lexical order, a nonzero
+# node-dependent identity 0.5*k, and at the node k = 0 only X survives.
+_THREE_TERM_L = 0.5 * pauli_matrix("I") + 0.2 * pauli_matrix("Z") - 0.1 * pauli_matrix("Y")
+_THREE_TERM_H = 0.3 * pauli_matrix("X")
+
+
+def _node_terms(k_value):
+    terms = [("X", 0.3), ("Y", -0.1 * k_value), ("Z", 0.2 * k_value)]
+    return [(label, value) for label, value in terms if value != 0.0]
+
+
+@pytest.mark.parametrize(("order", "steps"), ((4, 2), (6, 2), (8, 1)))
+def test_order_p_paths_apply_one_independent_suzuki_product(order, steps) -> None:
+    """Every LCHS route applies the same signed order-p Suzuki product of a node, with its identity phase.
+
+    The reference multiplies SciPy exponentials of the Pauli matrices with
+    stage weights from the recursion of arXiv:1912.08854v3, Eq. (14), formed
+    in 50-digit arithmetic (``_lchs_suzuki_reference.suzuki_stage_weights``),
+    neither from Qiskit nor from the library's schedule. The node k = 0
+    keeps only X, so its union-word Y and Z rotations are zero, and the
+    identity phase exp(-i*T*0.5*k) differs between nodes. The comparisons
+    are of unitaries with entries of order one formed from at most
+    (2*3 - 1)*125 rotations, so 1e-11 leaves room for binary64 rounding.
+    """
+    from qiskit.quantum_info import SparsePauliOp
+    from _lchs_suzuki_reference import ordered_suzuki_reference
+    from nwqlib import LinearDynamics, plan, solve
+    from nwqlib.algorithms.lchs.sampled_native import pair_select_plan
+    from nwqlib.algorithms.lchs.select_synthesis import _build_product_formula_branch
+    from nwqlib.subroutines.trotterization import build_trotter_evolution_circuit, select_trotter_step_count
+
+    time, initial = 0.9, np.array([1.0, 0.0])
+    problem = LinearDynamics(A=_THREE_TERM_L + 1.0j * _THREE_TERM_H, initial_state=initial, time=time)
+    grid = ProviderConfig(implementation="signed_binary_uniform", parameters={"num_qubits": 2, "lsb_position": 0})
+    method = LCHS(ham_evo=Trotter(steps=steps, order=order), approx_tol=0.1, k_quadrature=grid)
+    chosen = plan(problem, method=method, execution="quantum")
+    assert chosen.reconstruction.psd_shift == 0.0
+    data = chosen._native["native_data"]
+    select = data.select_data.plan
+    assert select.formula_order == order and tuple(data.quadrature.k_nodes) == (0.0, 1.0, -2.0, -1.0)
+    realized = np.asarray(Operator(build_multiplexed_product_formula_select(select, num_system_qubits=1)).data)
+    expected_solution = np.zeros(2, dtype=complex)
+    for branch, (k_value, coefficient) in enumerate(
+            zip(data.quadrature.k_nodes, data.select_data.coefficients, strict=True)):
+        reference = ordered_suzuki_reference(_node_terms(k_value), identity=0.5 * k_value, final_time=time,
+                                             reps=steps, order=order)
+        block = realized[np.ix_([branch, branch + 4], [branch, branch + 4])]
+        np.testing.assert_allclose(block, np.exp(1.0j * np.angle(coefficient)) * reference, atol=1e-11, rtol=0)
+        # The branch-controlled SELECT builds this branch and adds the identity phase.
+        branch_circuit = _build_product_formula_branch(select, branch, num_system_qubits=1)
+        np.testing.assert_allclose(np.exp(1.0j * select.identity_phases[branch]) * Operator(branch_circuit.decompose()).data,
+                                   reference, atol=1e-11, rtol=0)
+        expected_solution += coefficient * (reference @ initial)
+    host = plan(problem, method=method, execution="classical")
+    np.testing.assert_allclose(solve(host).solution, expected_solution, atol=1e-12, rtol=0)
+
+    # Both branches of a sampled pair: (k, t) = (1, T) and (-2, T/2).
+    pair = pair_select_plan({"I": 0.5, "Z": 0.2, "Y": -0.1}, {"X": 0.3}, times=(time, time / 2), nodes=(1.0, -2.0),
+                            steps=steps, order=order, implementation="multiplexor")
+    blocks = np.asarray(Operator(build_multiplexed_product_formula_select(pair, num_system_qubits=1)).data)
+    for slot, (k_value, elapsed) in enumerate(((1.0, time), (-2.0, time / 2))):
+        reference = ordered_suzuki_reference(_node_terms(k_value), identity=0.5 * k_value, final_time=elapsed,
+                                             reps=steps, order=order)
+        np.testing.assert_allclose(blocks[np.ix_([slot, slot + 2], [slot, slot + 2])], reference, atol=1e-11, rtol=0)
+
+    # The standalone circuit applies the supplied term order. Its evolution
+    # gate is decomposed first: the matrix of an undecomposed
+    # PauliEvolutionGate is the exact exponential, not its synthesis.
+    operator = SparsePauliOp.from_list([("Z", 0.25), ("X", 0.3), ("Y", -0.2)])
+    selection = select_trotter_step_count(operator, time=time, error_budget=1e-3, order=order)
+    reference = ordered_suzuki_reference([("Z", 0.25), ("X", 0.3), ("Y", -0.2)], final_time=time,
+                                         reps=selection.step_count, order=order)
+    standalone = build_trotter_evolution_circuit(operator, selection).decompose()
+    np.testing.assert_allclose(Operator(standalone).data, reference, atol=1e-11, rtol=0)
+
+
+@pytest.mark.parametrize("order", (4, 6))
+def test_sampled_pair_word_error_falls_as_the_order_when_steps_double(order) -> None:
+    """Halving the step divides the ideal error of the planned word by about 2**order, not the Strang 4.
+
+    At fixed total time t the order-p error is C*t**(p+1)/r**p plus terms
+    smaller by a factor of order t/r, so doubling r from 2 to 4 divides it
+    by about 2**p. A word that ran a second-order step would give about 4.
+    The interval (2**(p-1), 2**(p+1)) separates the two and allows for the
+    next term. At t = 6 the order-6 error at r = 4 is about 1e-7, well
+    above the binary64 rounding of the comparison.
+    """
+    from nwqlib.algorithms.lchs.sampled_native import pair_select_plan
+
+    time, k_value = 6.0, -2.0
+    generator = k_value * _THREE_TERM_L + _THREE_TERM_H
+    exact = scipy.linalg.expm(-1.0j * time * generator)
+    errors = []
+    for steps in (2, 4):
+        pair = pair_select_plan({"I": 0.5, "Z": 0.2, "Y": -0.1}, {"X": 0.3}, times=(time, time), nodes=(k_value, 0.0),
+                                steps=steps, order=order, implementation="multiplexor")
+        block = np.asarray(Operator(build_multiplexed_product_formula_select(pair, num_system_qubits=1)).data)
+        errors.append(np.linalg.norm(block[np.ix_([0, 2], [0, 2])] - exact, 2))
+    assert 2 ** (order - 1) < errors[0] / errors[1] < 2 ** (order + 1)
+
+
+def _independent_suzuki_bounds(terms, order):
+    """Return the norm and connected-tree coefficients of ordered terms, from Pauli matrices and 50-digit weights.
+
+    V_p is the absolute stage duration of one term in a unit step, the sum of
+    |weight| over its occurrences in ``suzuki_stage_weights``. The norm bound
+    is (1 + V_p**(p+1))*lambda**(p+1)/(p+1)! and the connected-tree bound
+    2**p*(p+1)**(p-1)*V_p**(p+1)*lambda*D**p/(p+1)!, with D the largest
+    anticommuting-neighbor mass, found here from matrix anticommutators.
+    """
+    from math import factorial
+    import mpmath
+    from _lchs_suzuki_reference import suzuki_stage_weights
+
+    mpmath.mp.dps = 50
+    if sum(value != 0 for _, value in terms) <= 1:
+        return 0.0, 0.0
+    variation = sum(abs(mpmath.mpf(weight)) for index, weight in suzuki_stage_weights(len(terms), order) if index == 0)
+    mass = sum(abs(value) for _, value in terms)
+    neighbors = max(sum(abs(other) for second, other in terms
+                        if np.array_equal(pauli_matrix(first) @ pauli_matrix(second),
+                                          -pauli_matrix(second) @ pauli_matrix(first)))
+                    for first, _ in terms)
+    n = order + 1
+    norm = (1 + variation**n) * mpmath.mpf(mass) ** n / factorial(n)
+    tree = 2**order * n ** (order - 1) * variation**n * mass * mpmath.mpf(neighbors) ** order / factorial(n)
+    return float(norm), float(tree)
+
+
+@pytest.mark.parametrize("order", (4, 6))
+def test_budgeted_order_p_selects_from_its_bounds_and_keeps_them_through_save_and_refinement(order, tmp_path) -> None:
+    """Budgeted order-p LCHS takes each node's smallest certified bound, independently of capacity, and keeps it.
+
+    Each node's step count is the smallest r with W*T**(p+1)/r**p at most
+    0.1*approx_tol, for the smaller of the two coefficients that
+    ``_independent_suzuki_bounds`` recomputes. The three labels of the
+    one-qubit generator anticommute pairwise, so no two-block split exists.
+    The production coefficients use an upward V_p, so they are at least the
+    independent ones and within a relative 1e-12 of them. The same steps
+    must result with an explicit memory limit, classical execution, and a
+    saved and reloaded Plan, whose fixed-step refinement is unchanged.
+    """
+    from math import ceil
+    from nwqlib import LinearDynamics, load_result, plan, solve
+    from nwqlib._choice_archive import ArchiveFiles, load_plan, save_plan
+    from nwqlib.algorithms.lchs import LCHSRefinement
+
+    time, tolerance = 0.9, 0.1
+    problem = LinearDynamics(A=_THREE_TERM_L + 1.0j * _THREE_TERM_H, initial_state=[1.0, 0.0], time=time)
+    grid = ProviderConfig(implementation="signed_binary_uniform", parameters={"num_qubits": 2, "lsb_position": 0})
+    method = LCHS(ham_evo=TrotterErrorBudgeted(order=order), approx_tol=tolerance, k_quadrature=grid)
+    chosen = plan(problem, method=method, execution="quantum")
+    data = chosen._native["native_data"]
+    records = data.select_data.quadrature["trotter_node_records"]
+    expected = []
+    for k_value, record in zip(data.quadrature.k_nodes, records, strict=True):
+        norm, tree = _independent_suzuki_bounds(_node_terms(k_value), order)
+        coefficient, variant = min((norm, "suzuki_norm"), (tree, "connected_tree"))
+        steps = max(1, ceil((coefficient * time ** (order + 1) / (0.1 * tolerance)) ** (1 / order)))
+        expected.append(steps)
+        assert record["step_count"] == steps
+        if coefficient:
+            assert record["bound_variant"] == variant
+            assert record["bound_method"] == {"suzuki_norm": "taylor_remainder",
+                                              "connected_tree": "connected_commutator_tree"}[variant]
+            assert record["pf_bound_value"] == pytest.approx(coefficient * time ** (order + 1) / steps**order,
+                                                             rel=1e-12, abs=0)
+    assert data.select_data.plan.branch_step_counts == tuple(expected) and len(set(expected)) > 1
+    limited = plan(problem, method=method.revise(max_bytes=10**10), execution="quantum")
+    assert limited._native["native_data"].select_data.plan.branch_step_counts == tuple(expected)
+
+    host = plan(problem, method=method, execution="classical")
+    positions = host._native["native_data"].host_actions["applications"][0]["positions"]
+    assert tuple(position["record"].step_count for position in positions) == tuple(expected)
+    result = solve(host)
+    _, refined = result.verify(checks=LCHSRefinement(components=("fixed_pf",)))
+    with pytest.raises(ValueError, match="dense_validation checks the order-1 and order-2"):
+        result.verify(checks=LCHSRefinement(components=("fixed_pf",), dense_validation=True))
+    restored = load_result(result.save(tmp_path / "result"))
+    _, again = restored.verify(checks=LCHSRefinement(components=("fixed_pf",)))
+    assert again[0].fact.value.value == refined[0].fact.value.value > 0
+
+    loaded = load_plan(save_plan(chosen, ArchiveFiles(tmp_path, 10**8)), ArchiveFiles(tmp_path, 10**8))
+    saved_select = loaded._native["native_data"].select_data.plan
+    original = data.select_data.plan
+    assert saved_select.formula_order == order and saved_select.occurrence_schedule == original.occurrence_schedule
+    assert np.array_equal(saved_select.occurrence_angle_tables.array, original.occurrence_angle_tables.array)
+    assert saved_select.branch_step_counts == original.branch_step_counts
+
+
+def test_order_eight_step_is_refused_before_its_word_is_expanded(monkeypatch) -> None:
+    """A step whose word cannot fit is refused from its closed-form length, before any occurrence is formed.
+
+    A generic four-qubit A has all 255 nonidentity labels, so one order-8
+    step has (2*255 - 1)*5**3 = 63,625 occurrences. Their template is
+    admitted at 128 bytes each and one angle-table block at 8*63,625*4
+    bytes, about 10 MB, so a 4 MB limit refuses it while the earlier
+    planning stages of this small A fit. The order-8 word is never
+    expanded on refusal, and a sufficient limit plans the same input.
+    """
+    from nwqlib import LinearDynamics, plan
+    from nwqlib._limits import ResourceLimitError
+    from nwqlib.subroutines.trotterization import _schedule
+
+    rng = np.random.default_rng(5)
+    base = rng.standard_normal((16, 16)) + 1.0j * rng.standard_normal((16, 16))
+    l_part = base @ base.conj().T / 16 + 0.1 * np.eye(16)
+    h_part = (base + base.conj().T) / 8
+    problem = LinearDynamics(A=l_part + 1.0j * h_part, initial_state=np.eye(16)[0], time=0.1)
+    grid = ProviderConfig(implementation="signed_binary_uniform", parameters={"num_qubits": 2, "lsb_position": -2})
+    calls = []
+    expand = _schedule.occurrence_weights
+    monkeypatch.setattr(_schedule, "occurrence_weights", lambda *args: calls.append(args) or expand(*args))
+    method = LCHS(ham_evo=Trotter(steps=1, order=8), k_quadrature=grid, max_bytes=4_000_000)
+    with pytest.raises(ResourceLimitError, match=r"occurrence word \(63625 occurrences per step\)"):
+        plan(problem, method=method, execution="quantum")
+    assert calls == []
+    chosen = plan(problem, method=method.revise(max_bytes=None), execution="quantum")
+    assert calls == [(255, 8)]
+    assert len(chosen._native["native_data"].select_data.plan.occurrence_schedule) == 63_625
+
+
+def test_sampled_plain_word_work_is_admitted_before_the_word_is_formed(monkeypatch) -> None:
+    """A sampled pair word whose planning and construction exceed max_select_work is refused before it exists.
+
+    For H = X + Z, time 1, order 8, one step and one row, the word has (2*2 - 1)*5**3 = 375 occurrences. The
+    multiplexor plan forms it once (375 units), one row's tables and law (3*375 + 1 row) and the word's
+    positions and row counts from the same word (375 + 1), and building the row appends 375 occurrences of at
+    most 6q + 2 = 8 units plus 2q + 2*copies + 4 = 8, so 14 census units give 14 + 1877 + 3008 = 4899. The
+    limit 4899 plans with the word formed once and records select_work 1891; 4898 is refused with no
+    occurrence formed.
+    """
+    from nwqlib import LinearDynamics, QuadraticForm, plan
+    from nwqlib._limits import ResourceLimitError
+    from nwqlib.algorithms.lchs import SampledPairs
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.subroutines.trotterization import _schedule
+
+    problem = LinearDynamics(A=ingest_pauli((("X", 1j), ("Z", 1j)), num_qubits=1), initial_state=[1.0, 0.0], time=1.0)
+    output = QuadraticForm(observable=ingest_pauli((("Z", 1.0),), num_qubits=1))
+    calls = []
+    expand = _schedule.occurrence_weights
+    monkeypatch.setattr(_schedule, "occurrence_weights", lambda *args: calls.append(args) or expand(*args))
+
+    def method(limit):
+        return LCHS(ham_evo=Trotter(order=8, steps=1), estimator=SampledPairs(repeats=1, step_buckets=1),
+                    max_select_work=limit)
+
+    with pytest.raises(ResourceLimitError, match="needs 4899 work units"):
+        plan(problem, method=method(4898), output=output, shots=1, seed=2)
+    assert calls == []
+    chosen = plan(problem, method=method(4899), output=output, shots=1, seed=2)
+    assert len(calls) == 1
+    assert chosen.reconstruction.select_work == 1891
+    block = next(item for item in chosen.construction.selections if item.signature.name == "lchs_pair")
+    assert block.construction_work == 3008
+
+
+@pytest.mark.parametrize("order", (1, 2, 4))
+def test_fixed_step_record_names_the_formula_of_its_order(order) -> None:
+    """The coherent fixed-step summary names the product formula that the SELECT applies, at every order."""
+    from nwqlib import LinearDynamics, plan
+
+    problem = LinearDynamics(A=_THREE_TERM_L + 1.0j * _THREE_TERM_H, initial_state=[1.0, 0.0], time=0.9)
+    grid = ProviderConfig(implementation="signed_binary_uniform", parameters={"num_qubits": 2, "lsb_position": 0})
+    chosen = plan(problem, method=LCHS(ham_evo=Trotter(steps=1, order=order), k_quadrature=grid), execution="quantum")
+    data = chosen._native["native_data"].select_data
+    assert data.plan.formula_order == order
+    assert data.quadrature["trotter_formula"] == ("lie_1_sorted_pauli_product" if order == 1
+                                                  else f"suzuki_{order}_sorted_pauli_product")

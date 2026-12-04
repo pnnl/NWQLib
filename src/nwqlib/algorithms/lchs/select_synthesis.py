@@ -12,16 +12,12 @@ from nwqlib.core.records import FrozenArray
 from qiskit import QuantumCircuit, QuantumRegister
 from qiskit.circuit.library import PauliEvolutionGate
 from qiskit.quantum_info import SparsePauliOp
-from qiskit.synthesis import LieTrotter, SuzukiTrotter
 
 from nwqlib.subroutines._multiplexors import (
     AffineAngleTable,
     append_affine_rotation,
     append_control_diagonal_phases,
     append_uniformly_controlled_rz,
-)
-from nwqlib.subroutines.hamiltonian_evolution.sparse_pauli_product import (
-    build_sparse_pauli_product_circuit,
 )
 
 
@@ -127,7 +123,18 @@ def product_formula_occurrence_template(
     *,
     order: int,
 ) -> tuple[tuple[str, float], ...]:
-    """Return Qiskit's one-step Lie-1 or Suzuki-2 occurrence schedule."""
+    """Return the one-step occurrence schedule ``(label, multiplier)`` of the order-p product formula.
+
+    The labels are applied in the given order, first entry first, with the
+    Lie–Trotter or recursive Suzuki stage weights w of
+    ``subroutines.trotterization._schedule`` (arXiv:1912.08854v3, Eq. (14)).
+    The multiplier is 2*w, the RZ angle of a unit exponent, so occurrence
+    (P, m) at step h and coefficient c has angle m*h*c, as Qiskit's
+    ``LieTrotter`` and ``SuzukiTrotter`` form it. The caller checks the
+    closed-form length ``_schedule.occurrence_count`` against its limits
+    before calling this function, which materializes the schedule.
+    """
+    from nwqlib.subroutines.trotterization._schedule import occurrence_weights
 
     labels = tuple(pauli_labels)
     if not labels:
@@ -135,42 +142,43 @@ def product_formula_occurrence_template(
     num_qubits = len(labels[0])
     if any(len(label) != num_qubits for label in labels):
         raise ValueError("all Pauli labels must have the same width")
-    operator = SparsePauliOp.from_list([(label, 1.0) for label in labels])
-    if order == 1:
-        synthesis = LieTrotter()
-    elif order == 2:
-        synthesis = SuzukiTrotter(order=2)
-    else:
-        raise ValueError("product-formula order must be 1 or 2")
-    expansion = synthesis.expand(PauliEvolutionGate(operator, time=1.0))
-    schedule: list[tuple[str, float]] = []
-    for compact_pauli, qubit_indices, angle in expansion:
-        dense = ["I"] * num_qubits
-        for pauli, qubit in zip(compact_pauli, qubit_indices, strict=True):
-            dense[num_qubits - 1 - int(qubit)] = pauli
-        schedule.append(("".join(dense), float(angle)))
-    return tuple(schedule)
+    return tuple((labels[index], 2 * weight) for index, weight in occurrence_weights(len(labels), order))
 
 
-def _product_formula_branch_terms(
+def _product_formula_branch_word(
     plan: LCHSProductFormulaSelectPlan, branch: int
 ) -> tuple[tuple[str, float], ...]:
-    """Read the branch's per-step Pauli coefficients from its compact schedule.
+    """Return one step of a branch as ``(label, RZ angle)`` rotations, replayed from the stored word.
 
-    Table entries are Qiskit rotation angles, twice the exponent, and a
-    Suzuki label can occur twice per step. Half the sum over one step's
-    occurrences is the label's exponent coefficient times elapsed/steps.
+    Every repetition block that a branch reaches holds the same angles for
+    it, so the first block's tables give its step. Occurrences with a zero
+    angle (pruned or absent labels) are omitted, and adjacent occurrences of
+    one label are merged by adding their angles. Rotations about one Pauli
+    commute, so the merged word has the same exact-real product, and at
+    orders 1 and 2 it is the Lie or Strang step of the branch's kept terms.
+    Above order 2 it also merges the repeated label at each Strang-stage
+    boundary, so it has fewer rotations than ``_schedule.occurrence_count``.
+    The angles are the stored ones, never recovered coefficients
+    resynthesized into a second word.
     """
 
     width = len(plan.occurrence_schedule)
     if plan.branch_step_counts[branch] == 0:
         return ()
-    angles: dict[str, float] = {}
+    word: list[tuple[str, float]] = []
     for label, table in zip(
         plan.occurrence_schedule, plan.occurrence_angle_tables.array[:width], strict=True
     ):
-        angles[label] = angles.get(label, 0.0) + float(table[branch]) / 2.0
-    return tuple((label, angle) for label, angle in sorted(angles.items()) if angle != 0.0)
+        angle = float(table[branch])
+        if angle == 0.0:
+            continue
+        if word and word[-1][0] == label:
+            word[-1] = (label, word[-1][1] + angle)
+            if word[-1][1] == 0.0:
+                word.pop()
+        else:
+            word.append((label, angle))
+    return tuple(word)
 
 
 def _build_product_formula_branch(
@@ -179,24 +187,24 @@ def _build_product_formula_branch(
     *,
     num_system_qubits: int,
 ) -> QuantumCircuit:
-    """Build the elementary branch with its planned step count."""
+    """Build the elementary branch: its step word (``_product_formula_branch_word``) repeated for its step count.
 
-    terms = _product_formula_branch_terms(plan, branch)
+    Each rotation exp(-i*theta*P/2) is one single-term ``PauliEvolutionGate``
+    at time theta/2, which Qiskit synthesizes as its product formulas
+    synthesize one term. The gate of each rotation is built once and appended
+    for every repetition.
+    """
+
+    word = _product_formula_branch_word(plan, branch)
     steps = plan.branch_step_counts[branch]
-    if not terms or steps == 0:
-        return QuantumCircuit(num_system_qubits)
-    # The recovered coefficients already equal the per-step exponent
-    # c_P*elapsed/steps. A total time of `steps` split into `steps`
-    # repetitions therefore gives each repetition time 1, which applies
-    # exactly the selected per-step angles.
-    return build_sparse_pauli_product_circuit(
-        terms,
-        num_qubits=num_system_qubits,
-        time_step=float(steps),
-        evolution_synthesis="lie_trotter" if plan.formula_order == 1 else "suzuki_trotter",
-        reps=steps,
-        order=plan.formula_order,
-    )
+    circuit = QuantumCircuit(num_system_qubits)
+    if not word or steps == 0:
+        return circuit
+    gates = [PauliEvolutionGate(SparsePauliOp(label), time=angle / 2) for label, angle in word]
+    for _ in range(steps):
+        for gate in gates:
+            circuit.append(gate, circuit.qubits)
+    return circuit
 
 
 def _combined_branch_phases(plan: LCHSProductFormulaSelectPlan) -> tuple[float, ...]:
@@ -251,6 +259,7 @@ def _branch_controlled_product_formula_resource_law(
     value is recorded as an estimate, because another Qiskit version can
     synthesize or control these gates differently.
     """
+    from nwqlib.subroutines.trotterization._schedule import stage_count
     from .compiled_selection import _controlled_kind_cx
 
     controls = plan.padded_node_count.bit_length() - 1
@@ -259,9 +268,7 @@ def _branch_controlled_product_formula_resource_law(
     for branch, node in enumerate(plan.branch_to_node):
         if node is None:
             continue
-        labels = tuple(label for label, _ in _product_formula_branch_terms(plan, branch))
-        # Lie has one occurrence per label. Suzuki has two except for its middle label.
-        schedule = labels if plan.formula_order == 1 else (*labels[:-1], *labels[::-1])
+        schedule = tuple(label for label, _ in _product_formula_branch_word(plan, branch))
         steps = plan.branch_step_counts[branch]
         occurrences += len(schedule) * steps
         for label in schedule:
@@ -280,6 +287,7 @@ def _branch_controlled_product_formula_resource_law(
     return {
         "resolved_lcu_select_implementation": "branch_controlled",
         "select_formula_order": plan.formula_order,
+        "select_formula_stages_per_step": stage_count(plan.formula_order),
         "select_formula_repetitions": plan.repetitions,
         "select_formula_occurrence_count": occurrences,
         "select_stored_occurrence_count": len(plan.occurrence_angle_tables),
@@ -520,8 +528,7 @@ def branch_controlled_select_size(plan: LCHSProductFormulaSelectPlan, *, slots: 
         steps = plan.branch_step_counts[branch]
         step_gates = step_instructions = 0
         if plan.branch_to_node[branch] is not None and steps:
-            labels = tuple(label for label, _ in _product_formula_branch_terms(plan, branch))
-            for label in labels if plan.formula_order == 1 else (*labels[:-1], *labels[::-1]):
+            for label, _ in _product_formula_branch_word(plan, branch):
                 support = len(label) - label.count("I")
                 if support == 1:
                     step_gates += 1

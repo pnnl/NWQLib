@@ -55,9 +55,18 @@ def provider_config(value):
 
 
 def _integer_order(value):
-    """Require an integer order before the Literal check, so a float 2.0 or a bool fails."""
+    """Return the product-formula order, 1 or a positive even integer whose step a list can hold.
+
+    An integer is required, so a float 2.0 or a bool fails. One recursive
+    Suzuki step of order p has 5**(p/2 - 1) Strang stages, and an order whose
+    stage count exceeds sys.maxsize is refused here
+    (error_budget._validate_order). Whether a given step fits the work and
+    memory limits is checked at planning from its closed-form occurrence
+    count.
+    """
     from nwqlib._validation import integer
-    return integer(value, "order", 1)
+    from nwqlib.subroutines.trotterization.error_budget import _validate_order
+    return _validate_order(integer(value, "order", 1))
 
 
 class Trotter(_ConstructorDisplay, Record):
@@ -122,7 +131,12 @@ class Trotter(_ConstructorDisplay, Record):
             `steps`, it sets `steps` to `None`. Planning rejects it for an A
             that is not a `PeriodicStencil`. See `synthesis_tol` above.
         order: Default `2`. Order of the product formula, 1 for the Lie
-            formula or 2 for the symmetric Suzuki (Strang) formula.
+            formula, 2 for the symmetric Suzuki (Strang) formula, or a
+            larger even order p for Suzuki's recursive formula, whose step
+            has 5**(p/2 - 1) Strang stages (`steps` counts these steps,
+            not stages). A `PeriodicStencil` A and the `"richardson"`,
+            `"mpf"` and `"ptsc"` recipes of `SampledPairs` accept only the
+            order they are built on.
         max_steps: Default `None`, no limit. Optional upper limit on the
             product-formula step count of any node, fixed or chosen by
             `synthesis_tol`. A SELECT stores one angle row per distinct
@@ -131,14 +145,16 @@ class Trotter(_ConstructorDisplay, Record):
 
     Raises:
         ValueError: If both `steps` and `synthesis_tol` are set,
-            if `steps=None` is given without a tolerance, or if `steps`
-            exceeds a set `max_steps`.
+            if `steps=None` is given without a tolerance, if `steps`
+            exceeds a set `max_steps`, or if `order` is neither 1 nor a
+            positive even integer.
     """
 
+    schema_version: Literal[2] = 2
     kind: Literal["trotter"] = "trotter"
     steps: PositiveInt | None = 1
     synthesis_tol: Annotated[Real, Field(gt=0)] | None = None
-    order: Literal[1, 2] = 2
+    order: PositiveInt = 2
     max_steps: PositiveInt | None = None
 
     @model_validator(mode="before")
@@ -173,8 +189,13 @@ class TrotterErrorBudgeted(_ConstructorDisplay, Record):
     The name `"trotter_error_budgeted"` stands for `TrotterErrorBudgeted()`.
     Each node gets the smallest step count whose product-formula bound plus
     the Pauli pruning bound fits 0.1 times `LCHS.approx_tol`
-    (Childs et al. (2021), Propositions 9-10 and Sec. V B). Proposition 9,
-    Eq. (120) applies for order 1 and Proposition 10, Eq. (121) for order 2.
+    (Childs et al. (2021), Sec. V B). Proposition 9, Eq. (120) gives the
+    bound for order 1 and Proposition 10, Eq. (121) for order 2. Above order
+    2 each node takes the smallest of the Taylor term-norm bound, at order 4
+    the two-block commutator bound when the node's terms form two
+    qubit-wise commuting groups, and the connected-support commutator bound
+    derived from Schubert and Mendl, arXiv:2306.10603v2, Theorem 1. The node records name the bound
+    each node used.
 
     With the default `Coherent` estimator the backend needs a dense A.
     `SampledPairs` evolves an A given as a Pauli sum or by Pauli parts.
@@ -183,7 +204,11 @@ class TrotterErrorBudgeted(_ConstructorDisplay, Record):
         kind: `"trotter_error_budgeted"`, the name of this variant. It is
             fixed.
         order: Default `2`. Order of the product formula, 1 for the Lie
-            formula or 2 for the symmetric Suzuki (Strang) formula.
+            formula, 2 for the symmetric Suzuki (Strang) formula, or a
+            larger even order p for Suzuki's recursive formula, whose step
+            has 5**(p/2 - 1) Strang stages. The `"richardson"` and `"ptsc"`
+            recipes of `SampledPairs` accept only the order they are built
+            on.
         max_steps: Default `None`, no limit. Optional upper limit on the
             step count that planning chooses for any node, for a sampled-pair
             bucket or for a sampled-pair recipe, and planning rejects any
@@ -192,8 +217,9 @@ class TrotterErrorBudgeted(_ConstructorDisplay, Record):
             size of the planned tables.
     """
 
+    schema_version: Literal[2] = 2
     kind: Literal["trotter_error_budgeted"] = "trotter_error_budgeted"
-    order: Literal[1, 2] = 2
+    order: PositiveInt = 2
     max_steps: PositiveInt | None = None
 
     @field_validator("order", mode="before")

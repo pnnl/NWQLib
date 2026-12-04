@@ -20,6 +20,15 @@ from .time_independent_terms import (
 # its route and work, about 1 KB of objects, allowed 2048.
 _POSITION_RECORD_BYTES = 2048
 
+# Coarse bytes of one occurrence of a materialized rotation sequence
+# (_rotation_sequence): its (label, angle) tuple, the new float, and the
+# (index, weight) tuple of the schedule it is formed from, which are live
+# together. With CPython 3.14 a tracemalloc trace of the seven oscillator
+# labels at orders 8 and 10 (1,625 and 8,125 occurrences) peaked at 79 to
+# 105 bytes per occurrence. The coherent occurrence word uses the same
+# 128-byte allowance. A working-set estimate, not a process-memory bound.
+SEQUENCE_OCCURRENCE_BYTES = 128
+
 
 def host_phase_and_accumulation_work(dimension):
     """Count the work of -elapsed*c_I, exp(1j*phase)*v and one weighted accumulation.
@@ -103,30 +112,39 @@ def _route_requirements(dimension, steps, rotations, route):
 
 
 def _rotation_sequence(terms, elapsed, steps, order):
-    """The same ordered Lie/Suzuki-2 step as the circuit synthesis.
+    """The same ordered product-formula step as the circuit synthesis.
 
-    For terms P1,...,PM, Suzuki applies P1/2,...,P(M-1)/2,PM,
-    P(M-1)/2,...,P1/2. Angles here are exponent angles, half Qiskit RZ angles,
+    For terms P1,...,PM the step applies each occurrence (P_g, w) of the
+    order-p schedule (trotterization._schedule.occurrence_weights) with
+    exponent angle w*a_g, a_g = float(real(c_g))*elapsed/steps, first entry
+    first. Lie has w = 1. Strang applies P1/2,...,P(M-1)/2,PM,
+    P(M-1)/2,...,P1/2, and higher even orders the signed five-stage
+    recursion. Angles here are exponent angles, half Qiskit RZ angles,
     formed with the exact original operand order
-    float(real(c))*elapsed/steps, followed by /2 for the order-two half
-    occurrences, never real(c)*(elapsed/steps). The sequence is formed for
-    the current application and node at application time from the saved
-    coefficient rows, and ``terms`` may be a repeatable view of them. The
-    node table admitted their imaginary residues once when it was built
-    (time_independent_terms._selected_node_table).
+    float(real(c))*elapsed/steps, then multiplied by w, never
+    real(c)*(elapsed/steps). At orders 1 and 2, w is 1 or 1/2, so the angles
+    are those of the unweighted and halved forms bit for bit. The sequence
+    is formed for the current application and node at application time from
+    the saved coefficient rows, and ``terms`` may be a repeatable view of
+    them. The node table admitted their imaginary residues once when it was
+    built (time_independent_terms._selected_node_table). Its length is
+    ``_rotation_count``, which the caller checks first.
     """
+    from nwqlib.subroutines.trotterization._schedule import occurrence_weights
     if not len(terms):
         return ()
     step = tuple((label, float(complex(value).real)*elapsed/steps) for label,value in terms)
-    if order == 1:
-        return step
-    halves = tuple((label, angle/2) for label,angle in step[:-1])
-    return halves+(step[-1],)+tuple(reversed(halves))
+    return tuple((step[index][0], step[index][1]*weight) for index, weight in occurrence_weights(len(step), order))
 
 
 def _rotation_count(kept, order):
-    """R_k = p_k at order one and max(0, 2*p_k - 1) at order two."""
-    return kept if order == 1 else max(0, 2*kept-1)
+    """R_k, the rotations of one step of p_k kept terms (trotterization._schedule.occurrence_count).
+
+    p_k at order one and (2*p_k - 1)*5**(p/2 - 1) at even order p, zero
+    without kept terms.
+    """
+    from nwqlib.subroutines.trotterization._schedule import occurrence_count
+    return occurrence_count(kept, order)
 
 
 def compact_pf_peak_bytes(
@@ -141,8 +159,8 @@ def compact_pf_peak_bytes(
     decomposition output, the alignment, the node tables, the application
     records, a current node's mutable coefficients/indices before they are
     made read-only (24u) and the streamed upper dropped-mass accumulator (128
-    logical bytes, one node at a time). B_angles = 16*max_k R_k is the
-    single shared angle buffer. The action maximum covers the chosen
+    logical bytes, one node at a time). B_angles = 128*max_k R_k is the
+    materialized rotation sequence (SEQUENCE_OCCURRENCE_BYTES per occurrence). The action maximum covers the chosen
     routes, excluding inputs already held. ``other_phase_peak`` is a
     separately reached phase, here the shared census. Inputs are logical
     sizes of the arrays as represented, not RSS measurements.
@@ -151,7 +169,7 @@ def compact_pf_peak_bytes(
         decomposition_output + alignment + nodes + applications
         + 24 * union_count + 128
     )
-    action_phase = live_selected + 16 * max_rotations + action_scratch
+    action_phase = live_selected + SEQUENCE_OCCURRENCE_BYTES * max_rotations + action_scratch
     return held_other + max(
         decomposition_peak, coefficient_phase, action_phase, other_phase_peak
     )
@@ -332,10 +350,10 @@ def select_actions(data, *, elapsed, source_nodes, source_weights, has_initial):
             r,R = position["record"].step_count,rotations[index]
             route,work,peak,products = _action_route(d,r,R,
                 max_work=None if method.max_select_work is None else method.max_select_work-total,max_bytes=method.max_bytes,
-                retained_bytes=cache_bytes+live_selected+16*max(rotations, default=0))
+                retained_bytes=cache_bytes+live_selected+SEQUENCE_OCCURRENCE_BYTES*max(rotations, default=0))
             position.update(route=route,work=work)
             total += work
-            action_scratch = max(action_scratch,peak-cache_bytes-live_selected-16*max(rotations, default=0))
+            action_scratch = max(action_scratch,peak-cache_bytes-live_selected-SEQUENCE_OCCURRENCE_BYTES*max(rotations, default=0))
             dense_products += products
             vector_rotations += r*R if route=="vector" else 0
             dense_rotations += R if route=="dense_power" else 0

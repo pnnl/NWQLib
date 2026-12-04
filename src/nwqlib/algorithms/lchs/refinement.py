@@ -63,9 +63,11 @@ class LCHSRefinement(Record):
     - `"duhamel"` evaluates the Gauss–Legendre remainder of the source time
       integral (DLMF Eqs. 3.5.19 and 3.5.21). The remainder grows as
       `||A||**(2*duhamel_nodes)`, so it is evaluated with `||A||` itself.
-    - `"fixed_pf"` evaluates the product-formula commutator bound at the
-      saved step counts (Childs et al. (2021), Propositions 9-10) and needs
-      the `"trotter"` or `"trotter_error_budgeted"` backend.
+    - `"fixed_pf"` evaluates the product-formula bound at the saved step
+      counts and needs the `"trotter"` or `"trotter_error_budgeted"`
+      backend. Orders 1 and 2 use the commutator bounds of Childs et al.
+      (2021), Propositions 9-10. Higher even orders use the smallest of
+      the bounds that `TrotterErrorBudgeted` describes for them.
 
     For `"spectral_norms"` and `"duhamel"`, the evaluation depends on A:
 
@@ -88,7 +90,7 @@ class LCHSRefinement(Record):
             (the commutator bound summed term by term over the Pauli
             commutation table), which the dense norms do not replace. It
             requires `"fixed_pf"`, and it is rejected when A is a periodic
-            stencil.
+            stencil or the product formula has an order above 2.
         max_bytes: Default `None`, the physical memory of this computer.
             Upper limit on the known arrays of this call.
         max_dense_work: Default `None`, no work limit. Upper limit on the
@@ -101,12 +103,35 @@ class LCHSRefinement(Record):
             number of k nodes times operator applications evaluated.
         max_steps: Default `None`, no limit. Largest saved product-formula
             step count this call accepts.
+        pf_bound: Default `"commutator"`. The node bound that `"fixed_pf"`
+            evaluates. `"commutator"` takes the bound that planning uses for
+            the order. `"signed_transport"` takes, for every node and
+            application with a nonzero generator, the upper end that
+            `select_signed_transport_steps` decides with: the smaller of the
+            signed transport enclosure of its global error at the saved step
+            count, which keeps cancellation between steps, and the summed
+            step norms of the same local model. Its work grows with the Pauli
+            algebra of each node and is counted in `max_structural_work`. It
+            applies to Plans with a saved node table, the coherent and
+            classical product-formula Plans of a dense A. A periodic stencil
+            or sampled-pair Plan has no such table and raises ValueError. A
+            node evaluation stopped by `max_structural_work` or `max_bytes`
+            keeps the commutator bound in `trotter_synthesis`, and the
+            separate `<name>.signed_transport_synthesis` is then unknown with
+            the reason. When every evaluation completes, it equals
+            `trotter_synthesis`. The receipt counts the signed work, its
+            byte estimate and how many nodes each bound decided.
+        transport_degree: Default `None`, order + 8. Taylor degree of the
+            signed transport bound.
 
     Raises:
-        ValueError: If `components` is empty or repeats a name, or if
-            `dense_validation` is set without `"fixed_pf"`.
+        ValueError: If `components` is empty or repeats a name, if
+            `dense_validation` is set without `"fixed_pf"`, or if
+            `pf_bound="signed_transport"` or `transport_degree` is set
+            without `"fixed_pf"`.
     """
 
+    schema_version: Literal[2] = 2
     components: tuple[Literal["spectral_norms", "duhamel", "fixed_pf"], ...]
     name: Text = "refinement"
     dense_validation: StrictBool = False
@@ -115,6 +140,8 @@ class LCHSRefinement(Record):
     max_structural_work: PositiveInt | None = None
     max_node_evaluations: PositiveInt | None = None
     max_steps: PositiveInt | None = None
+    pf_bound: Literal["commutator", "signed_transport"] = "commutator"
+    transport_degree: PositiveInt | None = None
 
     @model_validator(mode="after")
     def _components(self):
@@ -122,13 +149,19 @@ class LCHSRefinement(Record):
             raise ValueError("refinement requires nonempty distinct components")
         if self.dense_validation and "fixed_pf" not in self.components:
             raise ValueError("dense_validation requires explicit fixed_pf refinement")
+        if (self.pf_bound != "commutator" or self.transport_degree is not None) and "fixed_pf" not in self.components:
+            raise ValueError("pf_bound and transport_degree choose the fixed_pf bound; add 'fixed_pf' to components")
         return self
 
     @property
     def source(self):
-        return Source(name="lchs.refinement", version="2",
+        return Source(name="lchs.refinement", version="4",
             domain="selected ideal physical component relations evaluated numerically; rounding remains separate",
-            reference="ACL arXiv:2312.03916v2 Eq.(2); DLMF3.5.19/21; CSTWZ PRX11,011020 doi:10.1103/PhysRevX.11.011020 Props9-10, Eqs120-121")
+            reference="ACL arXiv:2312.03916v2 Eq.(2); DLMF3.5.19/21; CSTWZ PRX11,011020 doi:10.1103/PhysRevX.11.011020 "
+                      "Props9-10, Eqs120-121, and above order 2 the Suzuki recursion arXiv:1912.08854v3 Eq.(14) "
+                      "with its Taylor remainder, Prop.J.1 Eq.(319), or Schubert-Mendl arXiv:2306.10603v2 Thm1; "
+                      "with pf_bound=signed_transport also the signed transport enclosure or its step-norm sum "
+                      "(nwqlib.subroutines.trotterization.signed_transport)")
 
     def verification_checks(self, result):
         """Declare no checks, since refinement reports component bounds rather than a pass test."""
@@ -224,18 +257,21 @@ def _component_values(plan, result, payload):
     return values
 
 
-def _fixed_pf(plan, grid, checks, counts):
+def _fixed_pf(plan, grid, checks, counts, notes=None):
     """Bound product-formula synthesis at the saved per-node steps of each application.
 
     Each application gets sum_j |c_j|*(B_p(t)/r_j**p + t*pruned_j) at its own
-    elapsed time t, where B_p(t) is the order-p commutator bound of Childs et
-    al., Phys. Rev. X 11, 011020, doi:10.1103/PhysRevX.11.011020,
-    Propositions 9-10 (see
+    elapsed time t, where B_p(t) is the order-p bound of the node's kept
+    terms: Childs et al., Phys. Rev. X 11, 011020,
+    doi:10.1103/PhysRevX.11.011020, Propositions 9-10 at orders 1 and 2,
+    and the smallest applicable ideal-product bound above them (see
     time_independent_terms._fixed_trotter_certificate_records). It is then
     weighted by its physical input and PSD recovery. Step counts are read
     from the Plan's classical actions (classical execution) or the planned
     SELECT (quantum execution), never chosen again. Returns the bound, an unavailability
-    reason, and the optional dense validation values per application.
+    reason, and the optional dense validation values per application. The
+    reasons of signed transport evaluations stopped by a limit are appended
+    to ``notes``.
     """
     from .time_independent_terms import (stored_pf_nodes,
         _fixed_trotter_certificate_records, _trotter_budget_quadrature_terms)
@@ -258,7 +294,8 @@ def _fixed_pf(plan, grid, checks, counts):
         applications=tuple((app.elapsed, app.steps) for app in selected), method=grid.payload.method,
         dense_validation=checks.dense_validation, max_bytes=checks.max_bytes,
         max_dense_work=checks.max_dense_work, max_structural_work=checks.max_structural_work,
-        max_steps=checks.max_steps, counts=counts, held_bytes=32*d*d) if selected else ())
+        max_steps=checks.max_steps, counts=counts, held_bytes=32*d*d, pf_bound=checks.pf_bound,
+        transport_degree=checks.transport_degree, notes=notes) if selected else ())
     for app, on in zip(grid.applications, active, strict=True):
         if on:
             records = next(certified)
@@ -324,13 +361,26 @@ def refine(plan, result, *, checks):
     fixed = "fixed_pf" in checks.components
     if fixed and route_name(plan.method.ham_evo) not in {"trotter", "trotter_error_budgeted"}:
         raise ValueError("fixed_pf refinement requires the selected product-formula realization")
+    signed = fixed and checks.pf_bound == "signed_transport"
+    if signed and rec.pair_rows is not None:
+        raise ValueError("pf_bound='signed_transport' bounds the saved Pauli node table of a coherent or classical "
+                         "product-formula Plan; a sampled-pair Plan has no node table")
     if "spectral_norms" in checks.components and problem.A.reference.representation != "dense":
         raise ValueError("spectral_norms requires existing dense physical input; no implicit densification")
     initial = rec.mode in {"initial", "zero"}
     payload = None if initial else selected_payload(plan)
     periodic = type(payload) is _PeriodicPayload
+    if periodic and signed:
+        raise ValueError("pf_bound='signed_transport' needs a saved Pauli node table; a periodic stencil Plan keeps "
+                         "its scalar Strang bound")
     if periodic and checks.dense_validation:
         raise ValueError("periodic refinement keeps its scalar Strang bound; dense commutator validation is unsupported")
+    order = getattr(plan.method.ham_evo, "order", None)
+    if checks.dense_validation and order is not None and order > 2:
+        # The dense evaluator forms the commutator tail norms of Props. 9-10,
+        # which bound only the order-1 and order-2 formulas.
+        raise ValueError(f"dense_validation checks the order-1 and order-2 commutator bounds; this Plan uses "
+                         f"order {order}, whose bound has no dense counterpart here. Use dense_validation=False")
     grid = selected_grid(plan, result, checks=checks) if fixed and not periodic and not initial else None
     physical = Solution().frame(problem)
     values = _component_values(plan, result, payload)
@@ -355,6 +405,9 @@ def refine(plan, result, *, checks):
         metrics.append((checks.name+".duhamel_quadrature", physical, None, "Duhamel bound is unavailable"))
     if fixed and "trotter_synthesis" not in names:
         metrics.append((checks.name+".trotter_synthesis", physical, None, "fixed-PF bound is unavailable"))
+    if signed:
+        metrics.append((checks.name+".signed_transport_synthesis", physical, None,
+                        "signed transport refinement is unavailable"))
     if checks.dense_validation:
         # This dense diagnostic is before physical input/PSD weighting.
         unit_frame = physical.revise(quantity="selected_evolution", metric="operator_norm",
@@ -451,7 +504,14 @@ def refine(plan, result, *, checks):
         elif initial:
             bound, reason, dense = 0., None, []
         else:
-            bound, reason, dense = _fixed_pf(plan, grid, checks, counts)
+            notes = []
+            bound, reason, dense = _fixed_pf(plan, grid, checks, counts, notes)
+            if signed:
+                measured[checks.name+".signed_transport_synthesis"] = None if notes else bound
+                if notes:
+                    reasons[checks.name+".signed_transport_synthesis"] = (
+                        f"{len(notes)} signed transport node evaluations stopped at a limit and keep the commutator "
+                        f"bound in trotter_synthesis; first: {notes[0]}")[:400]
         key = "trotter_synthesis" if "trotter_synthesis" in names else checks.name+".trotter_synthesis"
         measured[key] = bound
         if key in values:

@@ -41,8 +41,10 @@ random stream, and loading, estimation and analysis never draw them again.
 Product-formula steps. Branch x of a row evolves under t_x*(k_x*L_c + H_c)
 by r order-p steps of the sorted Pauli labels that the pair SELECT emits,
 with operator error delta_x <= Wbar(k_x)*t_x**(p+1)/r**p, where Wbar is the
-Pauli-triangle census of the coefficients k*l_P + h_P (`_census`; Childs et
-al., doi:10.1103/PhysRevX.11.011020, Propositions 9-10). Nodes are split
+product-formula coefficient of k*l_P + h_P (`_census`): at orders 1 and 2 the
+Pauli-triangle census of Childs et al., doi:10.1103/PhysRevX.11.011020,
+Propositions 9-10, and above order 2 the smallest of the Taylor, order-4
+two-block and connected-support bounds (`LCHSPairBias`). Nodes are split
 into predeclared |k| buckets with upper ends kappa_b and step counts r_b,
 and a row runs r = max(r_b(x), r_b(y)) steps, so
 ``delta_x <= Wbar_b(x)*t_x**(p+1)/r_b(x)**p`` whatever the partner.
@@ -199,7 +201,7 @@ def _centered_terms(operator, identity, max_bytes):
 
 
 def _census(labels, rows, num_qubits, method, held):
-    """Return a rational outward bound on the Pauli-triangle census W of each key of ``rows`` and the census work.
+    """Return a rational outward bound on the product-formula coefficient W of each key of ``rows`` and the census work.
 
     ``rows`` maps a key to its ``(label, coefficient)`` rows in the order of
     ``labels``. A key without rows, or a generator without labels, has W = 0.
@@ -391,6 +393,41 @@ def _select_steps(method, relation, values, probabilities, norm, time_power):
             f"approx_tol). Raise approx_tol or max_steps{remedies}, or choose "
             "ham_evo=Trotter(steps=...) with a fixed step count, which publishes its bound")
     return steps, allowance
+
+
+def _plain_word_work(word, bias, *, clusters, q, copies, structured, census_work, max_select_work):
+    """Admit the plain route's word, tables and largest row construction against ``max_select_work``, before any of them.
+
+    Planning forms the order-p word of W = ``word`` occurrences once
+    (W visits) and reads every row's SELECT CX count from two-entry angle
+    tables (`row_select_cx`): a multiplexor forms one row's tables and its
+    law once per word (3W) and looks up each of the B = ``clusters`` rows
+    (B), a structured SELECT forms and certifies every row's tables (3W per
+    row). The same word then gives the positions of its occurrences once
+    and every row's emitted count (`_pair_word_sizes`, W + B). Building one row's pair circuit appends at most r_max*W
+    occurrences, r_max the largest bucket step count, each at most 6q + 2
+    construction units, plus 2q + 2*copies + 4 for the branch, copies and
+    readout, the ``construction_work`` of the pair block (`_pair_block`).
+    The census work already counted, the planning work and one row's
+    construction must together fit ``max_select_work``, the limit on
+    building the SELECT. Each row is constructed when it is prepared, so
+    the rows' total is not charged here. These units are proxies for the
+    limit check, not timings.
+
+    Returns:
+        The planning work W + table work, added to the recorded select work.
+    """
+    tables = clusters * 3 * word if structured else 3 * word + clusters
+    planning = word + tables + word + clusters
+    construction = max(bias.bucket_steps, default=0) * word * (6 * q + 2) + 2 * q + 2 * copies + 4
+    need = census_work + planning + construction
+    if exceeds(need, max_select_work):
+        raise ResourceLimitError(
+            f"the sampled pair word of {word} occurrences per step needs {need} work units: {census_work} for the "
+            f"product-formula bound, {planning} to form the word and the row tables of {clusters} rows and "
+            f"{construction} to build the largest row's pair circuit, above LCHS.max_select_work={max_select_work}. "
+            "Raise max_select_work, or lower the order or steps")
+    return planning
 
 
 def _kernel_lipschitz(kernel, *, end, active_time, l_norm):
@@ -763,7 +800,7 @@ def _pair_plan(payload, rows, row, template, steps, repetitions, coefficients):
                              structured=payload.implementation == "structured")
 
 
-def row_select_cx(payload, rec):
+def row_select_cx(payload, rec, word=None):
     """Return the pair SELECT CX count of every row before routing, without building a circuit.
 
     The multiplexed SELECT keeps its parity and multiplexor CX whatever its
@@ -773,7 +810,8 @@ def row_select_cx(payload, rec):
     angles are exactly equal in the row, so each row's tables are formed
     (`sampled_native.pair_select_plan`) and their counts read from
     `product_formula_select_resource_law`. Fanout CX of control copies and
-    PTSC corrections (`row_correction_cx`) are not included.
+    PTSC corrections (`row_correction_cx`) are not included. ``word`` is
+    `_row_words` without corrections, formed here when None.
 
     Raises:
         ApplicabilityError: For the structured SELECT, when a row's two-entry
@@ -782,7 +820,7 @@ def row_select_cx(payload, rec):
     """
     from nwqlib.subroutines._multiplexors import product_formula_select_resource_law
     rows, recipe = rec.pair_rows, rec.pair_recipe
-    word = _row_words(payload, rec, corrections=False)
+    word = _row_words(payload, rec, corrections=False) if word is None else word
     segments = recipe.steps if recipe is not None and recipe.recipe == "ptsc" else 1
     counts = np.empty(rows.clusters, dtype=np.int64)
     one = {}
@@ -821,10 +859,11 @@ def row_correction_cx(rec):
     return cost.reshape(clusters, -1).sum(axis=1)
 
 
-def _pair_block(method, problem, rows, payload, rec, row_cx):
+def _pair_block(method, problem, rows, payload, rec, row_cx, word):
     """Return the row-parameterized pair block with its CX law, exact, an upper bound, or absent with inputs inside.
 
-    ``row_cx`` is each row's SELECT plus PTSC correction CX count.
+    ``row_cx`` is each row's SELECT plus PTSC correction CX count and ``word``
+    the `_row_words` without corrections that gave it.
     """
     q, copies, order = payload.num_system_qubits, payload.control_copies, payload.order
     recipe = rec.pair_recipe
@@ -838,7 +877,7 @@ def _pair_block(method, problem, rows, payload, rec, row_cx):
     # Each emitted occurrence of support w, and each PTSC correction, is at
     # most 4w basis gates, 2(w-1) parity CX and a controlled rotation of
     # 2 CX and 2 RZ (or w controlled Paulis and a phase).
-    emitted, word_positions = _pair_word_sizes(payload, rec)
+    emitted, word_positions = _pair_word_sizes(payload, rec, word)
     work = emitted * (6 * q + 2) + 2 * q + 2 * copies + 4
     count = "SELECT and PTSC correction CX" if recipe is not None and recipe.recipe == "ptsc" else "SELECT CX"
     laws, context = (), ("pair SELECT, input preparations of the row's kinds, branch phase and readout basis of "
@@ -856,7 +895,11 @@ def _pair_block(method, problem, rows, payload, rec, row_cx):
         context = "pair SELECT, branch phase and readout basis of one bound row; no input preparation"
     if recipe is None:
         formula = "a branch-selected product formula"
-        evidence = "CSTWZ bucket bound in the Plan reconstruction (pair_bias)"
+        evidence = ("CSTWZ bucket bound in the Plan reconstruction (pair_bias)" if order <= 2 else
+                    f"order-{order} bucket bound in the Plan reconstruction (pair_bias): per support the smallest "
+                    "of the Taylor term-norm bound (arXiv:1912.08854v3, Eq. (14)), "
+                    + ("the two-block bound (Prop. J.1, Eq. (319)), " if order == 4 else "")
+                    + "and the connected-support bound derived from arXiv:2306.10603v2, Theorem 1")
         choice = f"{payload.implementation}:order={order}:copies={copies}"
     else:
         formula = f"the row's {recipe.recipe} choice of a branch-selected product formula"
@@ -884,20 +927,21 @@ def _pair_block(method, problem, rows, payload, rec, row_cx):
                               **_pair_memory(payload, rec, problem, word_positions))
 
 
-def _pair_word_sizes(payload, rec):
+def _pair_word_sizes(payload, rec, word=None):
     """Return the largest occurrence count of a row and the total word positions of all rows, from one pass over them.
 
     An occurrence of weight w with x X and y Y factors keeps 2x + 4y basis
     gates, 2(w-1) parity CX and a two-CX, two-RZ controlled rotation at top level
     on Aer. A PTSC segment adds its two corrections of at most 7q + 3 positions
     each. The rotation count is an upper count, because a multiplexor omits a
-    zero angle, and the structured SELECT keeps fewer CX.
+    zero angle, and the structured SELECT keeps fewer CX. ``word`` is
+    `_row_words` without corrections, formed here when None.
     """
     recipe = rec.pair_recipe
     ptsc = recipe is not None and recipe.recipe == "ptsc"
     segments = recipe.steps if ptsc else 1
     correction = 2*(7*payload.num_system_qubits + 3) if ptsc else 0
-    word = _row_words(payload, rec, corrections=False)
+    word = _row_words(payload, rec, corrections=False) if word is None else word
     per_template = {}
     emitted = total = 0
     for row in range(rec.pair_rows.clusters):
@@ -1296,14 +1340,25 @@ def _forecast(method, problem, output, *, shots=None, accuracy=None):
                  "sampled LCHS held data, pair rows, their laws, settings and experiments"
                  + (" and the QSP bank's known arrays" if bank is not None else ""))
     bias, census_work = None, 0
+    labels = len(set(dict(l_terms)) | set(dict(h_terms)))
     if not qsp and name == "plain":
+        # The plain word of the sorted labels has W occurrences per step
+        # (trotterization._schedule.occurrence_count), admitted at 128 bytes
+        # per occurrence before the word is formed (`_row_words`).
+        from nwqlib.subroutines.trotterization._schedule import occurrence_count
+        word = occurrence_count(labels, method.ham_evo.order)
+        _check_bytes(held + 128 * word, method.max_bytes,
+                     f"sampled LCHS held data and the pair occurrence word ({word} occurrences per step)")
         bias, census_work = _pair_bias(method, problem, common, data, kernel, facts, laws.frame, terms, l_terms,
                                        h_terms, held=held)
-    if not qsp and method.lcu_select == "structured":
-        # Two-entry tables per occurrence of the longest word: 2L - 1 for the
-        # plain and Richardson Strang word, 4L - 3 for the MPF macrostep and
-        # the unmerged H and L lists for a PTSC Lie step.
-        labels = len(set(dict(l_terms)) | set(dict(h_terms)))
+        census_work += _plain_word_work(word, bias, clusters=clusters, q=q,
+                                        copies=estimator.control_copies,
+                                        structured=method.lcu_select == "structured",
+                                        census_work=census_work, max_select_work=method.max_select_work)
+    if not qsp and name != "plain" and method.lcu_select == "structured":
+        # Two-entry tables per occurrence of the longest recipe word: 2L - 1
+        # for the Richardson Strang word, 4L - 3 for the MPF macrostep and the
+        # unmerged H and L lists for a PTSC Lie step.
         width = {"mpf": 4 * labels, "ptsc": len(l_terms) + len(h_terms)}.get(name, 2 * labels)
         if exceeds(clusters * max(1, width), method.max_select_work):
             raise ResourceLimitError(f"structured pair SELECT tables of {clusters} rows need {clusters * max(1, width)} "
@@ -1519,7 +1574,9 @@ def plan_sampled(method, problem, *, output, execution, shots, rng, accuracy=Non
     if pair_qsp is not None:
         pair = _qsp_pair_block(method, problem, rows, payload, rec, p.qsp)
     else:
-        pair = _pair_block(method, problem, rows, payload, rec, row_select_cx(payload, rec) + row_correction_cx(rec))
+        word = _row_words(payload, rec, corrections=False)
+        pair = _pair_block(method, problem, rows, payload, rec,
+                           row_select_cx(payload, rec, word) + row_correction_cx(rec), word)
     blocks = (pair,) if has_source else (select_preparation("initial_prep", problem.initial_state), pair)
     copies = payload.control_copies
     flags = 0 if pair_qsp is None else pair_qsp.flag_qubits

@@ -197,14 +197,14 @@ def sampled_pair_resources(plan):
         from .sampled_qsp import qsp_pair_resources
         return qsp_pair_resources(plan)
     q, copies = payload.num_system_qubits, payload.control_copies
-    select = row_select_cx(payload, rec)
+    word = _row_words(payload, rec, corrections=False)
+    select = row_select_cx(payload, rec, word)
     corrections = row_correction_cx(rec)
     row_cx = select + corrections + 2 * (copies - 1)
     preparations = None
     if payload.prepares_inputs:
         mixed = int(np.count_nonzero(rows.kind_x.array != rows.kind_y.array))
         preparations = dict(uncontrolled=rows.clusters - mixed, controlled_pairs=mixed)
-    word = _row_words(payload, rec, corrections=False)
     row_steps = np.array([word(row)[1] for row in range(rows.clusters)], dtype=np.int64)
     member_rows = expected = None
     if recipe is not None and recipe.recipe != "ptsc":

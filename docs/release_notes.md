@@ -1,6 +1,19 @@
 # Release notes
 
-## v1.0.5 (2026-12-01, not yet published)
+## v1.0.5.post1 (unreleased)
+
+In v1.0.5, `select_trotter_step_count` and the product-formula routes of LCHS supported orders 1 and 2. Both now also use the fourth-order and higher even-order recursive Suzuki formulas on Pauli Hamiltonians. Pass the desired `order` and an operator-norm error budget, then use the returned selection with `build_trotter_evolution_circuit`, or set `order` on `Trotter` or `TrotterErrorBudgeted` in LCHS. The [Trotterization guide](api/subroutines/trotterization.md) explains how the bound is chosen.
+
+LCHS Results and Plans saved by v1.0.5 whose Method uses `Trotter` or `TrotterErrorBudgeted` cannot be loaded by this version, because these option records are now at schema version 2. Open those with v1.0.5, or plan and run the problem again. At orders 1 and 2, step counts, error bounds and circuits are unchanged, and the resource estimates change as listed below.
+
+- At every even order of 4 or more, `select_trotter_step_count` with `bound_variant="auto"` takes the smallest of a Taylor-remainder norm bound and a [connected-support bound](api/subroutines/trotterization.md#connected-support-bound) that NWQLib derives from Theorem 1 of Schubert and Mendl ([arXiv:2306.10603v2](https://arxiv.org/abs/2306.10603v2)), and at order 4 also a commutator bound for two contiguous, qubit-wise commuting blocks of terms. `bound_variant="connected_tree"`, `"two_block"` and `"suzuki_norm"` request one bound. For chains with nearest-neighbor terms, the connected-support bound lowers step counts that the norm bound gives, for example from 1,752 to 615 sixth-order steps on a 32-qubit open chain with transverse and longitudinal fields.
+- `signed_transport_bound` and `select_signed_transport_steps`, with their records `SignedTransportBound` and `SignedTransportSelection`, enclose the error of the whole product at a repetition count that you name, keeping the cancellation between steps ([signed transport certificate](api/subroutines/trotterization.md#signed-transport)). Their cost grows with the Pauli algebra of the terms, and `max_work` and `max_bytes` stop them with the work done so far. On a three-spin Ising chain at order 4 they prove 14 steps sufficient where the selector needs 65.
+- In LCHS, each node of a higher-order product formula uses the smallest of the same bounds on its kept terms, and the node record names it. The coherent SELECT, the classical evaluation and sampled pairs with `product_formula="plain"` apply the recursive formula, and planning checks the size of its rotation sequence before forming it. Richardson, MPF and PTSC sampled pairs and periodic stencils keep their orders.
+- `LCHSRefinement` has `pf_bound="signed_transport"` and `transport_degree`, which refine a fixed-step product formula with the signed certificate of every node ([LCHS refinement](algorithms/lchs.md#explicit-checks-and-saved-results)). `dense_validation` is refused for an order above 2. `LCHSRefinement` is also at schema version 2.
+- The classical product-formula evaluation now estimates 128 bytes, not 16, for each rotation of its sequence, and the planning work of sampled pairs includes forming the rotation sequence and its row tables. An explicit `max_bytes` or `max_select_work` can therefore refuse a plan that v1.0.5 accepted.
+- Recorded evidence names the formula of its order, such as `suzuki_4_sorted_pauli_product`, and gives the number of Strang stages per step (`trotter_stages_per_step`, `select_formula_stages_per_step`).
+
+## v1.0.5 (2026-12-02)
 
 Relative to v1.0.4, this release adds the [QSCI](#qsci-in-v105) [Method](glossary.md#method), which estimates the lowest energy of an active-space Hamiltonian from determinants selected from measured occupations, with the new [Problem](glossary.md#problem) `ActiveSpaceProblem`. QLS computes its QSP phases at the first circuit preparation of a [Run](glossary.md#run) instead of at planning ([QLS phases](#qls-phases-in-v105)). Quantum ADAPT-GCiM stores the commutators of its pool once in a shared table, which lowers the memory of planning ([ADAPT commutators](#adapt-commutators-in-v105)).
 

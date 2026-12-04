@@ -401,7 +401,7 @@ def grid_reference(plan, grid, *, checks, counts, held_inputs=()):
                 continue
             steps = app.steps[node]
             if plan.execution == "classical":
-                from .host_pf import (_route_requirements, _rotation_count, _rotation_sequence, apply_node,
+                from .host_pf import (SEQUENCE_OCCURRENCE_BYTES, _route_requirements, _rotation_count, _rotation_sequence, apply_node,
                                       host_phase_and_accumulation_work)
                 table_node = table.nodes[int(table.grid_to_node[node])]
                 rows = _BorrowedRows(table.labels, table_node)
@@ -414,7 +414,7 @@ def grid_reference(plan, grid, *, checks, counts, held_inputs=()):
                 dense_work(
                     checks, counts,
                     work=work+host_phase_and_accumulation_work(d),
-                    peak_bytes=held+16*rotations+scratch+16*d,
+                    peak_bytes=held+SEQUENCE_OCCURRENCE_BYTES*rotations+scratch+16*d,
                 )
                 counts["pf_operations"] = total
                 counts["fixed_pf_attempts"] += 1
