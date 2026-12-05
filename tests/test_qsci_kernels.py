@@ -18,7 +18,7 @@ from scipy.linalg import block_diag, expm
 
 from nwqlib._limits import ResourceLimitError
 from nwqlib.operators._fermion import fermion_table
-from nwqlib.algorithms.qsci import integrals, kernels, quartets, recovery, selection
+from nwqlib.algorithms.qsci import integrals, kernels, quartets, recovery, residue, selection
 from nwqlib.problems.records import _fermion_structure
 
 
@@ -64,6 +64,9 @@ def test_projected_matrix_matches_jordan_wigner_for_integral_and_written_strings
         action = kernels.fermion_action(table, alpha_modes=range(m), beta_modes=range(m, 2 * m))
         matrix, _ = kernels.projected_matrix(action, labels)
         expected = _dense(table)[np.ix_(labels.astype(int), labels.astype(int))]
+        if table is integral:
+            off = residue.offdiagonal(action, labels, 3, action.dtype.itemsize, None).toarray()
+            np.testing.assert_allclose(off + np.diag(action.diagonal(labels)), expected, rtol=0, atol=1e-12)
         # Exact zero-one sign arithmetic in the kernel; the JW path multiplies
         # Pauli coefficients of order one over at most 16 rows per string.
         np.testing.assert_allclose(matrix, expected, rtol=0, atol=1e-12)
@@ -90,10 +93,42 @@ def test_interleaved_native_modes_give_the_same_energy_and_native_phase():
     energy, vector, _ = kernels.lowest(kernels.projected_matrix(action, labels)[0])
     native_labels = np.array([sum(1 << int(native[k]) for k in range(2 * m) if (int(x) >> k) & 1) for x in labels])
     block = _dense(table)[np.ix_(native_labels, native_labels)]
+    phases = kernels.native_phase(labels, native[:m], native[m:])
+    off = residue.offdiagonal(action, labels, 2, action.dtype.itemsize, None).toarray()
+    canonical = off + np.diag(action.diagonal(labels))
+    np.testing.assert_allclose(canonical, phases[:, None] * block * phases, rtol=0, atol=1e-12)
     values, vectors = np.linalg.eigh(block)
     assert energy == pytest.approx(values[0], abs=1e-12, rel=0)
     converted = kernels.native_phase(labels, native[:m], native[m:]) * vector
     assert abs(abs(converted @ vectors[:, 0].conj()) - 1) < 1e-10
+
+
+def test_residue_assembly_keeps_bit_63_and_both_orientations():
+    # A spectator in mode 2 stays occupied as the beta electron hops 32 <-> 63.
+    # No occupied mode lies between the hopping orbitals, so both signs are positive.
+    forward, reverse = 0.5 + 1j, 0.5 - (1 + 1e-10)*1j
+    table = fermion_table([(forward, ((63, 1), (32, 0))), (reverse, ((32, 1), (63, 0)))], num_modes=64)
+    action = kernels.fermion_action(table, alpha_modes=range(32), beta_modes=range(32, 64))
+    labels = kernels.label_array([4 + (1 << 32), 4 + (1 << 63)], 64)
+    block = residue.offdiagonal(action, labels, 2, 16, 1_000_000)
+    np.testing.assert_array_equal(block.toarray(), [[0, reverse], [forward, 0]])
+
+
+def test_residue_workspace_uses_actual_pair_blocks_for_sparse_hopping():
+    m = 13
+    table = fermion_table([(1., ((0, 1), (1, 0))), (1., ((1, 1), (0, 0)))], num_modes=2*m)
+    action = kernels.fermion_action(table, alpha_modes=range(m), beta_modes=range(m, 2*m))
+    sector = _sector(m, 2, 2)
+    sources = np.random.default_rng(37).choice(sector[(sector & 3) == 1], 128, replace=False)
+    labels = np.union1d(sources, sources ^ 3)
+    # One-body hopping needs one-hole residues. The sparse sample fits well below the
+    # workspace for a dense comparison of all pairs of these 256 determinants.
+    limit = 8 * 1024**2
+    off = residue.offdiagonal(action, labels, 4, 8, limit)
+    strings = kernels._offdiagonal(action, labels, 8, limit)
+    assert off.nnz == 256 and (off != strings).nnz == 0
+    with pytest.raises(ResourceLimitError, match="residue assembly"):
+        residue.offdiagonal(action, labels, 4, 8, 1024)
 
 
 @pytest.mark.parametrize("delta", [-0.7, 0.0, 0.7, 1e8])
@@ -276,7 +311,8 @@ def test_frozen_rotation_preserves_the_sector_spectrum(complex_rotation):
     np.testing.assert_allclose(spectra[1], spectra[0], rtol=0, atol=1e-10)
 
 
-def test_measured_space_lowers_energy_and_matches_an_explicit_restricted_matrix():
+@pytest.mark.parametrize("assembly", ["strings", "residue"])
+def test_measured_space_lowers_energy_and_matches_an_explicit_restricted_matrix(assembly):
     # A non-invariant cap-one core: the first correction must lower the
     # energy, and E_core >= E_final >= lambda_min(H_M), with energy and
     # residual recomputed from the explicit H_M.
@@ -288,7 +324,7 @@ def test_measured_space_lowers_energy_and_matches_an_explicit_restricted_matrix(
     admitted = _sector(m, 2, 2)[::3]
     reference = int(admitted[0])
     core = kernels.nested_aci(action, reference, (1,), admit=kernels.SortedAdmission(admitted))
-    result = kernels.measured_space(action, admitted, core, reference, residual_tol=1e-4, skew_tol=1e-9)
+    result = kernels.measured_space(action, admitted, core, reference, residual_tol=1e-4, skew_tol=1e-9, assembly=assembly)
     explicit = kernels.projected_matrix(action, result["labels"])[0]
     v = result["vector"]
     assert result["history"][1]["energy"] < core.energy - 1e-6
@@ -301,12 +337,13 @@ def test_measured_space_lowers_energy_and_matches_an_explicit_restricted_matrix(
     r = selection.reduce_counts(action, admitted, np.ones(len(admitted), np.int64), n_alpha=2, n_beta=2,
                                 reference=reference, candidates="measured", spin_partners="off",
                                 spin_orbitals="restricted", exchange_skew=0.0, caps=(1,), hartree=1.0,
-                                solver="measured_space")
+                                solver="measured_space", assembly=assembly)
     assert r.energy == r.measured_space["energy"] < r.core_energy
     assert r.stop_reason == r.measured_space["stop_reason"] and r.core_stop_reason == "caps_reached"
     assert np.array_equal(r.selected, np.unique(admitted)) and len(r.core_selected) == 1
-    # Cap one projects the reference alone; the correction passes over M once.
-    assert r.string_applications == action.num_strings + len(admitted) * action.num_strings
+    # Cap one projects just the reference. Only strings applies the Hamiltonian strings to all admitted labels.
+    assert r.measured_space["assembly"] == assembly
+    assert r.string_applications == action.num_strings * (1 + (len(admitted) if assembly == "strings" else 0))
 
 
 def test_correction_and_residual_checks_bound_what_they_store_at_the_byte_boundary():
@@ -338,7 +375,7 @@ def test_correction_and_residual_checks_bound_what_they_store_at_the_byte_bounda
 
     def correct(max_bytes):
         return kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9,
-                                      max_bytes=max_bytes)
+                                      max_bytes=max_bytes, assembly="strings")
 
     unlimited = correct(None)
     tracemalloc.start()
@@ -401,6 +438,8 @@ def test_each_source_stores_at_most_its_counted_singles_and_doubles():
         internal = np.isin(labels[row], subset) & np.isin(x, subset) & (labels[row] != x)
         ceiling = len(subset) * len(table)
         assert kernels._measured_entries(subset, (na, nb), n, len(table), 1_000_000, ceiling) == int(internal.sum())
+        edges = np.unique(np.stack([row[internal], x[internal]]), axis=1).shape[1]
+        assert kernels._measured_entries(subset, (na, nb), n, len(table), 1_000_000, ceiling, distinct=True) == edges
         assert np.all(expected == kernels._source_contributions(m, na, nb, len(labels) - 1))
         # A single target receives N contributions, a double one.
         pairs, multiplicity = np.unique(np.stack([row[keep], target[keep]]), axis=1, return_counts=True)
@@ -419,9 +458,9 @@ def test_each_source_stores_at_most_its_counted_singles_and_doubles():
     # every byte check it makes fits the forecast.
     labels = _sector(m, 2, 2)
     reference = int(labels[0])
-    forecast = kernels.stage_bytes(table, dimension=1, eligible=len(labels), populations=(2, 2), measured_space=True)
+    forecast = kernels.stage_bytes(table, dimension=1, eligible=len(labels), populations=(2, 2), measured_space=True, assembly="strings")
     core = kernels.nested_aci(action, reference, (1,), admit=kernels.SortedAdmission(labels), max_bytes=forecast)
-    kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9, max_bytes=forecast)
+    kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9, max_bytes=forecast, assembly="strings")
 
 
 def test_enrichment_bound_counts_distinct_substitutions_from_each_source():
@@ -456,11 +495,11 @@ def test_written_strings_keep_the_row_bound_per_source():
     stored = np.bincount(row[keep], minlength=len(labels))
     assert stored[labels.tolist().index(5)] == 6 > kernels._source_contributions(2, 1, 1, 3) == 5
     assert stored.max() <= len(table.coefficients)
-    forecast = kernels.stage_bytes(table, dimension=1, eligible=4, populations=(1, 1), measured_space=True)
+    forecast = kernels.stage_bytes(table, dimension=1, eligible=4, populations=(1, 1), measured_space=True, assembly="strings")
     assert forecast >= kernels._measured_space_bytes(4, int(stored.sum()), 8, action.largest_group, 4,
                                                      action._diagonal_workspace(4))
     core = kernels.nested_aci(action, 5, (1,), admit=kernels.SortedAdmission(labels), max_bytes=forecast)
-    kernels.measured_space(action, labels, core, 5, residual_tol=1e-4, skew_tol=1e-9, max_bytes=forecast)
+    kernels.measured_space(action, labels, core, 5, residual_tol=1e-4, skew_tol=1e-9, max_bytes=forecast, assembly="strings")
 
 
 def _traced(function):
@@ -493,7 +532,7 @@ def test_wide_correction_charges_its_diagonal_before_allocating(hopping):
     limit = kernels._measured_space_bytes(512, entries, 8, action.largest_group, 2 * m, action._diagonal_workspace(512))
 
     def correct(max_bytes):
-        return kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9, max_bytes=max_bytes)
+        return kernels.measured_space(action, labels, core, reference, residual_tol=1e-4, skew_tol=1e-9, max_bytes=max_bytes, assembly="strings")
 
     result, peak = _traced(lambda: correct(limit))
     assert peak <= limit

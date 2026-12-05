@@ -7,7 +7,7 @@ from .acquisition import read_counts, write_counts
 from .method import _LOGICAL, QSCI, ReductionSummary, _host_blocks, _logical_block, _logical_input, _validated
 from .records import LogicalPreparation, QSCIReconstruction
 
-FORMAT = "qsci/6"
+FORMAT = "qsci/7"
 
 
 def save(plan, files):
@@ -52,9 +52,13 @@ def load(saved, files):
     Plan of supplied counts rebinds the saved counts, which must carry the
     identity the Plan recorded, and its classical computation.
     """
-    if saved.get("format") != FORMAT:
+    if saved.get("format") not in ("qsci/6", FORMAT):
         raise unsupported_archive_format("QSCI archive", saved.get("format"), FORMAT)
     fields = dict(saved["method"])
+    if saved["format"] == "qsci/6":
+        fields["assembly"] = "strings"
+    elif "assembly" not in fields:
+        raise ValueError("the QSCI archive is missing its measured-space assembly choice")
     if fields["preparations"] is not None:
         fields["preparations"] = tuple(LogicalPreparation.model_validate(described) if item is None
                                        else files.read_state(item)

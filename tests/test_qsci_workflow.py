@@ -68,7 +68,10 @@ def test_problem_normal_orders_its_strings_and_refuses_non_hermitian_or_spin_cha
                                  unit="Hartree")
     counts = occupation_counts([CountStratum(setting="s", modes=(0, 1))], [{"11": 3, "01": 1}],
                                orbital_basis="one site")
-    result = QSCI(reference=(0, 1), caps=(1,)).analyze_counts(problem, acquisition=counts)
+    method = QSCI(reference=(0, 1), caps=(1,))
+    with pytest.raises(ApplicabilityError, match='assembly="strings"'):
+        method.analyze_counts(problem, acquisition=counts)
+    result = method.revise(assembly="strings").analyze_counts(problem, acquisition=counts)
     assert result.eigenvalue == c + e and result.determinants == [3]  # exact binary arithmetic
     assert (result.pools.returned_shots, result.pools.sector_shots) == (4, 3)
 
@@ -326,10 +329,32 @@ def test_labels_wider_than_one_word_keep_their_high_bit(tmp_path):
     low, high = (1 << 0) | (1 << 36), (1 << 0) | (1 << 71)
     counts = occupation_counts([CountStratum(setting="s", modes=tuple(range(72)))], [{low: 5, high: 2}],
                                orbital_basis="wide")
-    result = QSCI(reference=(0, 36), caps=(1, 2), spin_partners="off").analyze_counts(problem, acquisition=counts)
+    method = QSCI(reference=(0, 36), caps=(1, 2), spin_partners="off")
+    with pytest.raises(ApplicabilityError, match='assembly="strings"'):
+        method.analyze_counts(problem, acquisition=counts)
+    result = method.revise(assembly="strings").analyze_counts(problem, acquisition=counts)
     assert result.determinants == [low, high] and result.determinant_words.shape == (2, 2)
     assert result.eigenvalue == pytest.approx((d - np.sqrt(d * d + 4 * t * t)) / 2, abs=1e-14)
     assert load_result(result.save(tmp_path / "wide")).determinants == [low, high]
+
+
+def test_archive_restores_the_strings_recipe_and_plan_id_without_an_assembly_field(tmp_path):
+    from nwqlib._choice_archive import ArchiveFiles
+
+    method = QSCI(reference=(0, 2), assembly="strings")
+    plan = method.analyze_counts(_hubbard(), acquisition=_counts()).plan
+    files = ArchiveFiles(tmp_path, None)
+    saved = method.save_archive(plan, files)
+    assert saved["method"]["assembly"] == "strings"
+    assert QSCI(reference=(0, 2)).content_id != method.content_id
+    # A version 6 archive saved the original strings method without an assembly field.
+    del saved["method"]["assembly"]
+    del saved["plan"]["method"]["fields"]["assembly"]
+    with pytest.raises(ValueError, match="missing its measured-space assembly"):
+        QSCI.load_archive(saved, files)
+    saved["format"] = "qsci/6"
+    restored = QSCI.load_archive(saved, files)
+    assert restored.method.assembly == "strings" and restored.content_id == plan.content_id
 
 
 def test_spin_partners_and_the_measured_space_stop_follow_the_value_of_one_hartree():
@@ -399,7 +424,7 @@ def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_wri
     e = 0.25
     site = [(e, ((0, 1), (0, 0))), (e, ()), (-e, ((2, 0), (2, 1)))]
     for beta_modes, skew, realized in (((2, 3), 0, "on"), ((3, 2), e, "off")):
-        check = QSCI(reference=(0, 2), caps=(2,)).analyze_counts(_hubbard(extra=site, beta_modes=beta_modes),
+        check = QSCI(reference=(0, 2), caps=(2,), assembly="strings").analyze_counts(_hubbard(extra=site, beta_modes=beta_modes),
                                                                  acquisition=_counts()).spin_partners
         assert (check.skew, check.realized) == (skew, realized)
     # An alpha-only term d n_0 changes one coefficient by d in either spelling, d n_0 or d (1 - a_0 a+_0). At the
@@ -407,7 +432,7 @@ def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_wri
     # hartree an explicit request is refused.
     for d, realized in ((1e-9, "on"), (np.nextafter(1e-9, 1.0), "off")):
         for extra in ([(d, ((0, 1), (0, 0)))], [(d, ()), (-d, ((0, 0), (0, 1)))]):
-            check = QSCI(reference=(0, 2), caps=(2,)).analyze_counts(_hubbard(extra=extra),
+            check = QSCI(reference=(0, 2), caps=(2,), assembly="strings").analyze_counts(_hubbard(extra=extra),
                                                                      acquisition=_counts()).spin_partners
             assert (check.skew, check.tolerance, check.realized) == (d, 1e-9, realized)
             with pytest.raises(ApplicabilityError, match="hartree_in_unit"):
@@ -664,13 +689,15 @@ def test_the_cap_ceiling_is_a_forecast_and_the_work_bound_counts_every_string_ap
 
     # Two-site model, K = 6 strings, all four determinants returned. Caps (1, 2, 4) apply the strings to
     # the reference (1), then at cap 2 to the frontier sources (1) and the projection (2), at cap 4 to
-    # 2 and 4: 10 sources, 60 applications. The measured-space correction with core cap 1 projects the
-    # reference once and builds its operator over the 4 admitted determinants: 5 sources, 30. Counting the
-    # strings applied in every connection pass of these two reductions gives the same 60 and 30.
+    # 2 and 4: 10 sources, 60 applications. With core cap 1, residue assembly counts only the six
+    # strings of the reference projection. Strings assembly adds 4 * 6 applications on the measured set.
     measured = QSCI(reference=(0, 2), candidates="measured")
     nested = measured.revise(caps=(1, 2, 4), solver="nested").analyze_counts(_hubbard(), acquisition=_counts())
     space = measured.revise(caps=(1,)).analyze_counts(_hubbard(), acquisition=_counts())
-    for result, applications in ((nested, 60), (space, 30)):
+    strings = measured.revise(caps=(1,), assembly="strings").analyze_counts(_hubbard(), acquisition=_counts())
+    assert space.measured_space.assembly == space.plan.method.assembly == "residue"
+    assert strings.measured_space.assembly == strings.plan.method.assembly == "strings"
+    for result, applications in ((nested, 60), (space, 6), (strings, 30)):
         (kernel,) = result.plan.construction.kernels
         (law,) = kernel.resource_laws
         assert kernel.invocation_work == law.value == applications and law.interpretation == "upper_bound"

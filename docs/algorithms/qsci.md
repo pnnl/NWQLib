@@ -354,12 +354,22 @@ With `candidates="measured"`, the [Result](../glossary.md#result) holds the corr
 - `result.measured_space.core_energy`, `core_dimension` and `core_stop_reason` hold the energy, dimension and stop of the nested core.
 - `result.measured_space` also gives the rounds and the residual of the correction.
 
+### Measured-space assembly {#measured-space-assembly}
+
+`assembly` chooses how `solver="measured_space"` constructs the off-diagonal entries of $P_M H P_M$. Both choices use the same determinants $M$, diagonal, Davidson updates and frontier rule. They give the same matrix in exact arithmetic. Summing terms in a different order can change floating-point results.
+
+The default `assembly="residue"` accepts up to 64 modes and a Hamiltonian written as a sum of scalar, one-body and two-body terms with the creation operators first. Removing the differing occupied orbital from each parent determinant of a single substitution gives the same bitstring, called a residue. For a double substitution, removing both differing orbitals gives a shared residue. QSCI sorts the residues, finds pairs of parents that share one, and evaluates each distinct single or double substitution using the Slater–Condon rules. Davidson reuses the resulting sparse matrix in each round. [Tubman et al., Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
+
+Set `assembly="strings"` for wider labels or other supported ladder-string orderings. QSCI then applies the Hamiltonian strings to each determinant in $M$, keeps targets in $M$, and sums the contributions to each matrix element. The two-site model in the next example writes the on-site interaction as a product of number operators and uses this option.
+
+Read the choice from `plan.method.assembly` and, after correction, from `result.measured_space.assembly`. Reopening a version 6 QSCI archive restores `"strings"`. The nested solver stops at the core and skips measured-space assembly.
+
 ### Enrich the corrected state with external determinants {#frontier-enrichment}
 
 The default `solver="measured_space", candidates="spin_strings"` extends the normalized measured-space state $|\psi_M\rangle$ at energy $E_M$. For an existing measurement, pass `result.acquisition` and the Hamiltonian in its measurement orbitals to `analyze_counts` to obtain both energies.
 
 ```python
-enrichment_method = QSCI(reference=result.plan.method.reference)
+enrichment_method = QSCI(reference=result.plan.method.reference, assembly="strings")
 enriched = enrichment_method.analyze_counts(result.plan.reconstruction.measurement_problem, acquisition=result.acquisition)
 print(enriched.enrichment.measured_energy, enriched.eigenvalue)
 print(enriched.enrichment.added, enriched.enrichment.residual)
@@ -429,7 +439,7 @@ For both the final vector and its nested core, determinant labels give occupatio
 
 ### Memory checks and forecast
 
-The analysis applies the ladder strings of the Hamiltonian directly to determinants. It checks spin-string membership from the two half-sets. Planning the classical analysis requires no sector matrix. Constructing Hamiltonian-guided preparations also computes the reference couplings and, when optimizing orbitals, rotates the integral tensors.
+Nested selection and frontier enrichment apply the ladder strings of the Hamiltonian directly to determinants. QSCI checks spin-string membership from the two half-sets. Planning the classical analysis requires no sector matrix. Constructing Hamiltonian-guided preparations also computes the reference couplings and, when optimizing orbitals, rotates the integral tensors.
 
 Before any shot, planning checks the two allocations that every analysis makes against `max_bytes`, which defaults to the physical memory of the computer. These allocations are the action of $H$ on determinants and the projection of the reference determinant. Planning refuses the Plan if either exceeds `max_bytes`. The counts decide how many candidates and determinants the analysis reaches, so the Plan records in `plan.reconstruction` a forecast of the largest sizes the counts allow:
 
@@ -444,9 +454,11 @@ The analysis checks the Hamiltonian, projection, ACI selection and measured-spac
 
 For a one- and two-body Hamiltonian in integral form, a core determinant can reach at most $d$ other determinants in the spin sector, where $d$ counts the allowed single and double substitutions. A core of size $c$ can therefore nominate at most $cd$ distinct determinants in the enrichment search. Several Hamiltonian terms can contribute to the same target. [Slater–Condon rules, Eqs. 3–4](https://arxiv.org/pdf/1311.6244v1#page=1)
 
-With supplied counts, the measured set includes the distinct outcomes of the requested sector, the reference and any verified spin partners. Let $N$ be the electron number and $E_1,E_2$ the numbers of unordered pairs in this set differing by one and two substitutions. A directed single substitution receives at most one one-body term and $N-1$ occupied-spectator terms. A double receives at most one canonical two-body term. The sparse matrix construction therefore stores at most $2(NE_1+E_2)$ off-diagonal contributions before summing terms for the same matrix element.
+With supplied counts, the measured set includes the distinct outcomes of the requested sector, the reference and any verified spin partners. Let $N$ be the electron number and $E_1,E_2$ the numbers of unordered pairs in this set differing by one and two substitutions. A directed single substitution receives at most one one-body term and $N-1$ occupied-spectator terms. A double receives at most one canonical two-body term. The strings construction therefore stores at most $2(NE_1+E_2)$ off-diagonal contributions before summing terms for the same matrix element.
 
-To count these contributions, delete one or two occupied bits from each determinant. Among the resulting bitstrings, count pairs with equal values, once for each unordered pair of occurrences. One deletion gives $A=E_1$. Two deletions give $B=(N-1)E_1+E_2$, because a singly substituted pair has $N-1$ shared occupied orbitals that can supply the second deletion. This gives the bound $2(A+B)$. Counting uses $|M|[N+\binom{N}{2}]$ bitstrings for a measured set $M$. Planning counts residues on labels of up to 64 bits when the estimated sorting work fits one pass over the Hamiltonian strings and the temporary arrays fit within both one connection tile and the workspace for measured-space vectors. An explicit `max_bytes` also limits these temporary arrays. Outside these conditions the Plan uses the sector connectivity bound. The memory forecast covers the workspaces checked during reduction. [Tubman et al., residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
+Residue assembly sums the spectator terms before storing a single substitution, so it stores at most $2(E_1+E_2)$ directed entries. Its workspace also includes the sorted residue arrays, the integral tables and a block of determinant pairs.
+
+To bound the contributions, delete one or two occupied bits from each determinant. Among the resulting bitstrings, count pairs with equal values, once for each unordered pair of occurrences. One deletion gives $A=E_1$. Two deletions give $B=(N-1)E_1+E_2$, because a singly substituted pair has $N-1$ shared occupied orbitals that can supply the second deletion. The strings construction can store up to $2(A+B)$ contributions. Subtracting the $(N-1)A$ repeated matches gives at most $2[A+B-(N-1)A]$ distinct directed entries for residue assembly. Counting uses $|M|[N+\binom{N}{2}]$ bitstrings for a measured set $M$. Planning counts residues on labels of up to 64 bits when the estimated sorting work fits one pass over the Hamiltonian strings and the temporary arrays fit within both one connection tile and the workspace for measured-space vectors. An explicit `max_bytes` also limits these temporary arrays. Outside these conditions the Plan uses the sector connectivity bound. The memory forecast covers the workspaces checked during reduction. [Tubman et al., residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
 
 The measured two-site example allows for all four determinants of the sector, and its analysis reached one:
 
@@ -463,7 +475,7 @@ print(result.dimension, result.string_applications)
 
 ### String applications
 
-One string application is one written string of $H$, such as $a_p^\dagger a_q$, applied to one determinant in a projection, in a pass that finds the candidates coupled to the selected determinants or in the operator of `solver="measured_space"`.
+One string application is one written string of $H$, such as $a_p^\dagger a_q$, applied to one determinant in a projection, in a pass that finds the candidates coupled to the selected determinants or in measured-space assembly with `assembly="strings"`.
 
 Let $B$ be the upper bound on the set from which the nested core is drawn. For `solver="measured_space"` this is the bound on the measured set, including the reference and possible spin partners. For `solver="nested"` it is `eligible_bound` for the selected candidate rule. With $K$ written strings, $u_0=1$ and $u_i=\min(\mathrm{cap}_i,B)$, the bound for the core is
 
@@ -471,7 +483,7 @@ Let $B$ be the upper bound on the set from which the nested core is drawn. For `
 K\,[1+\sum_{\mathrm{cap}_i>1}(u_{i-1}+u_i)]
 ```
 
-The correction on the measured set adds at most $BK$. For enrichment, the residual search applies $H$ to the reached core of size $|C|$. Two passes over $|T|$ added determinants form the projected problem and the final residual. A Hamiltonian with nonzero coefficient skew needs one more pass over $T$ for the adjoint orientation. The counted additional work is therefore $K(|C|+2|T|)$ for exactly Hermitian integrals, or $K(|C|+3|T|)$ for nonzero skew, using the number of strings in the action for the executed count. `workspace_bytes` includes the search over coupled determinants and the contracted trial. The product bound counts possible occupations, while the measured correction stores connections among the explicit measured determinants.
+Building the measured-space operator adds at most $BK$ string applications with `assembly="strings"`. With `assembly="residue"` the contribution to this count is zero. Residue sorting and matrix-element evaluation still take CPU time. For enrichment, the residual search applies $H$ to the reached core of size $|C|$. Two passes over $|T|$ added determinants form the projected problem and the final residual. A Hamiltonian with nonzero coefficient skew needs one more pass over $T$ for the adjoint orientation. The counted additional work is therefore $K(|C|+2|T|)$ for exactly Hermitian integrals, or $K(|C|+3|T|)$ for nonzero skew, using the number of strings in the action for the executed count. `workspace_bytes` includes the search over coupled determinants and the contracted trial. The product bound counts possible occupations, while the measured correction stores connections among the explicit measured determinants.
 
 For the measured two-site example, $K=6$ and $B=4$, so the bound is $6\times10=60$. Determinant 10 does not couple to the reference, so the analysis applied the six strings to the reference only, once to project it and once to search for coupled candidates.
 
@@ -580,6 +592,7 @@ This single run shows that the hardware workflow ran on this device. It is not a
 | Determinant labels, ladder signs and the native phase of the coefficients | NWQLib | `algorithms/qsci/kernels.py` module docstring, `native_phase`, `FermionAction` |
 | Spin-string products, spin partners and the unit conversion of their tolerances | Products of spin strings in [Robledo-Moreno et al. (2024)](https://arxiv.org/html/2405.05068v3#Sx3.E11), Eq. (11). NWQLib defines the half-set choices and exchange test | `algorithms/qsci/selection.py` module docstring, `reduce_counts` |
 | Configuration recovery of wrong halves | [Robledo-Moreno et al. (2024)](https://arxiv.org/abs/2405.05068v3), Eq. (18), for the weights. NWQLib for the filling of one spin, the breakpoint for emptying and the draw without replacement, which uses Theorem 1 of [Kool et al. (2019)](https://arxiv.org/abs/1903.06059v2) | `algorithms/qsci/recovery.py` module docstring, `recover` |
+| Measured-space off-diagonal matrix | [Residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8) and Slater–Condon rules | `algorithms/qsci/residue.py` `offdiagonal`, or `kernels.py` `_offdiagonal` for ladder strings |
 | Correction over all measured candidates | NWQLib, derivation in the docstring | `algorithms/qsci/kernels.py` `measured_space` |
 | Enrichment outside the measured set | NWQLib, [projected matrix and variational bound](#frontier-enrichment) | `algorithms/qsci/kernels.py` `enrich_frontier` |
 | Relaxed reference orbitals and virtual density from first-order doubles | NWQLib, [orbital construction](#guided-ground-state) | `algorithms/qsci/orbitals.py` `_optimized_rotation`, `_virtual_density`, `prepare_orbitals` |

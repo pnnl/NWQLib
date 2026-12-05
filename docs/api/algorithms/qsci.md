@@ -22,7 +22,9 @@ from nwqlib.algorithms.qsci import CountStratum, SpinStrings, occupation_counts,
 
 The [QSCI guide](../../algorithms/qsci.md) explains the selection rules, the counts, the preparations and the limits.
 
-`MeasuredSpaceRecord.admitted` counts the determinants in the measured-space correction. With spin strings, `QSCIPools.eligible` counts all products of the two half-sets. `QSCIResult.dimension` counts the explicit determinants of the returned vector.
+For measured-space correction, `assembly="residue"` (default) constructs the sparse Hamiltonian on at most 64 modes from normal-ordered one- and two-body terms and an optional scalar. Set `assembly="strings"` for wider labels or other supported ladder strings. Both compute the same matrix elements in exact arithmetic. The [assembly guide](../../algorithms/qsci.md#measured-space-assembly) describes both constructions and their input requirements.
+
+`MeasuredSpaceRecord.assembly` identifies the construction used. `MeasuredSpaceRecord.admitted` counts the determinants in the measured-space correction. With spin strings, `QSCIPools.eligible` counts all products of the two half-sets. `QSCIResult.dimension` counts the explicit determinants of the returned vector.
 
 `ActiveSpaceProblem` is documented with the other [Problems](../../glossary.md#problem) under [Problems and outputs](../workflow.md#scientific-inputs-and-output-quantities).
 

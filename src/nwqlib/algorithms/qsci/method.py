@@ -20,7 +20,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 
 import numpy as np
-from pydantic import BeforeValidator, Field, PlainSerializer, StrictBool, model_validator
+from pydantic import BeforeValidator, Field, PlainSerializer, StrictBool, model_serializer, model_validator
 
 from nwqlib._limits import check_memory
 from nwqlib.algorithms.protocol import AlgorithmDescriptor, ApplicabilityError, Method
@@ -148,6 +148,11 @@ class QSCI(Method):
             coupled external determinants. Measured-space analysis requires a final cap
             of at most 512 and a known value of one hartree in the Problem's unit.
             Use `"nested"` for the projected energy at the last cap.
+        assembly: Construction of the off-diagonal measured-space Hamiltonian.
+            The default `"residue"` groups determinants by one- and two-hole residues.
+            It requires normal-ordered one- and two-body terms on at most 64 modes.
+            Use `"strings"` to apply the written ladder strings to each determinant.
+            See [Measured-space assembly](../../algorithms/qsci.md#measured-space-assembly).
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the workspaces checked for the Hamiltonian action,
             projection, adaptive configuration interaction (ACI) selection
@@ -190,6 +195,7 @@ class QSCI(Method):
     spin_partners: Literal["if_verified", "on", "off"] = "if_verified"
     caps: tuple[_Cap, ...] = (32, 64, 128, 256, 512)
     solver: Literal["nested", "measured_space"] = "measured_space"
+    assembly: Literal["residue", "strings"] = "residue"
     max_bytes: PositiveInt | None = None
     hartree_in_unit: Annotated[Real, Field(gt=0)] | None = None
     result_type: ClassVar[type] = QSCIResult
@@ -216,6 +222,14 @@ class QSCI(Method):
         if self.candidates == "unrestricted_frontier" and self.solver != "measured_space":
             raise ValueError('candidates="unrestricted_frontier" requires solver="measured_space" for the final Ritz solve')
         return self
+
+    @model_serializer(mode="wrap")
+    def _serialize_record(self, handler, info):
+        fields = super()._serialize_record(handler, info)
+        # Version 6 already identifies the strings recipe without an assembly field.
+        if self.assembly == "strings" and getattr(info.context, "root", None) is self:
+            fields.pop("assembly", None)
+        return fields
 
     @property
     def _candidate_rule(self):
@@ -315,6 +329,10 @@ class QSCI(Method):
                                      f"needs as many alpha as beta modes; this Problem has {m} alpha and "
                                      f"{len(problem.beta_modes)} beta modes")
         q = 2 * m
+        correction = self.solver == "measured_space"
+        if correction and self.assembly == "residue" and q > 64:
+            raise ApplicabilityError('assembly="residue" accepts at most 64 modes. Use assembly="strings" '
+                                     'for this Hamiltonian.')
         reference = _reference_label(problem, self.reference)
         hartree = _hartree(problem, self.hartree_in_unit)
         self._check_premises(problem, hartree)
@@ -343,7 +361,6 @@ class QSCI(Method):
         sector = comb(m, problem.n_alpha) * comb(m, problem.n_beta)
         distinct = len(acquisition) if acquisition is not None else sum(repetitions)
         eligible = _eligible_bound(self, problem, sector, distinct)
-        correction = self.solver == "measured_space"
         hybrid = correction and self._candidate_rule != "measured"
         core_bound = eligible
         if hybrid:
@@ -355,6 +372,11 @@ class QSCI(Method):
         built = action_bytes(terms)
         check_memory(built, self.max_bytes, "the QSCI action of H")
         check_memory(reference_projection_bytes(terms), self.max_bytes, "the QSCI projection of the reference")
+        if correction and self.assembly == "residue":
+            from .kernels import _integral_form
+            if not _integral_form(terms):
+                raise ApplicabilityError('assembly="residue" requires normal-ordered one- and two-body '
+                                         'terms. Use assembly="strings" for this Hamiltonian.')
         canonical = admitted = None
         if acquisition is not None and correction:
             from .acquisition import canonical_counts
@@ -374,8 +396,8 @@ class QSCI(Method):
         workspace = max(built, stage_bytes(terms, dimension=largest, eligible=core_bound,
                                             populations=(problem.n_alpha, problem.n_beta),
                                             measured_space=correction, measured_labels=admitted,
-                                            max_bytes=self.max_bytes))
-        work = _string_applications(self.caps, core_bound, strings, correction)
+                                            max_bytes=self.max_bytes, assembly=self.assembly))
+        work = _string_applications(self.caps, core_bound, strings, correction and self.assembly == "strings")
         if hybrid:
             from .kernels import _complex, _integral_form, enrichment_bytes
             added = min(self.caps[-1], eligible - 1)
@@ -405,7 +427,7 @@ class QSCI(Method):
         law = ResourceLaw(metric="classical_work", basis="selected_logical", value=work, interpretation="upper_bound",
                           evidence=Evidence(kind="proved_relation", source=METHOD), assumptions=(
                               "unit: one string of H applied to one determinant in a projection, frontier or "
-                              "measured-space connection pass; diagonal evaluations, candidate construction, "
+                              "measured-space connection pass; residue assembly, diagonal evaluations, candidate construction, "
                               "dense eigensolves, sparse products and other CPU time are not counted",))
         construction, experiments = host_construction(
             METHOD, (problem.H.reference, acquisition.reference), labels, work=work,
@@ -613,9 +635,9 @@ def _string_applications(caps, eligible, strings, measured_space):
     applies K strings to the reference; at a cap above one, the frontier
     pass applies them to at most u_(i-1) determinants and the projection
     to at most u_i. A cap of one adds nothing, and an exhausted frontier
-    only removes passes. The measured-space correction applies them once
+    only removes passes. The strings assembly applies them once
     to each of its at most E admitted determinants. Diagonal evaluations,
-    candidate construction, eigensolves and sparse products are other work.
+    residue assembly, candidate construction, eigensolves and sparse products are other work.
     """
     sizes = [1] + [min(cap, eligible) for cap in caps]
     sources = 1 + sum(sizes[i] + sizes[i + 1] for i, cap in enumerate(caps) if cap > 1)
@@ -896,7 +918,7 @@ def reduce(plan, acquisition, *, canonical=None):
         reference=rec.reference, candidates=rule, spin_partners=method.spin_partners,
         spin_orbitals=problem.spin_orbitals, exchange_skew=problem._exchange_skew, caps=method.caps,
         solver=method.solver, hartree=rec.hartree, exact_hermitian=problem._hermitian_skew == 0,
-        max_bytes=method.max_bytes, **options)
+        max_bytes=method.max_bytes, assembly=method.assembly, **options)
     words = (rec.num_modes + 63) // 64
 
     def phased(labels, vector):
@@ -925,7 +947,7 @@ def reduce(plan, acquisition, *, canonical=None):
     if r.measured_space is not None:
         space = r.measured_space
         fields["measured_space"] = dict(
-            admitted=len(r.admitted), directions=int(space["directions"]), support=int(space["support"]),
+            admitted=len(r.admitted), assembly=space["assembly"], directions=int(space["directions"]), support=int(space["support"]),
             rounds=int(space["rounds"]), residual=float(space["residual"]), core_stop_reason=r.core_stop_reason,
             core_energy=float(r.core_energy), core_dimension=len(r.core_selected))
         core = (_ints_to_words(_as_ints(r.core_selected), words), phased(r.core_selected, r.core_coefficients))

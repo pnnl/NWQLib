@@ -68,9 +68,9 @@ class Reduction:
     correction stopped. ``core_*`` always hold the nested ACI space, its Ritz
     vector, energy and stop reason. Coefficients keep the eigensolver's
     global phase. ``string_applications`` counts determinant-source x
-    ladder-string applications actually performed (nested passes plus the
-    measured-space connection pass); it excludes diagonal evaluations,
-    eigensolves and sparse products.
+    ladder-string applications in nested selection, strings assembly and
+    frontier enrichment. Residue assembly, diagonal evaluations, eigensolves
+    and sparse products are separate work.
     """
 
     candidates: str
@@ -161,7 +161,7 @@ def _measured_set(measured, partners, reference):
 
 def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candidates, spin_partners, spin_orbitals,
                   exchange_skew, caps, hartree, half_source=None, prior=None, recovery_seed=None, solver="nested",
-                  max_bytes=None, exact_hermitian=False):
+                  max_bytes=None, exact_hermitian=False, assembly="residue"):
     """Reduce pooled occupation counts to a selected-configuration energy under one candidate policy.
 
     ``labels`` are distinct canonical outcome labels of every sector,
@@ -272,7 +272,7 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     if solver == "measured_space":
         skew_tol = SKEW_TOL_HARTREE * hartree
         correction = measured_space(action, admitted, core, reference[0], residual_tol=RESIDUAL_TOL_HARTREE * hartree,
-                                    skew_tol=skew_tol, max_bytes=max_bytes, keep_residual=hybrid)
+                                    skew_tol=skew_tol, max_bytes=max_bytes, keep_residual=hybrid, assembly=assembly)
         stop = correction["stop_reason"]
         applications += correction["string_applications"]
         final = correction

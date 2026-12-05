@@ -1,5 +1,9 @@
 # Release notes
 
+## Development
+
+- Measured-space QSCI uses `assembly="residue"` by default for normal-ordered one- and two-body Hamiltonians on up to 64 modes. Set `assembly="strings"` for wider labels or other supported ladder strings. Both construct the same projected Hamiltonian in exact arithmetic. New archives use `qsci/7`. Opening a `qsci/6` archive restores its original strings assembly. [Measured-space assembly](algorithms/qsci.md#measured-space-assembly)
+
 ## v1.0.5.post3 (unreleased)
 
 - QSCI reports the exact depth of each listed gate sequence before compilation. The workload depth also includes measurement and repetitions.

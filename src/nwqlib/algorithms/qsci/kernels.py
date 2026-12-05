@@ -325,8 +325,8 @@ def _residue_pairs(residues):
     return pairs
 
 
-def _measured_entries(labels, populations, num_modes, width, allowance, ceiling):
-    """Bound stored raw contributions among known sector labels, using the residue counts in the QSCI guide."""
+def _measured_entries(labels, populations, num_modes, width, allowance, ceiling, *, distinct=False):
+    """Bound directed raw contributions or distinct connections among known sector labels."""
     n = len(labels)
     na, nb = populations
     electrons = na + nb
@@ -357,7 +357,11 @@ def _measured_entries(labels, populations, num_modes, width, allowance, ceiling)
         for index, (i, j) in enumerate(pairs):
             residues[index] = labels ^ occupied[i] ^ occupied[j]
         two_deletions += _residue_pairs(residues[:count])
-    return min(ceiling, 2 * (one_deletion + two_deletions))
+    # A single substitution has one one-hole match and N-1 two-hole matches.
+    pairs = one_deletion + two_deletions
+    if distinct:
+        pairs -= (electrons - 1) * one_deletion
+    return min(ceiling, 2 * pairs)
 
 
 def _projection_bytes(r, itemsize, width, num_modes):
@@ -427,7 +431,7 @@ def _measured_space_bytes(n, entries, itemsize, width, num_modes, diagonal=0):
 
 
 def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_space=False, measured_labels=None,
-                max_bytes=None):
+                max_bytes=None, assembly="residue"):
     """Bound the largest workspace checked by nested selection and measured-space correction.
 
     ``dimension`` is the largest projected dimension the reduction can reach
@@ -470,8 +474,22 @@ def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_s
                             _measured_space_bytes(eligible, 0, itemsize, 0, num_modes))
             if max_bytes is not None:
                 allowance = min(max_bytes, allowance)
-            entries = _measured_entries(measured_labels, populations, num_modes, width, allowance, entries)
-        figures.append(_measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal))
+            entries = _measured_entries(measured_labels, populations, num_modes, width, allowance, entries,
+                                        distinct=assembly == "residue")
+        if assembly == "residue":
+            from . import residue
+            neighbors = sum(_excitation_counts(num_modes // 2, *populations))
+            entries = min(entries, eligible * min(eligible - 1, neighbors))
+            figures.append(_measured_space_bytes(eligible, 0, itemsize, 0, num_modes, diagonal))
+            electrons = sum(populations)
+            offsets = np.asarray(table.offsets)
+            two_body = electrons >= 2 and any(np.any(np.diff(offsets[i:i + SLAB + 1]) == 4)
+                                               for i in range(0, width, SLAB))
+            figures.append(residue.workspace(eligible, num_modes, electrons, itemsize, entries, width, two_body))
+        elif assembly == "strings":
+            figures.append(_measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal))
+        else:
+            raise ValueError('assembly must be "residue" or "strings"')
     return max(figures)
 
 
@@ -1068,7 +1086,8 @@ def _offdiagonal(action, labels, itemsize, max_bytes):
     return scipy.sparse.csr_array((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
 
 
-def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None, keep_residual=False):
+def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None, keep_residual=False,
+                   assembly="residue"):
     """Lower the energy within an explicit admitted set M by block Davidson steps from a nested core.
 
     ``core`` is the `NestedResult` on M. Its Ritz vector, embedded in M with
@@ -1103,8 +1122,8 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
     sorted ``admitted`` labels, ``residual``, ``directions``, ``support``
     (nonzero entries of the vector), ``rounds`` (block updates),
     ``stop_reason``, per-round ``history``, ``matrix_actions`` and
-    ``offdiagonal_entries`` and ``string_applications`` (``|M| K`` of the one
-    connection pass over M). With ``keep_residual=True``, the result also
+    ``offdiagonal_entries``, the realized ``assembly`` and ``string_applications``
+    (one pass over M for strings, zero for residues). With ``keep_residual=True``, the result also
     includes the final residual vector for a subsequent Ritz calculation.
     """
     labels = np.unique(admitted)
@@ -1114,12 +1133,20 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
         raise ValueError("the core determinants must belong to the admitted set")
     dtype = np.result_type(action.dtype, core.vector.dtype)
     itemsize = np.dtype(dtype).itemsize
-    check_memory(_measured_space_bytes(n, 0, itemsize, action.largest_group, action.num_modes,
+    check_memory(_measured_space_bytes(n, 0, itemsize, 0, action.num_modes,
                                        action._diagonal_workspace(n)), max_bytes, "QSCI measured-space vectors")
     sigma = core.energy
     diagonal = action.diagonal(labels)
     ranks = popcount(labels ^ label_array([reference], action.num_modes)[0]) // 2
-    offdiagonal = _offdiagonal(action, labels, itemsize, max_bytes)
+    if assembly == "residue":
+        from . import residue
+        offdiagonal = residue.offdiagonal(action, labels, int(reference).bit_count(), itemsize, max_bytes)
+    elif assembly == "strings":
+        check_memory(_measured_space_bytes(n, 0, itemsize, action.largest_group, action.num_modes),
+                     max_bytes, "QSCI measured-space connections")
+        offdiagonal = _offdiagonal(action, labels, itemsize, max_bytes)
+    else:
+        raise ValueError('assembly must be "residue" or "strings"')
     actions = 0
 
     def apply(vector):
@@ -1180,7 +1207,7 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
             "labels": labels, "energy": energy, "vector": vector, "residual": norm, "directions": k,
             "support": int(np.count_nonzero(vector)), "rounds": history[-1]["block_updates"], "stop_reason": stop,
             "history": history, "matrix_actions": actions, "offdiagonal_entries": int(offdiagonal.nnz),
-            "string_applications": n * action.num_strings,
+            "assembly": assembly, "string_applications": n * action.num_strings if assembly == "strings" else 0,
             "core_energy": sigma, "core_R": len(core.states)}
 
 

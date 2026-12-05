@@ -179,7 +179,7 @@ class QSCIReconstruction(Record):
     written string, and positive for a scalar-only H, whose analysis applies
     none. It is the declared work of the classical computation of the
     [Run](../../glossary.md#run) for supplied counts and excludes diagonal
-    evaluations, candidate construction, eigensolves and other CPU time.
+    evaluations, residue assembly, candidate construction, eigensolves and other CPU time.
 
     Attributes:
         num_modes: Number of modes q of `H`.
@@ -213,7 +213,7 @@ class QSCIReconstruction(Record):
         string_applications: Upper bound on the strings of H applied to
             determinants by the projections, by the passes that find the
             candidates coupled to the selected determinants and by the
-            measured-space operator. See `string_applications` above.
+            strings assembly of the measured-space operator. See `string_applications` above.
     """
 
     schema_version: Literal[3] = 3
@@ -433,6 +433,8 @@ class MeasuredSpaceRecord(Record):
 
     Attributes:
         admitted: Number of explicit determinants in the measured space M.
+        assembly: Construction used for the off-diagonal Hamiltonian on M,
+            either `"strings"` or `"residue"`.
         directions: Dimension of the final search space.
         support: Nonzero entries of the final vector.
         rounds: Correction rounds performed.
@@ -450,6 +452,7 @@ class MeasuredSpaceRecord(Record):
     """
 
     admitted: PositiveInt
+    assembly: Literal["strings", "residue"] = Field(default="strings", exclude_if=lambda value: value == "strings")
     directions: PositiveInt
     support: PositiveInt
     rounds: NonnegativeInt
@@ -552,9 +555,9 @@ class QSCIResult(Result):
         string_applications: Strings of H that the analysis applied to
             determinants in its projections, in the passes that find the
             candidates coupled to the selected determinants and in the
-            measured-space operator, one per string and determinant. The
+            strings assembly of the measured-space operator, one per string and determinant. The
             Plan's `reconstruction.string_applications` bounds it. Diagonal
-            evaluations, eigensolves and sparse products are other work.
+            evaluations, residue assembly, eigensolves and sparse products are other work.
         measured_space: The `MeasuredSpaceRecord` of
             `solver="measured_space"`, else None.
         enrichment: A `FrontierEnrichment` when spin-string or unrestricted frontier candidates
@@ -735,6 +738,8 @@ class QSCIResult(Result):
         """
         from nwqlib.core.planning import Plan
         self._validate_common_plan(plan, Plan)
+        if self.measured_space is not None and self.measured_space.assembly != plan.method.assembly:
+            raise ValueError("QSCI measured-space assembly differs from the Method")
         if tuple(step.cap for step in self.curve) != tuple(plan.method.caps):
             raise ValueError("QSCI curve differs from the Method's caps")
         nested = self.eigenvalue if self.measured_space is None else self.measured_space.core_energy
