@@ -31,6 +31,7 @@ skew, and the measured-space stop.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import comb
 
 import numpy as np
 
@@ -44,15 +45,16 @@ SPIN_EXCHANGE_TOL_HARTREE = 1e-9
 RESIDUAL_TOL_HARTREE = 1e-4
 SKEW_TOL_HARTREE = 2e-9
 
-CANDIDATES = ("measured", "spin_strings")
+CANDIDATES = ("measured", "spin_strings", "unrestricted_frontier")
 SPIN_PARTNERS = ("off", "if_verified", "on")
 HALF_SOURCES = ("individual", "joint", "recovered")
 SOLVERS = ("nested", "measured_space")
 
 # Exclusive attribution of a selected label, in priority order.
-MEASURED, PARTNER, POLICY_EXTRA, REFERENCE = 0, 1, 2, 3
+MEASURED, PARTNER, POLICY_EXTRA, REFERENCE, FRONTIER = 0, 1, 2, 3, 4
 # Independent flags of a selected label.
 DIRECT, INFERRED, REPAIRED, RECOMBINED = 1, 2, 4, 8
+FRONTIER_ORIGIN = 32
 
 
 @dataclass(frozen=True)
@@ -190,8 +192,9 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     half sets closed under F, ``A = B = A | B``.
 
     ``caps`` is the nested ACI schedule. With ``solver="measured_space"`` it is
-    the core schedule on the measured set. For spin-string candidates a
-    final Ritz solve joins the corrected vector to coupled products.
+    the core schedule on the measured set. The final Ritz solve for
+    spin strings adds coupled products. The unrestricted frontier uses the
+    same ranking and cap on all coupled external determinants in the sector.
 
     Raises:
         ValueError: For an invalid choice, a spin-partner request that cannot
@@ -202,7 +205,9 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
         raise ValueError(f"candidates, spin_partners and solver must be among {CANDIDATES}, {SPIN_PARTNERS}, {SOLVERS}")
     if spin_orbitals not in ("restricted", "unrestricted"):
         raise ValueError("spin_orbitals must be 'restricted' or 'unrestricted'")
-    if candidates == "measured":
+    if candidates == "unrestricted_frontier" and solver != "measured_space":
+        raise ValueError('unrestricted_frontier requires the measured_space solver')
+    if candidates != "spin_strings":
         if half_source is not None or prior is not None or recovery_seed is not None:
             raise ValueError("half_source, prior and recovery_seed belong to the spin_strings policy")
     else:
@@ -249,8 +254,15 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
         if partners_on:
             alpha_strings = beta_strings = np.union1d(alpha_strings, beta_strings)
         admit = ProductAdmission(alpha_strings, beta_strings, m)
-    eligible_dimension = admit.size
-    hybrid = candidates == "spin_strings" and solver == "measured_space"
+    if candidates == "unrestricted_frontier":
+        eligible_dimension = comb(m, n_alpha) * comb(m, n_beta)
+
+        def admit(x):
+            _, _, valid_a, valid_b = _sector_halves(x, m, n_alpha, n_beta)
+            return valid_a & valid_b
+    else:
+        eligible_dimension = admit.size
+    hybrid = candidates != "measured" and solver == "measured_space"
     core = nested_aci(action, reference[0], caps, admit=measured_rule if hybrid else admit,
                       max_bytes=max_bytes)
     correction = enrichment = None
@@ -285,16 +297,20 @@ def reduce_counts(action, labels, counts, *, n_alpha, n_beta, reference, candida
     in_measured = _positions_in(measured, selected)[1]
     in_partners = _positions_in(partners, selected)[1]
     is_reference = selected == reference[0]
-    membership = np.full(len(selected), POLICY_EXTRA, dtype=np.int8)
+    external_code = FRONTIER if candidates == "unrestricted_frontier" else POLICY_EXTRA
+    membership = np.full(len(selected), external_code, dtype=np.int8)
     membership[is_reference & ~in_measured & ~in_partners] = REFERENCE
     membership[in_partners] = PARTNER
     membership[in_measured] = MEASURED
     flags = (in_measured * DIRECT + in_partners * INFERRED).astype(np.int8)
     if corrected is not None:
         flags |= (_positions_in(np.unique(corrected), selected)[1] & ~in_measured) * np.int8(REPAIRED)
-    if candidates == "spin_strings":
-        flags |= ((flags == 0) & ~is_reference) * np.int8(RECOMBINED)
+    if candidates != "measured":
+        flags |= ((flags == 0) & ~is_reference) * np.int8(
+            FRONTIER_ORIGIN if candidates == "unrestricted_frontier" else RECOMBINED)
     names = {MEASURED: "measured", PARTNER: "partner_only", POLICY_EXTRA: "policy_extra", REFERENCE: "reference_only"}
+    if candidates == "unrestricted_frontier":
+        names[FRONTIER] = "hamiltonian_frontier"
     return Reduction(
         candidates=candidates, half_source=half_source, solver=solver, spin_partners=partner_record,
         returned_shots=int(counts.sum()), in_sector_shots=int(counts[valid].sum()), returned_distinct=len(labels),

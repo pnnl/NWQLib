@@ -124,7 +124,9 @@ class QSCI(Method):
         candidates: Default `"spin_strings"`, the products of eligible alpha
             and beta strings. Pass `SpinStrings(...)` to choose the half-string
             rule or `"measured"` to use only measured determinants, the
-            reference and any verified spin partners.
+            reference and any verified spin partners. With the measured-space
+            solver, `"unrestricted_frontier"` also considers coupled external
+            determinants whose spin strings were never observed.
         spin_partners: Default `"if_verified"`. Also take as a candidate the
             determinant with alpha and beta orbitals exchanged of each
             measured one, when the basis is restricted, `n_alpha == n_beta`
@@ -141,9 +143,9 @@ class QSCI(Method):
             it.
         solver: Default `"measured_space"`, which corrects the core vector over measured
             determinants, verified partners and the reference in at most
-            four rounds. With spin-string candidates, a final Ritz solve
-            combines that vector with at most `caps[-1]` coupled products
-            outside the measured space. Both choices require a final cap
+            four rounds. With spin strings or the unrestricted frontier,
+            a final Ritz solve combines that vector with at most `caps[-1]`
+            coupled external determinants. Measured-space analysis requires a final cap
             of at most 512 and a known value of one hartree in the Problem's unit.
             Use `"nested"` for the projected energy at the last cap.
         max_bytes: Default `None`, the physical memory of this computer.
@@ -184,7 +186,7 @@ class QSCI(Method):
     reference: tuple[Annotated[StrictInteger, Field(ge=0)], ...]
     preparations: Annotated[tuple[PreparationData, ...], Field(min_length=1)] | None = None
     optimize_orbitals: StrictBool | None = None
-    candidates: Annotated[Literal["measured"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
+    candidates: Annotated[Literal["measured", "unrestricted_frontier"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
     spin_partners: Literal["if_verified", "on", "off"] = "if_verified"
     caps: tuple[_Cap, ...] = (32, 64, 128, 256, 512)
     solver: Literal["nested", "measured_space"] = "measured_space"
@@ -211,11 +213,13 @@ class QSCI(Method):
         if self.solver == "measured_space" and self.caps[-1] > 512:
             raise ValueError('solver="measured_space" requires a last cap of at most 512. '
                              'For a larger nested core, use solver="nested".')
+        if self.candidates == "unrestricted_frontier" and self.solver != "measured_space":
+            raise ValueError('candidates="unrestricted_frontier" requires solver="measured_space" for the final Ritz solve')
         return self
 
     @property
     def _candidate_rule(self):
-        return "measured" if self.candidates == "measured" else "spin_strings"
+        return "spin_strings" if isinstance(self.candidates, SpinStrings) else self.candidates
 
     @classmethod
     def from_preparations(cls, preparations, *, reference, **options: Any):
@@ -340,7 +344,7 @@ class QSCI(Method):
         distinct = len(acquisition) if acquisition is not None else sum(repetitions)
         eligible = _eligible_bound(self, problem, sector, distinct)
         correction = self.solver == "measured_space"
-        hybrid = correction and self._candidate_rule == "spin_strings"
+        hybrid = correction and self._candidate_rule != "measured"
         core_bound = eligible
         if hybrid:
             core_bound = min(sector, (1 if self.spin_partners == "off" else 2) * distinct + 1)
@@ -588,9 +592,12 @@ def _eligible_bound(method, problem, sector, distinct):
     `spin_partners="off"`. Spin-string candidates are products of alpha and
     beta strings; each spin keeps at most one half per distinct outcome and
     the reference half, `d + 1`, and joining the two sets for spin partners
-    at most doubles that. E never exceeds the sector.
+    at most doubles that. The unrestricted frontier admits the full sector
+    before the coupling test. E never exceeds the sector.
     """
     partners = 1 if method.spin_partners == "off" else 2
+    if method._candidate_rule == "unrestricted_frontier":
+        return sector
     if method._candidate_rule == "measured":
         return min(sector, partners * distinct + 1)
     m = len(problem.alpha_modes)
@@ -879,11 +886,11 @@ def reduce(plan, acquisition, *, canonical=None):
                                 beta_modes=problem.beta_modes, max_bytes=method.max_bytes)
         plan._native["action"] = action
     rule = method._candidate_rule
-    options = {} if rule == "measured" else dict(
+    options = dict(
         half_source=method.candidates.halves,
         prior=None if method.candidates.prior is None else tuple(np.asarray(p, dtype=np.float64)
                                                                 for p in method.candidates.prior),
-        recovery_seed=method.candidates.seed)
+        recovery_seed=method.candidates.seed) if rule == "spin_strings" else {}
     r = reduce_counts(
         action, canonical.labels, canonical.weights, n_alpha=problem.n_alpha, n_beta=problem.n_beta,
         reference=rec.reference, candidates=rule, spin_partners=method.spin_partners,

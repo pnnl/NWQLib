@@ -232,6 +232,30 @@ def test_spin_string_enrichment_matches_contracted_complex_matrix_and_reopens(sk
     np.testing.assert_array_equal(reopened.coefficients, result.coefficients)
 
 
+def test_unrestricted_frontier_adds_unseen_spin_strings_from_the_same_core(tmp_path):
+    problem = _hubbard()
+    circuit = QuantumCircuit(4)
+    circuit.x([0, 2])
+    method = QSCI.from_preparations((circuit,), reference=(0, 2), caps=(2,), candidates="unrestricted_frontier")
+    live = solve(problem, method=method, shots=4, seed=11)
+    counts = live.acquisition
+    product = method.revise(candidates="spin_strings").analyze_counts(problem, acquisition=counts)
+    assert product.determinants == [5] and product.eigenvalue == U
+    assert live.measured_space == product.measured_space and live.enrichment.measured_energy == U
+    # From |a0 b0>, one hop reaches |a1 b0> or |a0 b1>. Their symmetric combination couples by sqrt(2)*T.
+    expected = (U - np.hypot(U, 2 * np.sqrt(2) * T)) / 2
+    assert live.eigenvalue == pytest.approx(expected, abs=1e-12, rel=0)
+    assert live.determinants == [5, 6, 9] and live.membership.tolist() == [0, 4, 4]
+    assert live.origins.tolist() == [17, 32, 32] and live.origin_counts["hamiltonian_frontier"] == 2
+    assert live.pools.eligible == 4 and live.pools.alpha_strings is live.pools.beta_strings is None
+    assert live.returned_counts.tolist() == [4, 0, 0]
+    assert live.string_applications <= live.plan.reconstruction.string_applications
+    archived = load_result(live.save(tmp_path / "unrestricted"))
+    assert archived.analyze().eigenvalue == live.eigenvalue and archived.origin_counts == live.origin_counts
+    with pytest.raises(ValueError, match="requires.*measured_space"):
+        method.revise(solver="nested")
+
+
 def test_recovered_frontier_preserves_measured_solution_when_all_products_were_measured():
     problem, counts = _hubbard(), _counts()
     rule = SpinStrings(halves="recovered", prior=((.5, .5), (.5, .5)), seed=1)

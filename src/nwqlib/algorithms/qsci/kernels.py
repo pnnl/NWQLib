@@ -1228,7 +1228,7 @@ def enrich_frontier(action, measured, core, correction, admit, cap, max_bytes, s
     """Take a Ritz step in the span of the measured state and at most cap additional determinants.
 
     M is the sorted measured set, C its nested core, and ψ the corrected
-    state on M. Rank outside labels admitted by the product rule by their
+    state on M. Rank outside labels admitted by the candidate rule by their
     two-state gain against the core Ritz pair. T consists of the highest
     ranked labels, breaking ties by ascending label. Contract H against ψ
     on all of M when building the small matrix on (ψ, T).

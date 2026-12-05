@@ -8,6 +8,19 @@ For an exactly Hermitian $H$, the energy is a variational upper bound on the low
 
 The counts decide which determinants are selected, so the shots give no confidence interval for the ground energy. QSCI does not bound the correlation energy that the selected determinants miss.
 
+## Choose how to go from counts to energy {#analysis-paths}
+
+The same occupation counts can be analyzed along any of the four paths below. For example, `shots=122_880` assigns 96 shots to each of the 1,280 settings of a Hamiltonian-guided run. With user-supplied preparations, specify `shots=96` for 96 shots per setting. The `solver` and `candidates` arguments to `QSCI` determine how those counts are used.
+
+| Path and `QSCI` options | From counts to energy |
+| --- | --- |
+| ① Nested ACI · `solver="nested"` | Starting from the reference, select determinants and perform a Ritz solve at each cap. Return the last energy. Choose `candidates="measured"` to draw the core from measured determinants and their verified partners, or `"spin_strings"` to allow products of spin strings. |
+| ② Measured-only Davidson · `solver="measured_space", candidates="measured"` | Select a core in the measured set $M$, which includes the reference and any verified spin partners. Correct the core state over $M$ with Davidson and return its energy. |
+| ③ Davidson + spin-product frontier (default) · `solver="measured_space", candidates="spin_strings"` | Perform the correction in ②. For the final Ritz solve, rank coupled determinants outside $M$ whose alpha and beta strings both belong to the chosen half-sets. |
+| ④ Davidson + unrestricted frontier · `solver="measured_space", candidates="unrestricted_frontier"` | Perform the same correction. Rank every determinant outside $M$ in the requested electron sector with nonzero coupling to the core state, then perform the same final Ritz solve. |
+
+For existing counts, call [`method.analyze_counts(measurement_problem, acquisition=counts)`](#frontier-enrichment) with the Hamiltonian in the measurement orbitals. The [trial spaces](#measured-space-correction) below show which coefficients are varied at each level.
+
 ## Ground energy from a Hamiltonian {#guided-ground-state}
 
 With `method=QSCI(reference=...)`, `solve` builds the states to measure and distributes `shots` across all settings. To inspect the terms, gates and shot allocation before measurement, use `plan(problem, method=QSCI(reference=...), shots=...)`. After measurement, the solver uses the observed occupations to select determinants for the ground-energy calculation. The input may contain a scalar, one-body terms $a_p^\dagger a_q$ and two-body terms $a_p^\dagger a_q^\dagger a_r a_s$, with the creation operators written first. The alpha and beta reference occupations must identify the same spatial orbitals. The default orbital optimization requires restricted spin orbitals. The [complete Aer example](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_ground_state.py) includes a five-spatial-orbital Hamiltonian with a pair excitation and spectator-dependent hopping. Substitute your own `ActiveSpaceProblem` and its occupied native mode indices in the same call. For energy units other than hartree, pass `hartree_in_unit` to `QSCI`, for example `hartree_in_unit=27.211386245981` for electronvolts.
@@ -120,8 +133,9 @@ The two measured alpha halves and the two measured beta halves form all four det
 | 4 | An outcome corrected by configuration recovery |
 | 8 | A product of measured halves with no other reason |
 | 16 | The reference |
+| 32 | An external determinant selected by the unrestricted frontier |
 
-Flags 2 and 4 mark only determinants that were not measured themselves. Label 5 was measured and is the reference, $1+16=17$, and labels 6 and 9 are products of halves. `membership` keeps one reason per determinant, the first that applies in the order `("measured", "spin_partner", "spin_string_rule", "reference")`, as an index into that tuple.
+Flags 2 and 4 mark only determinants that were not measured themselves. Label 5 was measured and is the reference, $1+16=17$, and labels 6 and 9 are products of halves. `membership` gives one reason per determinant as an index into `("measured", "spin_partner", "spin_string_rule", "reference", "hamiltonian_frontier")`. Index 4 marks a determinant added outside $M$ by path ④.
 
 The comparison holds the counts fixed, so it shows what each rule does with the same data. It says nothing about which rule a given preparation favors.
 
@@ -280,7 +294,7 @@ A uniform shift of $H$ shifts $E$ and every $H_{xx}$ alike, so the selection doe
 
 ### Candidate rules and spin partners
 
-With `solver="nested"`, `candidates` sets which determinants the nested selection can add to the reference. With the default `solver="measured_space"`, the core and its first correction always use the measured rule. Choosing spin strings for this solver also requests one [enrichment step](#frontier-enrichment) outside the measured space.
+With `solver="nested"`, `candidates` sets which determinants the nested selection can add to the reference. With `solver="measured_space"`, the core and its first correction always use the measured rule. Paths ③ and ④ then [extend the corrected state](#frontier-enrichment) outside the measured space.
 
 | Option | Candidates |
 | --- | --- |
@@ -288,6 +302,7 @@ With `solver="nested"`, `candidates` sets which determinants the nested selectio
 | `SpinStrings(halves="individual")`, or `"spin_strings"`, the default | Every product of an alpha half with `n_alpha` electrons and a beta half with `n_beta` electrons from any measured outcome, including outcomes whose other half has the wrong number |
 | `SpinStrings(halves="joint")` | Products of the halves of outcomes in which both halves have the right numbers |
 | `SpinStrings(halves="recovered", prior=(alpha, beta), seed=...)` | Products of the halves after one pass of configuration recovery has corrected the electron number of each wrong half |
+| `"unrestricted_frontier"` (path ④) | All determinants in the requested electron sector are eligible. Only external determinants with nonzero coupling to the core state enter the final ranking. |
 
 The spin-string rule adds the reference halves to the respective alpha and beta sets. When spin partners are included, both sets become their union. The solver tests a proposed determinant by looking up each half in its set. `result.pools.eligible` counts all such products by multiplying the two set sizes. With `candidates="measured"` it counts the distinct measured candidates, including the reference and any added partners.
 
@@ -302,6 +317,14 @@ The recovery pass corrects each distinct measured outcome once, filling or empty
 Partners change only which determinants are candidates. The energy comes from the full $H$, so no equality of partner coefficients or spin symmetry of the vector is assumed.
 
 ### Measured-space correction
+
+Let $C$ be the final nested ACI core. In paths ②–④, $C$ lies in $M$. The paths differ in the space used for the returned energy.
+
+| Level | Where is the final energy computed? |
+| --- | --- |
+| ① | Diagonalize $H$ on the span of the individual determinants in $C$. |
+| ② | Starting from the core state, Davidson builds search directions supported on $M$. Return the energy of the corrected state $\psi_M$ in that search space. |
+| ③ and ④ | Use $\psi_M$ as **one** basis vector and add $K$ individual determinants outside $M$ for a final Ritz solve. Path ③ restricts the ranking by spin-string membership. Path ④ uses the same ranking over the unrestricted frontier. |
 
 `solver="measured_space"` continues from the vector of the last cap, at most 512 determinants, within the set $M$ of all candidates of the `"measured"` rule. Let $v$ be the current vector and $E$ its energy. For exactly Hermitian $H$, each round computes the residual $r=(P_MHP_M-E)v$ on every candidate, where $P_M$ projects onto $M$. The residual is orthogonal to the earlier search directions, but after the first round it need not vanish on the determinants where $v$ is nonzero. Each entry becomes an update
 
@@ -331,7 +354,7 @@ With `candidates="measured"`, the [Result](../glossary.md#result) holds the corr
 - `result.measured_space.core_energy`, `core_dimension` and `core_stop_reason` hold the energy, dimension and stop of the nested core.
 - `result.measured_space` also gives the rounds and the residual of the correction.
 
-### Enrich the corrected state with spin strings {#frontier-enrichment}
+### Enrich the corrected state with external determinants {#frontier-enrichment}
 
 The default `solver="measured_space", candidates="spin_strings"` extends the normalized measured-space state $|\psi_M\rangle$ at energy $E_M$. For an existing measurement, pass `result.acquisition` and the Hamiltonian in its measurement orbitals to `analyze_counts` to obtain both energies.
 
@@ -342,7 +365,7 @@ print(enriched.enrichment.measured_energy, enriched.eigenvalue)
 print(enriched.enrichment.added, enriched.enrichment.residual)
 ```
 
-The starting set $M$ contains the jointly valid measured determinants, their verified spin partners when requested, and the reference. Let $C\subseteq M$ be the nested core, with coefficients $c_j$ and core energy $E_C$. For each determinant $t$ outside $M$ coupled to $C$, first require that its alpha and beta strings belong to the chosen half-sets. Rank the surviving nonzero couplings by the [two-state gain](#selection) with $r_t=\sum_{j\in C}H_{tj}c_j$ and $\Delta_t=H_{tt}-E_C$. Take the largest gains up to the last requested cap, at most 512, breaking ties by increasing determinant label. Call the resulting set $T$. A cut can select one member of a spin-exchanged pair. Each added determinant has zero joint measurement count.
+Let $c_j$ and $E_C$ be the coefficients and energy of the nested core. Both paths consider determinants $t$ outside $M$ with nonzero coupling $r_t=\sum_{j\in C}H_{tj}c_j$. The default spin-product rule requires both spin strings of $t$ to belong to the chosen half-sets. With `candidates="unrestricted_frontier"`, a determinant in the electron sector can enter even when a spin string never appeared in the counts. This can increase the work and memory needed to rank candidates. Both paths rank by the [two-state gain](#selection) with $\Delta_t=H_{tt}-E_C$. Take the largest gains up to the last requested cap, at most 512, breaking ties by increasing determinant label. Call the resulting set $T$, with $K=|T|$. A cut can select one member of a spin-exchanged pair. Each added determinant has zero joint measurement count.
 
 The final trial space is spanned by $|\psi_M\rangle$ and one independent direction $|t\rangle$ for each $t\in T$. The cross couplings $h_t=\langle t|H|\psi_M\rangle$ use the entire measured-space vector. The matrix $H_{TT}$ includes couplings between different added determinants. For Hermitian $H$ the projected matrix in this orthonormal basis is
 
@@ -395,7 +418,7 @@ Each distinct outcome is corrected with one draw and keeps all of its counts. Co
 | `returned_counts` | For each determinant, how often it was measured |
 | `string_applications` | Strings of $H$ that the analysis applied to determinants ([Cost, accuracy and limits](#cost-accuracy-and-limits)) |
 | `measured_space` | The correction on the measured set, otherwise `None` |
-| `enrichment` | For spin strings with `solver="measured_space"`, the measured energy and stop reason, number of added determinants, and final residual on their union with the measured set. Otherwise `None` |
+| `enrichment` | For paths ③ and ④, the measured energy and stop reason, number of added determinants, and final residual on their union with the measured set. Otherwise `None` |
 | `core_determinants` | The determinants of the nested core of `solver="measured_space"`, otherwise `None` |
 | `core_coefficients` | The coefficients of the nested core of `solver="measured_space"`, otherwise `None` |
 | `acquisition` | The analyzed counts as `OccupationCounts`, with each setting's bit map and record of origin |

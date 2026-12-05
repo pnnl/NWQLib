@@ -34,9 +34,9 @@ Probability = Annotated[Real, Field(ge=0, le=1)]
 # only, a determinant that only the spin-string rule admits (a recovered
 # outcome or a product of halves), and the reference when nothing else
 # admits it.
-MEMBERSHIP = ("measured", "spin_partner", "spin_string_rule", "reference")
+MEMBERSHIP = ("measured", "spin_partner", "spin_string_rule", "reference", "hamiltonian_frontier")
 # Bits of `QSCIResult.origins`, independent and possibly several per determinant.
-ORIGINS = ("measured", "spin_partner", "recovered", "recombined", "reference")
+ORIGINS = ("measured", "spin_partner", "recovered", "recombined", "reference", "hamiltonian_frontier")
 REFERENCE_ORIGIN = 1 << ORIGINS.index("reference")
 
 
@@ -294,6 +294,8 @@ class QSCIPools(Record):
         spin_partners: Determinants added as spin partners of measured ones.
         eligible: Number of candidate determinants, including the
             reference. For the spin-string rule it is `len(A) * len(B)`.
+            For the unrestricted frontier it counts the full electron sector,
+            before testing coupling to the core.
         alpha_strings: Size of A for the spin-string rule, else None.
         beta_strings: Size of B for the spin-string rule, else None.
     """
@@ -458,7 +460,7 @@ class MeasuredSpaceRecord(Record):
 
 
 class FrontierEnrichment(Record):
-    """Classical Ritz correction from products of measured spin strings.
+    """Classical Ritz correction using determinants outside the measured space.
 
     Attributes:
         added: Number of determinants outside the measured space in the
@@ -546,7 +548,7 @@ class QSCIResult(Result):
               `"four_rounds"` or `"no_independent_direction"`. The nested
               core's stop is then `measured_space.core_stop_reason`.
               `"frontier_enriched"` means the final Ritz solve included
-              products outside the measured space.
+              determinants outside the measured space.
         string_applications: Strings of H that the analysis applied to
             determinants in its projections, in the passes that find the
             candidates coupled to the selected determinants and in the
@@ -555,7 +557,7 @@ class QSCIResult(Result):
             evaluations, eigensolves and sparse products are other work.
         measured_space: The `MeasuredSpaceRecord` of
             `solver="measured_space"`, else None.
-        enrichment: A `FrontierEnrichment` when spin-string candidates
+        enrichment: A `FrontierEnrichment` when spin-string or unrestricted frontier candidates
             accompany the measured-space solver. Default None.
     """
 
@@ -611,7 +613,7 @@ class QSCIResult(Result):
 
     @property
     def membership(self):
-        """One reason per determinant, as an int8 index into `("measured", "spin_partner", "spin_string_rule", "reference")`.
+        """One reason per determinant, as an int8 index into `MEMBERSHIP`.
 
         The reason is the first that applies, in this order:
 
@@ -620,6 +622,7 @@ class QSCIResult(Result):
         3. a determinant that only the spin-string rule makes a candidate (a
            recovered outcome or a product of halves)
         4. the reference
+        5. an external determinant selected by the unrestricted frontier
 
         `origins` keeps every reason.
         """
@@ -637,6 +640,7 @@ class QSCIResult(Result):
           `SpinStrings(halves="recovered")` that was not itself returned
         - 8, a product of kept alpha and beta halves with no other reason
         - 16, the reference determinant
+        - 32, an external determinant selected by the unrestricted frontier
 
         Several bits can be set, for example 17 for a returned reference. A
         reanalysis of the same counts adds no returned outcome.
@@ -647,10 +651,12 @@ class QSCIResult(Result):
     def origin_counts(self):
         """Number of determinants carrying each bit of `origins`, by name.
 
-        A determinant can count under several names.
+        A determinant can count under several names. The unrestricted frontier
+        also reports `hamiltonian_frontier`.
         """
         origins = self.origins
-        return {name: int(np.count_nonzero(origins & (1 << bit))) for bit, name in enumerate(ORIGINS)}
+        names = ORIGINS if self.plan.method.candidates == "unrestricted_frontier" else ORIGINS[:-1]
+        return {name: int(np.count_nonzero(origins & (1 << bit))) for bit, name in enumerate(names)}
 
     @property
     def returned_counts(self):
@@ -712,7 +718,8 @@ class QSCIResult(Result):
                          f"{_count(self.measured_space.rounds, 'round')}, residual "
                          f"{self._scalar_text(self.measured_space.residual)}, {stop.replace('_', ' ')}")
         if self.enrichment is not None:
-            lines.append(f"Spin-string enrichment from measured energy {self._scalar_text(self.enrichment.measured_energy)}"
+            rule = "Unrestricted frontier" if self.plan.method.candidates == "unrestricted_frontier" else "Spin-string"
+            lines.append(f"{rule} enrichment from measured energy {self._scalar_text(self.enrichment.measured_energy)}"
                          f" with {_count(self.enrichment.added, 'additional determinant')} "
                          f"(trial dimension {self.enrichment.trial_dimension}), "
                          f"residual {self._scalar_text(self.enrichment.residual)} on the expanded basis")
@@ -733,7 +740,7 @@ class QSCIResult(Result):
         nested = self.eigenvalue if self.measured_space is None else self.measured_space.core_energy
         if nested != self.curve[-1].energy:
             raise ValueError("QSCI energy differs from its last nested step")
-        hybrid = plan.method.solver == "measured_space" and plan.method._candidate_rule == "spin_strings"
+        hybrid = plan.method.solver == "measured_space" and plan.method._candidate_rule != "measured"
         if hybrid != (self.enrichment is not None):
             raise ValueError("QSCI enrichment record differs from the Plan's candidate and solver choices")
         if hybrid and (self.measured_space is None

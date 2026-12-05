@@ -6,7 +6,7 @@ With a paired reference and a real Hamiltonian written as scalar and creation-fi
 
 For your own circuits, use `method=QSCI.from_preparations(preparations, reference=...)` and pass `shots` per setting to `solve`. For existing counts, call `QSCI(reference=...).analyze_counts(measurement_problem, acquisition=...)` with the Hamiltonian in the orbitals of the counts.
 
-For an exactly Hermitian Hamiltonian, the returned energy is the Rayleigh quotient of the selected vector and bounds the sector ground energy from above in exact arithmetic. All three entry points default to `candidates="spin_strings", solver="measured_space"`. They correct a core vector in the measured determinant space and combine the corrected state with selected products of spin strings in a final Ritz solve. `candidates="measured"` requests the measured-space correction alone. See [frontier enrichment](../../algorithms/qsci.md#frontier-enrichment) for the trial space and its residual.
+For an exactly Hermitian Hamiltonian, the returned energy is the Rayleigh quotient of the selected vector and bounds the sector ground energy from above in exact arithmetic. All three entry points default to `candidates="spin_strings", solver="measured_space"`. To allow unseen spin strings in the final Ritz solve, use `candidates="unrestricted_frontier"`. To return the measured-space correction alone, use `candidates="measured"`. The [four analysis paths](../../algorithms/qsci.md#analysis-paths) compare these choices with nested ACI and identify the final trial space for each.
 
 ```python
 from nwqlib import ActiveSpaceProblem, solve
