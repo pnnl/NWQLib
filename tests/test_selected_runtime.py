@@ -356,8 +356,7 @@ def test_a_trillion_point_axis_is_read_only_as_far_as_needed(stub, monkeypatch):
     """A Plan whose axis has 10**12 points generates, counts and refuses its points without reading the axis.
 
     A guard replaces the axis ranges of `Plan._static_points` and fails if more values are read than the
-    caller needs. The circuit budget refuses from the axis bounds before any point is generated or prepared,
-    the profile forecast refuses after its first point, and a static Run refuses from its first point.
+    caller needs. The circuit budget refuses from the axis bounds before any point is generated or prepared.
     """
     from nwqlib import _prepared_execution as execution
     from nwqlib.core import planning
@@ -475,7 +474,8 @@ def test_stepped_axes_count_order_and_match_their_points_and_keys_stay_distinct(
     """Three axes with steps 1, 3 and 4 give 18 points, the last axis fastest, each formed again from its values.
 
     A missing, off-grid or boolean value forms no point. Escaping both the backslash and the bracket keeps
-    an experiment ``s\\`` with a row axis apart from an axis-free experiment named ``s[row=0]``.
+    an experiment ``s\\`` with a row axis apart from an axis-free experiment named ``s[row=0]``. Starting
+    at any position, inside the grid or past a whole experiment, gives the rest of the same sequence.
     """
     from itertools import product
     from nwqlib.core.planning import point_key
@@ -488,6 +488,11 @@ def test_stepped_axes_count_order_and_match_their_points_and_keys_stay_distinct(
     expected = list(product(range(0, 2), range(1, 8, 3), range(2, 11, 4)))
     assert chosen._point_count() == len(points) == len(expected) == 18
     assert [tuple(binding.value for binding in point.bindings) for point in points] == expected
+    assert all(list(chosen._static_points(start=start)) == points[start:] for start in range(len(points) + 1))
+    two = axis_plan(3, flat="single")
+    sequence = [point.key for point in two._static_points()]
+    assert sequence == ["series[row=0]", "series[row=1]", "series[row=2]", "single"]
+    assert all([point.key for point in two._static_points(start=start)] == sequence[start:] for start in range(5))
     for point in points:
         assert chosen._static_point("series", {item.parameter: item.value for item in point.bindings}) == point
     for values in ({"a": 0, "b": 2, "c": 2}, {"a": 0, "b": 1}, {"a": True, "b": 1, "c": 2}, {"a": 2, "b": 1, "c": 2}):

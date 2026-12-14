@@ -283,12 +283,16 @@ def live_counts(plan, data):
     with the provenance of its own chunk. Classical bit k of every setting
     reports mode k of `H`, as the Plan's measurement declares. Each setting
     records the run, attempt, job, chunk, preparation record, target and
-    requested shots of its chunk. Outcomes with a zero count are left out.
+    requested shots of its chunk. The identity of the counts names the Run
+    and the attempt and chunk of each setting's table, so two exports of
+    the same tables share one identity and exports that differ in any
+    setting's table do not. Outcomes with a zero count are left out.
     Nothing is measured or simulated.
 
     Raises:
-        ValueError: Unless every setting of the Plan returned exactly one
-            counts observation.
+        ValueError: Unless the analysis has one count table for every setting
+            of the Plan. The message names completed measurements of the
+            missing settings.
     """
     from nwqlib.algorithms._eigen_support import matched_chunks
 
@@ -316,20 +320,35 @@ def live_counts(plan, data):
             np.asarray(histogram.packed_indices(), dtype=np.uint64)[keep], weights[keep])
     missing = [name for name in settings if name not in returned]
     if missing:
+        # A completed table can be absent from the analysis even after
+        # collection if it has not been chosen for its setting.
+        receipts = {receipt.content_id: receipt for receipt in data.receipts}
+        missing_settings = set(missing)
+        completed = {}
+        for event in data.trace.events:
+            receipt = receipts.get(event.prepared_id)
+            if event.status == "completed" and receipt is not None and receipt.realization.experiment in missing_settings:
+                completed.setdefault(receipt.realization.experiment, []).append(event.attempt)
+        detail = "" if not completed else (
+            f". Completed measurements by setting and attempt: {completed}. Choose one attempt for each such "
+            "setting with run.collect(run.completed_observation(attempt), primary=True), then call run_counts(run) again")
         raise ValueError(f"the Run's counts are incomplete: the Plan measures {len(settings)} settings, "
-                         f"and {missing} returned no counts")
+                         f"and {missing} have no count table in the analysis{detail}")
     # A quantum Plan measures at least one setting, and each returned exactly once.
     strata, words, counts = zip(*(returned[name] for name in settings))
     offsets = np.cumsum([0, *(len(piece) for piece in counts)], dtype=np.int64)
-    # The Run is complete, so its id names this one dataset, and every export of
-    # it carries the same identity.
+    # One Run can hold several tables of a setting, so the name lists the attempt
+    # and chunk of the table chosen for each setting, in Plan order. Exporting the
+    # same choice again gives the same name; choosing another table gives another
+    # name, and so another analysis Plan.
+    chosen = ",".join(f"{info['attempt']}/{info['chunk']}" for info in (dict(s.provenance) for s in strata))
     return OccupationCounts._make(
         rec.measurement_problem.orbital_basis, rec.num_modes, strata, np.ascontiguousarray(np.concatenate(words)),
-        np.concatenate(counts), offsets, identity=f"run-counts:{data.trace.run_id}")
+        np.concatenate(counts), offsets, identity=f"run-counts:{data.trace.run_id}:{chosen}")
 
 
 def run_counts(run):
-    """Return the occupation counts of a quantum QSCI Run whose settings all returned, with or without a Result.
+    """Return the occupation counts collected for each setting of a quantum QSCI Run, with or without a Result.
 
     Use it when the analysis of a completed [Run](../../glossary.md#run)
     failed for a reason that depends on the counts, for example `max_bytes`
@@ -356,7 +375,10 @@ def run_counts(run):
         TypeError: If `run` is not a Run of a QSCI Plan.
         ValueError: If the Run analyzed counts supplied to
             `QSCI.analyze_counts`, which are that Run's input, or if any
-            setting did not return exactly one counts observation.
+            setting lacks a unique count table for analysis. For a missing
+            table, the message lists completed attempts. Choose the one to
+            use with `run.collect(run.completed_observation(attempt), primary=True)`
+            and export again without running the circuit again.
     """
     from .method import QSCI
 
@@ -365,7 +387,7 @@ def run_counts(run):
         raise TypeError("run_counts reads a Run of a QSCI Plan")
     if plan.reconstruction.acquisition is not None:
         raise ValueError("this Run analyzed supplied counts; they are its input, not a measurement")
-    return live_counts(plan, run.data)
+    return live_counts(plan, run._fixed_data())
 
 
 def write_counts(files, name, acquisition):

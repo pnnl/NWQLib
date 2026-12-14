@@ -23,6 +23,7 @@ Every object on this page imports from `nwqlib.algorithms.qfd`, and `QFD` also i
     options:
       heading_level: 3
       members:
+        - analyze
         - overlap_noise
 
 ::: nwqlib.algorithms.qfd.records.QFDReconstruction

@@ -18,7 +18,6 @@ Program built here.
 """
 
 from dataclasses import dataclass
-from math import sqrt
 import numpy as np
 from nwqlib.algorithms.protocol import ApplicabilityError
 from nwqlib.blocks.encoding import construct_block_encoding
@@ -59,7 +58,6 @@ from nwqlib.ir import (
 )
 from nwqlib.operators.access import _check_bytes
 from nwqlib.operators.inputs import _same_storage
-from nwqlib.problems.inputs import PhysicalScale, compose_recovery
 from nwqlib.problems.records import (
     Solution,
     StateVector,
@@ -71,18 +69,14 @@ from nwqlib.problems.records import (
 from nwqlib.resources.records import ResourceLaw
 from nwqlib.subroutines._mcx_counts import MCX_CX_BY_CONTROLS
 from nwqlib._quantum_readout import (
-    PROJECTED_KERNEL,
-    PROJECTED_MASS_EXCLUSIONS,
     PROJECTED_MOMENTS,
     ReadoutSetting,
+    exact_projected_outputs,
     pair_float,
-    pair_ratio,
     physical_moment,
     projected_parameters,
-    projected_populations,
-    projected_statistics,
+    projected_record_fields,
     qwc_groups,
-    recover_scaled_pair,
     reduce_sample_arrays,
     validate_readout_layout,
     weighted_group_moments,
@@ -666,65 +660,19 @@ def _phase_pass_calls(block, arguments, method_context):
 
 
 def _phase_record(payload, method_context):
-    """Return the Run's phase record of this pass's recipe, synthesizing it only when the Run has committed none.
+    """Use one phase synthesis per recipe in this Run.
 
-    In a Run a new record commits with the preparation record of the circuit
-    that first uses it, before any submission. The method context indexes
-    the records under ``qls_phases``, keyed by the recipe's content hash, so
-    every preparation of a Run, and a reopened Run, reuses one synthesis.
-    When the index has no entry, the record the Run committed is read again
-    (``_committed_phase_record``) before anything is synthesized. A
-    standalone circuit construction keeps its record only until it returns.
-    A failed synthesis raises and leaves no entry. The record's identity is
-    reported as evidence of the construction, so each preparation record
-    names the phases of its circuit.
+    The first circuit preparation saves the phase record with its own
+    preparation record. QLS.load_run_context restores the phases before
+    another setting is prepared. Standalone lowering has its own context.
     """
-    context = method_context(dict)
-    records = context.setdefault("qls_phases", {})
+    records = method_context(dict).setdefault("qls_phases", {})
     recipe_id = payload.recipe.content_id
     record = records.get(recipe_id)
     if record is None:
-        record = _committed_phase_record(payload.recipe, method_context) or _synthesize_phases(payload)
-        records[recipe_id] = record
+        record = records[recipe_id] = _synthesize_phases(payload)
     method_context.report_evidence(record.identity)
     return record
-
-
-def _committed_phase_record(recipe, method_context):
-    """Return the record of ``recipe`` that the Run committed, or None when it may synthesize one.
-
-    One Result combines only observations of circuits with the same phases
-    (``_phase_evidence``), so once a committed preparation record names
-    phases, every later circuit of the Run must use that record. It is read
-    from the Method data that the Run last committed, which keeps its
-    identity and makes no synthesis. When no committed preparation record
-    names phases, nothing yet depends on them: a readable committed record of
-    this recipe is reused, and otherwise the caller synthesizes. When the
-    named record cannot be read again, because the Run has no folder, or its
-    folder lacks the record or cannot be read, the preparation is refused
-    before its circuit exists. The Run's earlier preparations, submissions
-    and data are kept. A new synthesis would give different angles under a
-    new identity, so the Run could not combine its observations.
-    """
-    saved, files, evidence = method_context.committed()
-    named = {identity for identity in evidence if identity.startswith(_PHASE_IDENTITY)}
-    record = cause = None
-    if saved is not None:
-        try:
-            record = _saved_phase_records(saved["phases"], files).get(recipe.content_id)
-        except (OSError, EOFError, ValueError) as error:
-            cause = error
-    if not named or (record is not None and named == {record.identity}):
-        return record
-    found = ("the Run has no folder that keeps it" if saved is None
-             else "the Run's folder cannot be read" if cause is not None
-             else "the Run's folder does not hold it" if record is None
-             else f"the Run's folder holds the record {record.identity} instead")
-    raise ValueError(
-        f"this Run's preparation records name the QLS phase record {', '.join(sorted(named))}, and {found}. "
-        "Its later circuits must use the same phases as those already prepared, so the Run synthesizes no "
-        "others. Its earlier preparations, submissions and data are kept. Reopen the Run with nwqlib.load_run "
-        "from a complete copy of its folder, or plan again and start a new Run.") from cause
 
 
 def _saved_phase_records(entries, files):
@@ -1714,92 +1662,6 @@ def _acquisitions(plan, data):
     return chunks
 
 
-def projected_moments(data, chunk):
-    """Return the saved statistics of the exact reduction, checked against the record of the preparation that produced them.
-
-    The circuit width is that of the bound declaration (its coordinates and
-    selector bits partition the circuit's qubits), so the amplitude counts
-    come from the declaration and not from the saved data.
-
-    The projected reduction routine bounds the masses it forms from saved
-    amplitudes with its scaled two-pass error allowance. It uses only the
-    record's label for amplitude-derived masses. Mass validation uses the
-    resulting error bound of the saved state
-    (``PreparedArtifact.saved_state_error``, including the classical phase
-    product), or the propagated probability window of the producing record
-    (``saved_state_probability_window``) when another assumption remains
-    unavailable. The measurement and the reported result use this same pair.
-    """
-    import json
-
-    receipt = {receipt.content_id: receipt for receipt in data.receipts}.get(chunk.prepared_id)
-    if receipt is None or not chunk.declares_readout_of(receipt):
-        raise ValueError("QLS exact reduction needs its producing preparation receipt")
-    point = receipt.observation.point(chunk.point)
-    if point.kind != "reduction" or point.reducer != PROJECTED_MOMENTS:
-        raise ValueError("projected statistics require the projected_moments reducer")
-    parameters = json.loads(point.parameters)
-    width = len(parameters["coordinates"]) + len(parameters["success"]) + len(parameters["conditions"])
-    stats = projected_statistics(
-        chunk, parameters, width,
-        delta=receipt.saved_state_error(PROJECTED_MASS_EXCLUSIONS)[0],
-        window=receipt.saved_state_probability_window,
-    )
-    return QLSProjectedMoments(
-        kernel=PROJECTED_KERNEL,
-        **stats,
-        populations=projected_populations(parameters, width),
-        contribution_id=chunk.content_id,
-    )
-
-
-def _exact_outputs(reduction, recovery, output):
-    """Form an exact scalar output from its saved reduction pairs.
-
-    Returns ``(scalar_value, numerator, norm_squared, physical_scale,
-    unavailable)``. With p the saved physical mass and q the saved moment,
-    NormalizedExpectation gives q/p (``pair_ratio``), QuadraticForm
-    Gamma² q and NormSquared Gamma² p (``recover_scaled_pair``), each with
-    ``norm_squared`` Gamma² p. The physical scale is sqrt(p) composed with
-    the recovery Gamma. For p = (m, e) the root is sqrt(m) * 2**(e/2) when
-    e is even and sqrt(2m)/2 * 2**((e+1)/2) when e is odd, so Gamma² is
-    never formed in binary64. With zero physical mass a normalized quantity
-    is unavailable, and a physical quadratic form or norm is zero. Analysis
-    calls this.
-    """
-    p, q = reduction.physical_mass, reduction.numerator
-    scalar = numerator = scale = unavailable = None
-    recovered = recover_scaled_pair(p, recovery)
-    norm = None if recovered is None else pair_float(recovered)
-    if recovery is not None:
-        if p[0] != 0:
-            m, e = p
-            root = sqrt(m * 2) if e % 2 else sqrt(m)
-            scale = compose_recovery(
-                PhysicalScale(mantissa=root / 2 if e % 2 else root, exponent=(e + 1) // 2 if e % 2 else e // 2),
-                recovery,
-            )
-        else:
-            scale = PhysicalScale(mantissa=0.0, exponent=0)
-    if isinstance(output, NormSquared):
-        scalar = norm
-        if scalar is None:
-            unavailable = "physical norm squared is unavailable or unrepresentable"
-    elif isinstance(output, NormalizedExpectation):
-        if p[0] == 0:
-            unavailable = "normalized quantity is undefined for zero physical mass"
-        else:
-            scalar = pair_ratio(q, p)
-            unavailable = None if scalar is not None else "normalized expectation is not representable"
-        numerator = scalar
-    else:
-        recovered = recover_scaled_pair(q, recovery)
-        scalar = None if recovered is None else pair_float(recovered)
-        unavailable = None if scalar is not None else "physical quadratic form is not representable"
-        numerator = scalar
-    return scalar, numerator, norm, scale, unavailable
-
-
 def _selection(rec, chunk, setting, *, classical_width):
     """Decode a compact prefix using its physical-to-classical position map.
 
@@ -1866,6 +1728,12 @@ def _counts_statistics(plan, chunks, rows):
     shot is kept with its selected indicator, the identity term ``c_I p_B``
     is assigned once to the first group, and a padded normalized output
     divides by the physical-prefix mass of the mass measurement.
+
+    Each setting's count table is decoded once. The mass fields come from
+    the decode of the mass measurement, which for a Pauli observable is the
+    same ``_selection`` decode that gives that setting's group moments, and
+    for Samples the ``reduce_sample_arrays`` decode that gives the sample
+    arrays and also counts the success and physical shots.
     """
     from math import fsum
     from nwqlib.core.records import FrozenArray
@@ -1877,26 +1745,30 @@ def _counts_statistics(plan, chunks, rows):
                         unrotated[0] if padded and unrotated else rec.settings[0])
     mass_chunk = chunks[mass_setting.name]
     classical_width = _counts_width(rec)
-    _, counts, success, _, physical = _selection(
-        rec, mass_chunk, mass_setting, classical_width=classical_width)
-    returned = mass_chunk.returned_shots
-    algorithm_selected = sum(map(int, counts[success]))
-    physical_selected = (
-        None if physical is None else sum(map(int, counts[physical]))
-    )
-    fields = dict(
-        submitted_shots=mass_chunk.observation.shots,
-        returned_shots=returned,
-        algorithm_selected_shots=algorithm_selected,
-        physical_selected_shots=physical_selected,
-        algorithm_success_mass=algorithm_selected / returned if returned else None,
-        physical_slice_mass=physical_selected / returned if returned and physical_selected is not None else None,
-        mass_contribution_id=mass_chunk.content_id,
-    )
+
+    def mass_fields(algorithm_selected, physical_selected):
+        returned = mass_chunk.returned_shots
+        return dict(
+            submitted_shots=mass_chunk.observation.shots,
+            returned_shots=returned,
+            algorithm_selected_shots=algorithm_selected,
+            physical_selected_shots=physical_selected,
+            algorithm_success_mass=algorithm_selected / returned if returned else None,
+            physical_slice_mass=physical_selected / returned if returned and physical_selected is not None else None,
+            mass_contribution_id=mass_chunk.content_id,
+        )
+
+    def decoded_mass_fields(counts, success, physical):
+        return mass_fields(sum(map(int, counts[success])),
+                           None if physical is None else sum(map(int, counts[physical])))
+
     if isinstance(output, Samples):
-        indices, sample_counts, _, _ = reduce_sample_arrays(
+        # The sample decode also counts the success and physical shots of
+        # its one count table, so the mass fields need no second decode.
+        indices, sample_counts, algorithm_selected, physical_selected = reduce_sample_arrays(
             mass_chunk, observed=_counts_bits(rec, mass_setting), coordinates=rec.coordinates,
             success=rec.success, conditions=rec.conditions, dimension=rec.original_dimension)
+        fields = mass_fields(algorithm_selected, physical_selected)
         # Each array is copied into immutable storage and released before the
         # next, so the handoff holds at most 24 bytes per sampled index.
         indices = FrozenArray(indices)
@@ -1905,7 +1777,8 @@ def _counts_statistics(plan, chunks, rows):
         del indices, sample_counts
         return fields
     if not isinstance(output, (QuadraticForm, NormalizedExpectation)):
-        return fields
+        _, counts, success, _, physical = _selection(rec, mass_chunk, mass_setting, classical_width=classical_width)
+        return decoded_mass_fields(counts, success, physical)
     conditional = isinstance(output, NormalizedExpectation) and not padded
     identity = fsum(c for label, c in rows if all(axis == "I" for axis in label))
     coefficients = {}
@@ -1915,8 +1788,10 @@ def _counts_statistics(plan, chunks, rows):
     records = []
     for index, setting in enumerate(rec.settings):
         chunk = chunks[setting.name]
-        bits, counts, _, selected, physical = _selection(
+        bits, counts, success, selected, physical = _selection(
             rec, chunk, setting, classical_width=classical_width)
+        if setting is mass_setting:
+            fields = decoded_mass_fields(counts, success, physical)
         returned = chunk.returned_shots
         if setting.name == "physical_mass":
             count = sum(map(int, counts[physical]))
@@ -2117,9 +1992,9 @@ def analyze_quantum(plan, data):
     elif plan.shots is None:
         if len(chunks) != 1 or first.point is None:
             raise ValueError("QLS exact scalar output needs its one selected reduction")
-        reduction = projected_moments(data, first)
+        reduction = QLSProjectedMoments(**projected_record_fields(data, first, "QLS"))
         algorithm, physical = pair_float(reduction.success_mass), pair_float(reduction.physical_mass)
-        scalar, numerator, norm, scale, unavailable = _exact_outputs(reduction, rec.recovery, output)
+        scalar, numerator, norm, scale, unavailable = exact_projected_outputs(reduction, rec.recovery, output)
     else:
         rows = _stored_terms(plan.reconstruction, plan.output, max_bytes=plan.method.max_bytes)
         fields = _counts_statistics(plan, chunks, rows)

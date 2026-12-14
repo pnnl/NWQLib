@@ -5,7 +5,7 @@
 ```python
 from nwqlib import Eigenproblem, solve
 from nwqlib.algorithms import Lanczos
-from nwqlib.algorithms.lanczos import LanczosResult, SensitivitySampling
+from nwqlib.algorithms.lanczos import LanczosResult, SensitivityAllocation, SensitivitySampling
 ```
 
 The construction follows [Kirby et al. (2023)](https://arxiv.org/abs/2208.00567v4), Sections 2.1–3.1. The shift and rescaling follow [Oumarou et al. (2026)](https://arxiv.org/abs/2603.15552v1). NWQLib adapts the sensitivity allocation of [Oumarou et al. (2026)](https://arxiv.org/abs/2603.15552v1). The thresholded pencil solve follows [Epperly et al. (2022)](https://arxiv.org/abs/2110.07492v2), Algorithm 1.1.
@@ -33,6 +33,11 @@ The [Lanczos guide](../../algorithms/lanczos.md) explains the cutoff analysis an
         - projected_diagnostics
 
 ::: nwqlib.algorithms.lanczos.records.MomentStatistics
+    options:
+      heading_level: 3
+      members: false
+
+::: nwqlib.algorithms.lanczos.records.SensitivityAllocation
     options:
       heading_level: 3
       members: false

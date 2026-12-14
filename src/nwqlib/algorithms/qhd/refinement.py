@@ -1026,10 +1026,14 @@ class _LevelReadout:
     give the observed valid entries of every observation chunk, decoded by array
     operations on the histogram indices (``decoding.onehot_valid_words``,
     ``decoding.onehot_local_indices``, the base-K digits of a binary index),
-    with no ``2**(d*K)`` array. ``flat`` holds each entry's lexicographic
-    grid index in observation order and ``values`` its integer count or its
-    value ``v/C`` over C chunks. A readout wider than one 64-bit index is
-    decoded entry by entry (``decoding.decode_histogram``). Integer counts stay exact
+    with no ``2**(d*K)`` array. ``points`` holds each entry's decoded grid
+    row ``(i_0, ..., i_{d-1})`` in variable order and observation order, 8Md
+    bytes for M valid entries, with no flat index of the ``K**d`` grid, whose
+    size exceeds NumPy's largest array size, the range of the signed
+    platform index ``np.intp``, from 64 binary-encoded qubits on. ``values`` holds
+    each entry's integer count or its value ``v/C`` over C chunks. A readout
+    wider than one 64-bit index is decoded entry by entry
+    (``decoding.decode_histogram``). Integer counts stay exact
     integers until a probability is formed (int64 sums only while the
     returned shots fit ``MAX_COUNT``, Python integers otherwise).
 
@@ -1072,7 +1076,7 @@ class _LevelReadout:
         self.valid_count = result.valid_count
         self.region_axis_counts, self.region_count, self.split_marginal_counts = None, None, None
         observation = plan.resolve("qhd").resolved_observation(plan)[1]
-        self.kind, self.state, self.grid, self.flat, self.values = "exact", None, None, None, None
+        self.kind, self.state, self.grid, self.points, self.values = "exact", None, None, None, None
         self.available, self.counts, self._formed = True, False, False
         if plan.execution == "classical" or observation.kind == "amplitudes":
             if result.artifact is None:
@@ -1099,17 +1103,19 @@ class _LevelReadout:
         self.denominator = shots if self.counts else len(chunks)
         exact = self.counts and shots > MAX_COUNT
         bits = _bits(plan.method)
-        flats, values, self.reads = [], [], 0
+        rows, values, self.reads = [], [], 0
         for chunk in chunks:
             histogram = chunk.histogram()
             self.reads += histogram.entries
             weights = histogram.weights
             valid, points = decode_histogram(histogram, grid, bits)
-            flat = np.ravel_multi_index(tuple(points.T), self.shape).astype(np.int64)
-            flats.append(flat)
+            rows.append(points)
             kept = weights[valid]
             values.append(kept.tolist() if exact else kept if self.counts else kept / len(chunks))
-        self.flat = np.concatenate(flats) if flats else np.zeros(0, dtype=np.int64)
+        # A decoded row identifies the grid point even when the product of the grid
+        # dimensions exceeds the platform index range. One chunk keeps its own rows.
+        self.points = (rows[0] if len(rows) == 1 else np.concatenate(rows) if rows
+                       else np.zeros((0, d), dtype=np.int64))
         if exact:
             self.values = [value for chunk_values in values for value in chunk_values]
         else:
@@ -1226,23 +1232,27 @@ class _LevelReadout:
         """Return ``(indices, weights)`` of each observed valid point once, in first-observation order.
 
         Integer counts are summed exactly over observation chunks and values ``v/C`` are
-        added in observation order, as ``method.QHD.analyze`` pools them.
+        added in observation order, as ``method.QHD.analyze`` pools them. The
+        points are grouped by their decoded rows. The C-order index of the grid,
+        sum_j i_j K**(d-1-j), is injective and ordered as the rows are,
+        lexicographically, because a first differing digit outweighs all later
+        ones, so grouping by rows equals grouping by that index without forming it.
         """
         import numpy as np
 
-        unique, first, inverse = np.unique(self.flat, return_index=True, return_inverse=True)
+        unique, first, inverse = np.unique(self.points, axis=0, return_index=True, return_inverse=True)
+        inverse = inverse.reshape(-1)
         order = np.argsort(first, kind="stable")
         if isinstance(self.values, list):
-            sums = [0] * unique.size
+            sums = [0] * len(unique)
             for position, value in zip(inverse.tolist(), self.values, strict=True):
                 sums[position] += value
             weights = np.array([sums[i] for i in order.tolist()], dtype=object)
         else:
-            sums = np.zeros(unique.size, dtype=self.values.dtype)
+            sums = np.zeros(len(unique), dtype=self.values.dtype)
             np.add.at(sums, inverse, self.values)
             weights = sums[order]
-        indices = np.stack(np.unravel_index(unique[order], self.shape), axis=-1).astype(np.int64)
-        return indices.reshape(-1, len(self.shape)), weights
+        return unique[order].reshape(-1, len(self.shape)), weights
 
     def joint(self, intervals):
         """Return the joint box mass conditioned on the valid mass (``_joint_mass``)."""
@@ -1262,8 +1272,8 @@ class _LevelReadout:
                     yield from map(float, values[inside])
 
             return fsum(terms()) / self.valid_mass
-        points = np.stack(np.unravel_index(self.flat, self.shape), axis=-1).reshape(-1, len(self.shape))
-        inside = np.ones(self.flat.shape, dtype=bool)
+        points = self.points
+        inside = np.ones(len(points), dtype=bool)
         axes = []
         for j, (first, last) in enumerate(intervals):
             if (first, last) == (0, self.shape[j] - 1):
@@ -1445,18 +1455,18 @@ def _valley_admission(result, readout, rows, levels):
     d, k = len(rows), len(rows[0])
     if readout.counts:
         # The exact integer marginal counts and valid shots of the level's decoded population.
-        points = np.unravel_index(readout.flat, readout.shape)
+        points = readout.points
         if isinstance(readout.values, list):
             counts = [[0] * k for _ in range(d)]
             for j in range(d):
-                for i, count in zip(points[j].tolist(), readout.values, strict=True):
+                for i, count in zip(points[:, j].tolist(), readout.values, strict=True):
                     counts[j][i] += count
             valid = sum(readout.values)
         else:
             counts = []
             for j in range(d):
                 axis = np.zeros(k, dtype=np.int64)
-                np.add.at(axis, points[j], readout.values)
+                np.add.at(axis, points[:, j], readout.values)
                 counts.append(axis.tolist())
             valid = int(np.sum(readout.values, dtype=np.int64))
         readout.split_marginal_counts = counts
@@ -1806,7 +1816,8 @@ def refine_box(
 
     Args:
         problem (Optimization): Objective, ordered variables and the initial box.
-        qhd (QHD): QHD configuration of every level. With
+        qhd (QHD): QHD configuration of every level, an instance of the built-in
+            `QHD` class. With
             `options.level_initial_state="best_point_gaussian"` a best-point Gaussian
             replaces its initial state after the first level.
         options (BoxRefinement): Refinement options, including the scaling.
@@ -1886,6 +1897,9 @@ def refine_box(
             described above.
         FileExistsError: If `directory` exists. The message names
             `resume_box_refinement`, which continues it.
+        TypeError: If `qhd` is a subclass of `QHD`, before any folder or level. The
+            result and its resume rebuild the built-in class from the saved settings.
+            Run a subclass one Plan at a time with `nwqlib.solve`.
 
     Point rules:
         Each level reads the rule's grid point. For `mode_or_mean` it compares F at that
@@ -1959,7 +1973,7 @@ def refine_box(
 
     if not isinstance(problem, Optimization):
         raise TypeError("refine_box requires an Optimization; box refinement has no constraint handling")
-    execution, limits = check_arguments(qhd, execution, shots, seed, limits, backend=backend)
+    execution, shots, limits = check_arguments(qhd, execution, shots, seed, limits, backend=backend)
     check_refinement_options(options, qhd, execution)
     root = np.random.SeedSequence(seed)
     if directory is None:
@@ -2536,8 +2550,9 @@ class _LevelTables:
         if data.get("format") != cls.FORMAT:
             raise ValueError(
                 f"unsupported QHD refinement level file format {data.get('format')!r} "
-                f"in {path}. This NWQLib reads only {cls.FORMAT!r}. "
-                "Start a new refinement directory with this NWQLib."
+                f"in {path}. This NWQLib reads only {cls.FORMAT!r}. Resume the directory with the NWQLib release "
+                "that wrote it. A new refinement directory in this version repeats its work and, on a paid "
+                "backend, its cost."
             )
         items = data["tables"]
         tables = None if items is None else tuple(SupportValues.model_validate(item) for item in items)
@@ -2569,7 +2584,7 @@ class _LevelTables:
 
 
 def _refine(problem, qhd, options, execution, shots, backend, root, limits, progress, used=None, completed=0,
-            frontier=None, check=None):
+            frontier=None, check=None, extra_points=None):
     """Run the levels of ``refine_box`` from the ``numpy.random.SeedSequence`` ``root``, arguments already checked.
 
     Level z plans from ``root.spawn(1)[0]``, the z-th child of ``root``.
@@ -2680,6 +2695,13 @@ def _refine(problem, qhd, options, execution, shots, backend, root, limits, prog
                 termination = "no_improvement"
         if termination is not None:
             break
+        # The first level's grid point and optional mean have already been
+        # charged. Each split compares two additional points.
+        if extra_points is not None:
+            a = 2 if options.point_rule == "mode_or_mean" else 1
+            if len(levels) * a + 2 * splits > extra_points:
+                termination, failure = "budget_exhausted", "The next level's point checks exceed QHD.max_work."
+                break
         funded, reason = round_limits(limits, used, shots)
         if funded is None:
             termination, failure = "budget_exhausted", reason
@@ -2754,7 +2776,7 @@ def _refine(problem, qhd, options, execution, shots, backend, root, limits, prog
                     result = run.wait() if reopened else submit(prepared).wait()
         except Exception as error:
             outer = None if frontier is None else frontier.outer
-            if stage in ("reopen", "level_tables") or stage == "run" and reopened and unrecoverable(
+            if stage in ("reopen", "level_tables") or stage == "run" and outer is not None and unrecoverable(
                     error, outer.path, end=outer.end_at_unfinishable):
                 raise
             failure, termination = inner_failure(error, completed + len(levels)), "inner_failed"
@@ -2882,6 +2904,9 @@ def _refine(problem, qhd, options, execution, shots, backend, root, limits, prog
                              for region in _kept_regions(box, coordinates, *valley)):
                     blocked = ("width_floor", None)
                     declined = "the next level cannot run: neither region of the valley passes the width floor"
+                elif extra_points is not None and len(levels) * a + 2 * (splits + 1) > extra_points:
+                    declined = "The two split point checks exceed QHD.max_work."
+                    blocked = ("budget_exhausted", declined)
                 else:
                     # The point weights are read, and counted, before any score (_stall_split).
                     scored, refused = 0, None

@@ -224,3 +224,61 @@ def test_probability_arrays_publish_reopen_and_save_bit_for_bit(tmp_path, monkey
     (again,) = loaded.observations.chunks
     assert again == chunk and again.content_id == chunk.content_id
     np.testing.assert_array_equal(again.histogram().weights, chunk.histogram().weights)
+
+
+@pytest.mark.parametrize("route", ["aer", "host", "batch"])
+def test_an_attempt_that_reuses_or_skips_a_controller_checkpoint_is_refused_before_the_run_log_records_it(
+    tmp_path, route
+):
+    """A controller checkpoint owns at most one attempt, which names a checkpoint already saved.
+
+    After a first submission under checkpoint s, a synchronous Aer circuit or
+    a classical routine that names s again is refused, and so is a detached
+    batch whose two circuits name s twice or name a checkpoint not yet saved.
+    The refusal comes before the reservation commits: the trace, the first
+    observation and the reopened Run keep exactly the accepted attempts, and
+    no refused batch reaches the backend. A distinct saved checkpoint is then
+    accepted.
+    """
+    import nwqlib
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import prepare_experiment, submit_detached, submit_experiment
+    from nwqlib.operators import ingest_pauli
+    from test_run_lifecycle import selected
+
+    path = tmp_path / route
+    if route == "batch":
+        plan, backend = selected(), InjectedBackend()
+    else:
+        observable = ingest_pauli((("Z", 1.), ("X", 2.)), num_qubits=1)
+        execution, shots = ("quantum", 1024) if route == "aer" else ("classical", None)
+        plan = nwqlib.plan(nwqlib.Expectation(state=[1, 0], observable=observable), method=ExpectationMethod(),
+                           execution=execution, shots=shots, seed=7)
+        backend = None
+    point = plan.resolve(plan.experiments[0].name)
+    with Run(plan, backend=backend, directory=path, progress=False) as run:
+        first, second = (prepare_experiment(point, run=run) for _ in range(2))
+        saved = run.checkpoint(dict(step=1))
+        if route == "batch":
+            for sequences in ((saved, saved), (saved, saved + 1)):
+                with pytest.raises(ValueError, match="original unused controller checkpoint"):
+                    submit_detached((first, second), run=run, checkpoint_sequences=sequences)
+            assert not run.trace.events and not run.trace.submissions
+            assert not any(kind == "launch" for kind, _ in InjectedBackend.calls)
+            submit_detached((first, second), run=run, checkpoint_sequences=(saved, run.checkpoint(dict(step=2))))
+            accepted = 2
+        else:
+            kept = submit_experiment(first, run=run, checkpoint_sequence=saved, collect=True)
+            with pytest.raises(ValueError, match="original unused controller checkpoint"):
+                submit_experiment(second, run=run, checkpoint_sequence=saved)
+            assert len(run.trace.events) == 1 and run.completed_observation(kept.attempt) == kept
+            submit_experiment(second, run=run, checkpoint_sequence=run.checkpoint(dict(step=2)))
+            accepted = 2
+        attempts = [event.attempt for event in run.trace.events]
+        assert len(attempts) == accepted
+    reopen = (lambda: load(path, backend=InjectedBackend(), method=CountsMethod)) if route == "batch" else (
+        lambda: nwqlib.load_run(path, progress=False))
+    with reopen() as reopened:
+        assert [event.attempt for event in reopened.trace.events] == attempts
+        assert [event.checkpoint_sequence for event in reopened.trace.events] == [saved, saved + 1]
+    assert [kind for kind, _ in InjectedBackend.calls].count("launch") == int(route == "batch")

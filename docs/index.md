@@ -49,7 +49,7 @@ Replace A, the initial state and the time to use your own input. [Install and fi
 | Find a worked example for your problem | [Examples](examples.md) and the method guides |
 | Compare methods for the same scientific problem | [Plan, compare and solve](scientist.md) |
 | Supply an operator or state | [Supply inputs](inputs.md) |
-| Estimate qubits, gates and shots, or check device fit | [Estimate resources](resources.md), [Check device fit and run time](profiles.md) |
+| Estimate qubits, gates, shots and memory | [Estimate resources](resources.md) |
 | Estimate what an algorithm would cost at 80 to 100 system qubits | [Resource estimation notebook](examples.md#resource-estimation-at-scale) |
 | Check a result against a reference or tolerance | [Check accuracy and verify a result](verification.md) |
 | Run on a backend or continue an interrupted run | [Run on a backend](prepared_execution.md), [Continue an interrupted run](run_archives.md) |

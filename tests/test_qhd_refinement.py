@@ -1006,3 +1006,61 @@ def test_an_unevaluated_objective_reopens_as_supplied_from_a_refinement_archive_
         reopened = reopen()
         assert sp.srepr(reopened.problem.objective) == sp.srepr(problem.objective)
         assert reopened.problem.content_id == problem.content_id and reopened.content_id == result.content_id
+
+
+def test_a_counts_level_wider_than_64_bits_reads_its_decoded_grid_rows(tmp_path):
+    """A binary level of 16 variables with K = 16 has 64-bit outcomes and a grid of 2**64 points.
+
+    The objective sum_j (x_j - 1/3)**2 is separable, so each gate of the one-step circuit acts on the four
+    qubits of one variable, and Aer's matrix-product-state simulator with bond dimension 4 samples it
+    without truncation. Bits 4j to 4j + 3 of an outcome hold the grid index of variable j. Decoded that
+    way here, the counts of the one chunk give the level's integer axis and box counts, its box mass, and,
+    pooled in order of first observation, the level's pooled points and counts. Resuming the ended
+    refinement from its folder submits nothing.
+    """
+    from nwqlib.algorithms.qhd import resume_box_refinement
+    from nwqlib.backends import AerBackend
+
+    submissions = []
+
+    class MatrixProductStates(AerBackend):
+        def submit(self, native, *, submission_id, run):
+            native.simulator.set_options(method="matrix_product_state", matrix_product_state_max_bond_dimension=4,
+                                         max_parallel_threads=1)
+            submissions.append(native.circuit.num_qubits)
+            return super().submit(native, submission_id=submission_id, run=run)
+
+    d, k, bits, shots = 16, 16, 4, 128
+    names = sp.symbols(f"x0:{d}", real=True)
+    problem = Optimization(objective=sum((v - sp.Rational(1, 3)) ** 2 for v in names), variables=names,
+                           bounds=((0.0, 1.0),) * d)
+    qhd = QHD(num_grid_points=k, num_steps=1, total_time=1.0, encoding="binary", boundary="periodic")
+    backend = MatrixProductStates()
+    result = refine_box(problem, qhd=qhd, options=BoxRefinement(scaling="physical", max_levels=1), shots=shots,
+                        seed=7, backend=backend, directory=tmp_path / "box", progress=False,
+                        limits=ExecutionLimits(simulator_memory_mb=256))
+    (level,), (inner,) = result.levels, result.results
+    (chunk,) = inner.data.observations.chunks
+    histogram = chunk.histogram()
+    rows = [tuple((word >> (bits * j)) & (k - 1) for j in range(d)) for word in histogram.index_list()]
+    counts = histogram.weights.tolist()
+    assert histogram.width == 64 and sum(counts) == shots and inner.valid_mass == 1
+
+    def inside(row, j, interval):
+        return interval[0] <= row[j] <= interval[1]
+
+    axes = tuple(sum(c for row, c in zip(rows, counts) if inside(row, j, interval))
+                 for j, interval in enumerate(level.intervals))
+    box = sum(c for row, c in zip(rows, counts)
+              if all(inside(row, j, interval) for j, interval in enumerate(level.intervals)))
+    assert (level.region_axis_counts, level.region_count) == (axes, box)
+    assert level.joint_mass == box / shots / inner.valid_mass
+    pooled = {}
+    for row, count in zip(rows, counts):
+        pooled[row] = pooled.get(row, 0) + count
+    points, weights = refinement._LevelReadout(inner, qhd, 0).pooled()
+    assert [tuple(point) for point in points.tolist()] == list(pooled)
+    assert weights.tolist() == list(pooled.values())
+    assert submissions == [64]
+    resumed = resume_box_refinement(tmp_path / "box", backend=backend, progress=False)
+    assert resumed.content_id == result.content_id and submissions == [64]

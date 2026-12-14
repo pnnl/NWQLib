@@ -56,6 +56,18 @@ The entry below is `nwqlib.resources.estimate`, the lower-level function that [`
     options:
       heading_level: 3
 
+## Requested shots of a Plan
+
+`plan.measurements`, and the `measurements` that `nwqlib.estimate(plan)` keeps, hold the shots and measurement visits of one complete run of the Plan, as [Requested shots of a Plan](../resources.md#requested-shots-of-a-plan) explains. Each count is a [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity].
+
+::: nwqlib.resources.records.PlanMeasurements
+    options:
+      heading_level: 3
+
+::: nwqlib.resources.records.MeasurementStage
+    options:
+      heading_level: 3
+
 ## Read a quantity
 
 Each [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity] holds its value in `fact.value`, either an exact `Rational` (read `numerator` and `denominator`) or a `Float64` (read `value`). Its `interpretation` says how to read that value:
@@ -63,6 +75,7 @@ Each [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity] holds its v
 | `interpretation` | Meaning |
 | --- | --- |
 | `exact` | The exact count |
+| `lower_bound` | The count is at least this value, for example the bytes for [one dense complex128 state vector](../resources.md#state-vector-memory) |
 | `upper_bound` | The count is at most this value, for example a CX bound before gate cancellation and routing, or the maximum over the arms of a branch |
 | `estimate` | Derived from observed, empirically predicted or numerically estimated evidence |
 | `conditional` | Holds only under a stated condition, such as a memory peak that needs the circuit executions of each measurement batch to run one after another (`required_schedule`) |
@@ -72,7 +85,7 @@ An exact count or upper bound is only as strong as its evidence, `fact.evidence.
 
 Totals over the declared [Program](../glossary.md#program) have `location=None`. They count what the Program declares, so work that a [Method](../glossary.md#method) does outside it, such as the iteration code of an adaptive method or a classical analysis, is not included. `population` says what each count covers.
 
-Widths and memory are peaks at a location, so read them with `quantity(metric, location=...)`:
+Read widths and memory quantities with `quantity(metric, location=...)`.
 
 | Metrics | Value | Unit |
 | --- | --- | --- |
@@ -83,6 +96,7 @@ Widths and memory are peaks at a location, so read them with `quantity(metric, l
 | Qubits: `logical_width`, `system`, `clean_ancilla`, `dirty_ancilla` at a register's location | Peak | count |
 | Classical registers: `classical_registers`, `classical_bits` at `"host"` | Peak | count |
 | Memory: `memory`, `known_memory`, `input_bytes`, `analysis_bytes`, `io_bytes`, `materialization_bytes`, `stored_bytes` at a workspace's location | Peak | byte |
+| `statevector_bytes` at each location with `logical_width` | Lower bound for one dense complex128 state vector, or unavailable | byte |
 
 The [Estimate resources](../resources.md) guide defines what `shots`, `settings`, `exact_evaluations` and the other measurement counts include.
 

@@ -7,7 +7,7 @@
 #
 # Install with `python -m pip install "nwqlib[aer,notebook]"`. The saved local output used Python 3.14.10, Qiskit 2.6.2 and Aer 0.18.4. For your own Nexus run, also install `nwqlib[nexus]` in the kernel environment.
 #
-# To submit your own circuits, sign in with your Nexus account, select or create a project, then enable submission in the last section.
+# To submit your own circuits, sign in with your Nexus account, select or create a project, then enable submission in Section 3. Section 4 shows how to repeat one of the six measurements.
 
 # %%
 ## Setup: imports for a local run
@@ -155,6 +155,27 @@ if RUN_NEXUS:
     print(f"H2-1LE energy: {restored.eigenvalue:.5f}")
 else:
     print("Live submission is off.")
+
+# %% [markdown]
+# ## 4. Add shots to one QCELS query
+#
+# After Section 3 finishes, set `REPEAT_QUERY` to `True` to repeat the last measurement on H2-1LE. This adds one circuit and 2,000 shots to the six circuits and 12,000 shots already used. The Run needs new total limits of seven circuits and 14,000 shots. The extra measurement uses project resources under the same zero HQC cap.
+#
+# QCELS recomputes one part of the signal from both count tables, keeps the other five measurements and fits the energy again. [Analyzing the selected data](../docs/run_archives.md#additional-measurements) submits no further jobs. The original estimate remains available.
+
+# %%
+REPEAT_QUERY = False
+if REPEAT_QUERY and RUN_NEXUS:
+    with nwqlib.load_run(run_directory, backend=backend, progress=False) as run:
+        original = run.wait()
+        source = original.data.observations.chunks[-1]
+        run.extend_limits(max_total_circuits=7, max_total_shots=14_000)
+        extra = run.measure_extra(source)
+        combined = run.analyze(additional=[extra])
+    print(f"H2-1LE, {source.experiment}: {source.returned_shots} + {extra.returned_shots} shots")
+    print(f"Original energy {original.eigenvalue:.5f}, combined energy {combined.eigenvalue:.5f}")
+else:
+    print("No additional measurement requested.")
 
 # %% [markdown]
 # ## References

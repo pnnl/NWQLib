@@ -211,14 +211,15 @@ def test_default_most_probable_rounds_follow_an_independent_restricted_evolution
 
 def test_unset_round_budgets_stay_unset_unless_the_backend_may_charge():
     """Unset circuit and shot budgets pass to every round unset, except that a charging backend sets them once."""
-    from types import SimpleNamespace
+    from nwqlib.backends import IBMRuntimeBackend
     from nwqlib.algorithms.qhd._outer import check_arguments, round_limits
 
     used = dict(circuit_preparations=3, circuit_attempts=5, shots=40, data_bytes=10, synthesis_work=0)
     funded, reason = round_limits(ExecutionLimits(), used, 64)
     assert reason is None and (funded.max_total_circuits, funded.max_total_shots) == (None, None)
-    _, local = check_arguments(_qhd(), "quantum", 64, 1, None, backend=None)
-    _, paid = check_arguments(_qhd(), "quantum", 64, 1, None, backend=SimpleNamespace(kind="ibm"))
+    _, _, local = check_arguments(_qhd(), "quantum", 64, 1, None, backend=None)
+    backend = IBMRuntimeBackend(device="mock_chicago", instance="crn:v1:fictitious-instance")
+    _, _, paid = check_arguments(_qhd(), "quantum", 64, 1, None, backend=backend)
     assert (local.max_total_circuits, paid.max_total_circuits, paid.max_total_shots) == (None, 512, 10**6)
     funded, reason = round_limits(paid, used, 64)
     assert reason is None and (funded.max_total_circuits, funded.max_total_shots) == (507, 10**6 - 40)

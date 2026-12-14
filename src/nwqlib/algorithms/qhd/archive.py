@@ -5,7 +5,7 @@ import sympy as sp
 from nwqlib.blocks.kernels import BoundKernel
 from nwqlib.blocks.selection import SelectedBlock
 from nwqlib.problems.records import Optimization
-from .method import QHD, _execute_theory
+from .method import _execute_theory
 from .records import QHDReconstruction
 
 # Layout of the Method, reconstruction and QHDAnalysis saved together.
@@ -204,10 +204,12 @@ def save(method, plan, files):
     )
 
 
-def load(saved, files):
+def load(method_type, saved, files):
     """Rebind a saved QHD Plan from its stored objective and support tables.
 
-    The Plan is restored from the stored Method, reconstruction and
+    The Method is rebuilt as ``method_type``, the QHD class or subclass that
+    the caller passed to ``load_run`` or ``load_result`` and that the saved
+    class name matched. The Plan is restored from the stored Method, reconstruction and
     SymPy objective without recompiling the schedule or evaluating the
     objective. The restored objective and ordered variables are compared
     directly with their stored expression descriptions. The classical routine
@@ -225,7 +227,7 @@ def load(saved, files):
     fields = dict(saved["problem"]["fields"])
     fields.update(objective=expression, variables=variables)
     problem = Optimization.model_validate(fields)
-    method = QHD.model_validate(saved["method"])
+    method = method_type.model_validate(saved["method"])
     reconstruction = QHDReconstruction.model_validate(saved["plan"]["reconstruction"])
     if (reconstruction.expression != sp.srepr(problem.objective)
             or reconstruction.symbolic_variables != tuple(sp.srepr(v) for v in problem.variables)):

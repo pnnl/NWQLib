@@ -7,11 +7,11 @@
 #
 # Install with `python -m pip install "nwqlib[aer,notebook,chemistry]"`.
 #
-# The notebook simulates circuits of at most 9 qubits. A timed run took about 40 s on an Apple M3 Max with 36 GiB of memory (Python 3.12.14, Qiskit 2.6.0, Aer 0.18.0).
+# The notebook simulates circuits of at most 9 qubits. A timed run took about 40 s on an Apple M3 Max with 36 GiB of memory (Python 3.12.14, Qiskit 2.6.0, Aer 0.18.0). The saved outputs use Python 3.14.10, Qiskit 2.6.2 and Aer 0.18.4.
 #
 # > **How to read this notebook.** The next cells compute the H₂ energy with QFD and show it with its cost.
 # >
-# > - Section 1: measurement choices on H₂, with the same basis and the same energy
+# > - Section 1: measurement choices on H₂ and how to add shots to one setting
 # > - Section 2: shorter generator products and fewer time steps on H₄, which change the basis
 # > - Section 3: a 26-qubit model, planned and not run
 # > - Section 4: your own Hamiltonian, and one refusal
@@ -170,7 +170,7 @@ show_card(result, E_FCI, h2, pair_names, cx_prefix, cx_controlled, len(qfd_sampl
 #
 # **Which inputs change only how $H$ and $S$ are measured, and what do they cost?** These choices keep the basis, so with exact readout, without shot sampling and subject to numerical rounding, they give the same energy.
 #
-# The cell that shows the result card compiled the 12 circuits of the table below. The cells of this section run three finite-shot solves, which take a few seconds.
+# The cell that shows the result card compiled the 12 circuits of the table below. This section compares three fixed-shot solves and then adds shots to one setting in each of two smaller experiments.
 #
 # **Pair preparation.** Each off-diagonal pair $j<k$ prepares the joint state of one ancilla and the system:
 #
@@ -242,6 +242,33 @@ print(f"G = {len(groups)} groups, measured in the bases {', '.join(groups)} (qub
 
 # %% [markdown]
 # Real-only measurement halves only the off-diagonal settings, from $2G$ to $G$ for the one off-diagonal pair. The QFD basis of three states needs $3^2G$ settings. The errors come from shot noise and change with the seed. Real-only measurement assumes ideal real states, so on a device it does not show that the imaginary parts vanish.
+#
+# ### Add shots to one setting after the pilot and main measurements
+#
+# In each experiment below, the first 300 shots determine how to distribute 900 main shots. The main shots give the energy. Suppose you want more data for the last measurement group of the last diagonal pair. Choose its main count table, the last entry here, and call `measure_extra` with 100 shots. The other settings need no new circuits.
+#
+# `analyze` combines just the table you pass in with the original data. It weights the two estimates for that setting by the shots each returned, rebuilds the projected matrices and solves for the energy. Averaging two final energies would give a different calculation.
+
+# %%
+from nwqlib.algorithms.gcim import PencilSampling
+from nwqlib.execution import Run
+
+budget = PencilSampling(total_shots=1200, pilot_fraction=0.25)
+for label, solver in (("FixedGCIM", FixedGCIM(basis=determinants)), ("QFD", method)):
+    small_plan = plan(problem, method=solver.revise(sampling=budget), seed=7)
+    with Run(small_plan, progress=False) as experiment:
+        original = experiment.wait()
+        setting = original.data.observations.chunks[-1]
+        extra = experiment.measure_extra(setting, shots=100)
+        combined = experiment.analyze(additional=[extra])
+
+    print(f"{label} on Aer, {setting.experiment}: {setting.returned_shots} + {extra.returned_shots} main shots")
+    print(f"  Original energy {original.eigenvalue:.6f} Ha, combined energy {combined.eigenvalue:.6f} Ha")
+
+# %% [markdown]
+# Shot noise changes the projected matrices, so the Rayleigh–Ritz upper bound for exact matrix elements need not hold. In the FixedGCIM example both estimates lie below the exact ground energy, and adding shots moves the estimate farther from it.
+#
+# Each Run now costs 1,300 shots including the pilot. The original Result still describes 1,200. If you use the observed energy to decide whether to add shots, uncertainty estimates that assume a fixed sample size need not apply. With [additional measurements](../docs/run_archives.md#additional-measurements), the pilot allocation stays fixed. ADAPT uses the measurements from its own growth decisions, so separately measuring a possible future candidate can cost extra without replacing a scheduled measurement.
 #
 # ## 2. Shorter generator products and fewer time steps on H₄
 #

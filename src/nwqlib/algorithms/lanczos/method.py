@@ -41,6 +41,7 @@ References:
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
+from nwqlib._validation import MAX_COUNT, AnalysisReal
 
 from math import fsum
 from typing import Annotated, ClassVar, Literal
@@ -54,6 +55,7 @@ from nwqlib.algorithms._eigen_inputs import (
     preparation_requirements,
     gershgorin_frame,
 )
+from nwqlib.algorithms._eigen_support import sampled_counts
 from nwqlib.blocks import (
     SelectedConstruction,
     select_preparation,
@@ -170,6 +172,91 @@ class SensitivitySampling(_ConstructorDisplay, Record):
 
     total_shots: PositiveInt
     pilot_fraction: Annotated[Real, Field(gt=0, lt=1)]
+
+
+def sensitivity_split(sampling, settings):
+    """Return the ``(pilot, main)`` shots of ``SensitivitySampling`` for k settings.
+
+    The pilot takes ``min(max(int(B*f), 2k), B - 2k)``, the binary64 product
+    of B = ``total_shots`` and f = ``pilot_fraction`` truncated toward zero,
+    raised or lowered so that each stage keeps two shots per setting, and the
+    main stage takes the rest, so the two add up to B. FixedGCIM and QFD
+    round the exact rational product instead (``gcim.pencil_sampling.pilot_split``),
+    and the two rules can differ by one shot: B = 100, f = 0.3 and k = 3 give
+    a pilot of 30 here and 29 there, because the binary64 product 0.3*100 is
+    exactly 30.0 while the stored f is slightly below 0.3. With k = 0 nothing
+    is measured and both are zero.
+
+    One setting of a stage requests at most L = 2**63 - 1 shots, the count
+    limit of a counts readout, so a stage of k settings can spend at most kL.
+    A budget above 2kL is refused before the binary64 product, and a pilot
+    or main stage above kL after the split. Both refusals come before any
+    measurement. B itself may exceed L. Whether each main setting fits is
+    known only from the main allocation (``workflow.execute_sensitivity``).
+
+    Raises:
+        ValueError: If k > 0 and B < 4k, or a stage needs more than kL
+            shots, before any measurement.
+    """
+    if not settings:
+        return 0, 0
+    check_sensitivity_minimum(sampling, settings)
+    limit = settings * MAX_COUNT
+    if sampling.total_shots > 2 * limit:
+        raise ValueError(f"SensitivitySampling.total_shots={sampling.total_shots} exceeds two stages of {settings} "
+                         f"settings at {MAX_COUNT} shots each, the most one setting can request")
+    pilot = min(max(int(sampling.total_shots * sampling.pilot_fraction), 2 * settings),
+                sampling.total_shots - 2 * settings)
+    for stage, shots in (("pilot", pilot), ("main", sampling.total_shots - pilot)):
+        if shots > limit:
+            raise ValueError(f"the {stage} stage of SensitivitySampling.total_shots={sampling.total_shots} needs "
+                             f"{shots} shots for {settings} settings, more than {settings} times {MAX_COUNT}, the "
+                             "most one setting can request. Lower total_shots or change pilot_fraction")
+    return pilot, sampling.total_shots - pilot
+
+
+def check_sensitivity_minimum(sampling, settings):
+    """Refuse a ``SensitivitySampling`` budget below two pilot and two main shots for each of ``settings`` k > 0.
+
+    ``Lanczos.plan`` calls it once the measured degrees are known and none
+    that the pencil needs is missing, and ``sensitivity_split`` before it
+    splits, so no Plan that the Run would refuse for this reason exists.
+
+    Raises:
+        ValueError: If ``total_shots`` is below 4k, naming 4k, k,
+            ``total_shots`` and the remedy.
+    """
+    if sampling.total_shots < 4 * settings:
+        raise ValueError(f"SensitivitySampling.total_shots must be at least 4k = {4 * settings} shots for k = "
+                         f"{settings} measured moment settings, two pilot and two main shots each, but is "
+                         f"{sampling.total_shots}. Raise total_shots to at least {4 * settings}")
+
+
+def missing_degrees(known, measured, krylov_dimension):
+    """The degrees of 0 to 2d - 1, for d = ``krylov_dimension``, that are neither in ``known`` nor in ``measured``.
+
+    The two stages of ``SensitivitySampling`` form the Krylov pencil of
+    dimension d from these moments, each known exactly or measured by one
+    of the Plan's settings.
+    """
+    return tuple(degree for degree in range(2 * krylov_dimension) if degree not in known and degree not in measured)
+
+
+def missing_sensitivity_moments(reconstruction):
+    """The degrees that ``SensitivitySampling`` needs and the Plan neither knows nor measures (``missing_degrees``).
+
+    ``Lanczos.plan``, ``Lanczos.measurements`` and the stages read this one
+    rule, so a Plan that the Run would refuse is never counted as a complete
+    run.
+    """
+    return missing_degrees(reconstruction.known_moments, set(reconstruction.moment_indices),
+                           reconstruction.krylov_dimension)
+
+
+def missing_moments_reason(missing):
+    """The reason, in one sentence, that SensitivitySampling cannot run without the moment degrees ``missing``."""
+    return (f"SensitivitySampling needs every Chebyshev moment up to degree 2d - 1, and the Plan neither knows nor "
+            f"measures degrees {', '.join(map(str, missing))}. Plan with degrees=None, which measures them all")
 
 
 # Fixed bookkeeping allowance of one simultaneous phase, and the fixed
@@ -330,7 +417,9 @@ def _moment_program(reference, select_operator, *, m, n, a, degrees, acquisition
         a: Index qubits, ceil(log2(number of terms)), zero for a single term.
         degrees: Nonempty sorted moment degrees to measure.
         acquisition: ``counts`` or ``probabilities``.
-        shots: Shots per setting for counts, 2 under SensitivitySampling, or None.
+        shots: Shots per setting for scalar counts, or None under
+            SensitivitySampling, whose controller binds each stage's shots, and
+            for exact probabilities.
         sampling: SensitivitySampling, or None for scalar shots and exact
             probabilities.
         max_bytes: Byte limit passed to block selection.
@@ -712,17 +801,20 @@ class Lanczos(Method):
         degrees: Default `None`, which requests every degree 1 to 2m-1.
             Distinct positive moment degrees below 2m.
         overlap_cutoff: Default `None`. Positive cutoff on the Gram (overlap)
-            eigenvalues. `None` uses `cutoff_policy`, or the
+            eigenvalues, a finite Python or NumPy real number, and a
+            boolean is refused. `None` uses `cutoff_policy`, or the
             numerical floor `1e-12` for exact moments.
         cutoff_policy: Default `"empirical"`, which selects empirical noise
             filtering. `"confidence"` selects explicit confidence
             regularization. Neither establishes the accuracy of the Ritz
             energy.
         noise_multiplier: Default `1.0`. Positive scale of the
-            empirical Gram RMS noise, a tunable exploratory threshold.
+            empirical Gram RMS noise, a tunable exploratory threshold, a
+            Python or NumPy real number, and a boolean is refused.
         overlap_fail_prob: Default `0.05`, strictly between 0 and
             1. Tail probability of the reported Gram sampling bound under
-            independent bounded shots.
+            independent bounded shots, a Python or NumPy real number, and
+            a boolean is refused.
         sampling: Default `None`. A two-stage
             [`SensitivitySampling`][nwqlib.algorithms.lanczos.method.SensitivitySampling]
             shot allocation. It conflicts with `shots=` and with classical
@@ -763,15 +855,17 @@ class Lanczos(Method):
     initial_state: StateData | None = None
     krylov_dimension: PositiveInt | None = None
     degrees: tuple[PositiveInt, ...] | None = None
-    overlap_cutoff: Annotated[Real, Field(gt=0)] | None = None
+    overlap_cutoff: Annotated[AnalysisReal, Field(gt=0)] | None = None
     cutoff_policy: Literal["empirical", "confidence"] = "empirical"
-    noise_multiplier: Annotated[Real, Field(gt=0)] = 1.0
-    overlap_fail_prob: Annotated[Real, Field(gt=0, lt=1)] = 0.05
+    noise_multiplier: Annotated[AnalysisReal, Field(gt=0)] = 1.0
+    overlap_fail_prob: Annotated[AnalysisReal, Field(gt=0, lt=1)] = 0.05
     sampling: SensitivitySampling | None = None
     max_bytes: PositiveInt | None = None
     max_products: PositiveInt | None = None
     input_conversion: Literal["auto", "dense_pauli"] = "auto"
     result_type: ClassVar[type] = LanczosResult
+    _independent_points: ClassVar[bool] = True
+    _additional_counts: ClassVar[bool] = True
 
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
 
@@ -821,7 +915,11 @@ class Lanczos(Method):
 
         Raises:
             ValueError: If `degrees` are not distinct members of 1 to `2m - 1`,
-                or if `shots` conflicts. Also if the arrays of the projected
+                if `shots` is given with `SensitivitySampling` or classical
+                execution, if `SensitivitySampling` is combined with classical
+                execution, or if `SensitivitySampling.total_shots`
+                is below 4k for the k measured moment settings when no needed
+                moment is missing. Also if the arrays of the projected
                 analysis, which also hold a sensitivity pilot's solve and
                 derivative, would exceed `max_bytes`. These analyses run
                 after the moments are measured, so planning rejects them
@@ -836,9 +934,14 @@ class Lanczos(Method):
             len(set(self.degrees)) != len(self.degrees) or any(k >= 2 * m for k in self.degrees)
         ):
             raise ValueError("degrees must be distinct members of 1..2m-1")
-        if self.sampling is not None and (shots is not None or execution != "quantum"):
+        if self.sampling is not None and execution != "quantum":
             raise ValueError(
-                "SensitivitySampling selects quantum counts and conflicts with scalar shots"
+                f"SensitivitySampling measures quantum counts, so it conflicts with execution={execution!r}. "
+                "For the classical recurrence, plan with method.revise(sampling=None) and without shots"
+            )
+        if self.sampling is not None and shots is not None:
+            raise ValueError(
+                "SensitivitySampling sets its shots from total_shots, so it conflicts with shots. Plan without shots"
             )
         if execution == "classical" and shots is not None:
             raise ValueError("classical Chebyshev moments do not use shots")
@@ -861,11 +964,10 @@ class Lanczos(Method):
             max_bytes=self.max_bytes,
             pad=execution == "quantum",
         )
+        # Under SensitivitySampling Plan.shots stays None: the controller in
+        # workflow.py binds each stage's shots, and sampled_counts(plan)
+        # tells the counts route from exact probabilities.
         acquisition = "counts" if shots is not None or self.sampling else "probabilities"
-        if self.sampling:
-            # Plan.shots marks a counts Plan at the two-shot stage minimum. The
-            # controller in workflow.py binds each stage's actual shots.
-            shots = 2
         # System qubits n=ceil(log2 D) of the operator dimension D, at least one.
         n = max(1, (operator.basis.dimension - 1).bit_length())
         pauli = "pauli_terms" in operator.manifest.access
@@ -910,6 +1012,12 @@ class Lanczos(Method):
             # the odd moments <K> need acquisition.
             known.extend((k, 1.0) for k in range(2, 2 * m, 2))
             degrees = tuple(k for k in degrees if k % 2)
+        # A budget below 4k for k measured degrees is refused here, before any
+        # circuit is built. A Plan that leaves a needed moment unmeasured keeps
+        # that reason in its counts instead, and one that measures nothing
+        # requests no shots.
+        if self.sampling is not None and degrees and not missing_degrees(dict(known), set(degrees), m):
+            check_sensitivity_minimum(self.sampling, len(degrees))
         if degrees and execution == "quantum":
             program, blocks, settings, experiments = _moment_program(
                 reference,
@@ -1086,14 +1194,70 @@ class Lanczos(Method):
     def prepare_all_refusal(self):
         """SensitivitySampling rejects ``settings="all"``, because the main stage allocates its shots from the pilot."""
         if self.sampling:
+            from nwqlib.algorithms._eigen_support import STAGE_SETTING_ESTIMATE
+
             return (
                 "Lanczos with SensitivitySampling cannot prepare every setting in advance, because "
                 "the main stage allocates the shots of each setting from the pilot-stage observations. "
                 "prepare(plan) with the default settings='first' prepares the setting the "
-                "controller submits next, and estimate(plan) folds the Plan's resource laws "
-                "without building circuits"
+                "controller submits next, and " + STAGE_SETTING_ESTIMATE
             )
         return super().prepare_all_refusal()
+
+    def before_submit(self, plan, prepared, *, run):
+        """Refuse a counts circuit whose fixed sampling stream the Run already uses, before the Run records its submission.
+
+        ``statistics`` pools the shots of a degree as independent draws, and
+        the confidence cutoff and the sensitivity allocation use their number.
+        A fixed-seed sampler restarts at the same draws. Reuse can change the
+        pilot allocation and understate the main variance even when two
+        settings return different histograms.
+        """
+        run.admit_count_preparations(prepared, likelihood=False)
+
+    def query_catalog_reason(self):
+        """Under SensitivitySampling, why the Plan's experiments are templates of the pilot and main points, else None.
+
+        The controller of ``workflow.py`` measures every point as
+        ``Plan.resolve`` of one experiment with ``stage`` and ``shots``
+        bound, and the point's construction keeps the experiment's batch,
+        counts readout and repetitions expression ``shot_count``. Each
+        experiment is measured twice, so the Program's counts are not the
+        totals of a Run.
+        """
+        if self.sampling is None:
+            return None
+        from nwqlib.algorithms._eigen_support import STAGE_SETTING_ESTIMATE
+
+        return ("SensitivitySampling measures every moment setting in a pilot stage and again in a main stage whose "
+                "shots the allocation chooses from the pilot moments, so the counts of the Plan's construction are "
+                "not the totals of a Run. SensitivitySampling.total_shots is the shot budget of both stages, and "
+                + STAGE_SETTING_ESTIMATE)
+
+    def measurements(self, plan):
+        """Under SensitivitySampling, a pilot and a main stage over the k settings that spend ``total_shots`` exactly, else the default.
+
+        The stages measure each of the Plan's k experiments once, with the
+        pilot budget of ``sensitivity_split``
+        (``_eigen_support.two_stage_measurements``). A Plan that leaves a
+        needed moment unmeasured (``missing_sensitivity_moments``) cannot run,
+        so its counts are unavailable with that reason, even when k = 0, and
+        it is not ranked as a run of zero shots.
+        """
+        if self.sampling is None:
+            return super().measurements(plan)
+        from nwqlib.algorithms._eigen_support import two_stage_measurements
+
+        if missing := missing_sensitivity_moments(plan.reconstruction):
+            from nwqlib.resources.records import PlanMeasurements, measurement_count
+
+            reason = missing_moments_reason(missing)
+            return PlanMeasurements(
+                requested_shots=measurement_count("shots", None, reason=reason),
+                visits=measurement_count("settings", None, reason=reason),
+                shots_per_point=measurement_count("shots", None, per_visit=True, reason=reason))
+        k = len(plan.experiments)
+        return two_stage_measurements(k, lambda: sensitivity_split(self.sampling, k))
 
     def prepare(self, plan, *, run, settings="first"):
         """Prepare the next pilot or main setting under SensitivitySampling, else the static path.
@@ -1113,7 +1277,7 @@ class Lanczos(Method):
         if self.sampling:
             from .workflow import execute_sensitivity
 
-            return execute_sensitivity(plan, run=run)
+            return execute_sensitivity(plan, run=run, execute=Lanczos.execute)
         return super().execute(plan, run=run)
 
     def recover_analysis(self, plan, *, run):
@@ -1192,17 +1356,20 @@ class Lanczos(Method):
         settings may override overlap_cutoff, cutoff_policy,
         noise_multiplier and overlap_fail_prob for this
         analysis only, and any other name is refused. Under SensitivitySampling only main-stage (stage 1)
-        moments enter the estimate. Returns a LanczosResult attached to the
-        Plan and data.
+        moments enter the estimate, and the Result carries the shot
+        allocation that the Run saved (workflow.frozen_allocation), read as
+        decided. Returns a LanczosResult attached to the Plan and data.
         """
         from .numerical import reconstruct
 
-        from nwqlib._validation import finite_real, reanalysis_settings
+        from nwqlib._validation import finite_real, overlap_cutoff, reanalysis_settings
         from nwqlib.evidence.error_model import exact_readout_sampling
 
         reanalysis_settings(settings, ("overlap_cutoff", "cutoff_policy", "noise_multiplier", "overlap_fail_prob"),
                             "Lanczos")
         cutoff = settings.get("overlap_cutoff", self.overlap_cutoff)
+        # None leaves the cutoff to cutoff_policy.
+        cutoff = None if cutoff is None else overlap_cutoff(cutoff)
         policy = settings.get("cutoff_policy", self.cutoff_policy)
         multiplier = finite_real(settings.get("noise_multiplier", self.noise_multiplier),
                                  "noise_multiplier")
@@ -1211,11 +1378,6 @@ class Lanczos(Method):
         if (not isinstance(policy, str) or policy not in {"empirical", "confidence"}
                 or multiplier <= 0 or not 0 < delta < 1):
             raise ValueError("invalid Lanczos overlap cutoff policy, multiplier or failure probability")
-        if cutoff is not None and (
-            not isinstance(cutoff, (int, float))
-            or not 0 < cutoff < float("inf")
-        ):
-            raise ValueError("overlap_cutoff must be finite and positive")
         # Conditional on the pilot, the main allocations are fixed. Fresh,
         # independent main observations then have fixed-population moments.
         # Pooling pilot data with the sample counts it selected would need a
@@ -1223,11 +1385,16 @@ class Lanczos(Method):
         statistics, ids, selected_ids = self.statistics(
             plan, data, stage=1 if self.sampling else None
         )
+        allocation = None
+        if self.sampling:
+            from .workflow import frozen_allocation
+
+            allocation = frozen_allocation(plan, data)
         solved = reconstruct(
             plan.reconstruction,
             statistics,
             cutoff=cutoff,
-            sampled=plan.shots is not None,
+            sampled=sampled_counts(plan),
             max_bytes=self.max_bytes,
             overlap_fail_prob=delta,
             cutoff_policy=policy,
@@ -1249,7 +1416,9 @@ class Lanczos(Method):
             analysis_cutoff_policy=policy,
             analysis_noise_multiplier=multiplier,
             analysis_failure_probability=delta,
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=solved["eigenvalue"] is not None,
+                                         random_draws=False),
+            shot_allocation=allocation,
             **solved,
         )._attach(plan, data)
 
@@ -1276,4 +1445,4 @@ class Lanczos(Method):
     def load_archive(cls, data, files):
         from .archive import load
 
-        return load(data, files)
+        return load(cls, data, files)

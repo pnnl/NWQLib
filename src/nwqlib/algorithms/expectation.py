@@ -6,19 +6,16 @@ the normalized value by s=||psi||^2. Four evaluation paths produce this
 value: exact readout, in which a simulator computes the Pauli expectations
 without shot sampling, subject to numerical rounding (the default),
 measured counts with binary inference (one experiment per qubit-wise
-commuting group, or with affine readout calibration one parity experiment per
-nonidentity term), one provider estimate of the whole weighted sum, and a
+commuting group), one provider estimate of the whole weighted sum, and a
 classical matrix-vector product in the original dimension.
 
 The shots chosen for an absolute sampling tolerance follow Hoeffding
 (1963), doi:10.1080/01621459.1963.10500830, Theorem 2, for each label's
 parity, with a union bound over the measured labels and a triangle
 inequality (ExpectationMethod.sampling_shots). docs/mathematics.md,
-Proposition 1, derives that shot count. Grouping unmitigated counts and one
-parity experiment per term under mitigation are NWQLib's design choices.
-The binary inference and the affine calibration
-model are derived in evidence/binary.py and docs/algorithms/expectation.md.
-Sampling, binary inference, calibration and provider uncertainty remain
+Proposition 1, derives that shot count. The binary inference is described
+in evidence/binary.py and docs/algorithms/expectation.md.
+Sampling, binary inference and provider uncertainty remain
 separate from the accuracy of the state preparation, of the backend's
 simulation and of the physical model.
 
@@ -59,14 +56,11 @@ from nwqlib.core.records import (
 )
 from nwqlib.evidence.binary import (
     BINARY_SOURCE,
-    BinaryCorrection,
     BinaryEstimate,
     BinaryInterval,
     BinaryPopulation,
     BinaryInferenceOptions,
-    BinaryReadoutMitigation,
     _float,
-    correct_binary,
     infer_binary,
 )
 from nwqlib.evidence.records import Evidence, Fact
@@ -98,7 +92,7 @@ from nwqlib.ir.validation import _Admission
 from nwqlib.operators.access import Count, _check_bytes
 from nwqlib._limits import ResourceLimitError, exceeds
 from nwqlib._validation import reanalysis_settings
-from nwqlib.problems.inputs import PhysicalScale, ingest_occupation
+from nwqlib.problems.inputs import PhysicalScale
 from nwqlib.problems.records import Accuracy, Expectation, NormalizedExpectation, QuadraticForm
 
 _METHOD = Source(
@@ -115,11 +109,11 @@ _DESCRIPTOR = AlgorithmDescriptor(
     output_families=("normalized_expectation", "quadratic_form"),
     access_families=("pauli", "dense", "csr", "csc"),
     resource_coverage=(
-        "bounded selected preparation/parity size and actual science/calibration shots",
+        "bounded preparation size and actual shots per measurement group",
     ),
     evidence_coverage=(
         "exact grouped Pauli expectation, finite-shot parity statistics or explicit provider estimate",
-        "conditional fixed-time/time-uniform/Beta inference and selected binary readout calibration",
+        "conditional fixed-time/time-uniform/Beta inference",
     ),
     limitations=(
         "quantum: power-of-two Pauli or dense dimension "
@@ -136,7 +130,7 @@ _DESCRIPTOR = AlgorithmDescriptor(
 _ANALYSIS_SOURCE = Source(
     name="finite_pauli_expectation.analysis",
     version="4",
-    domain="stored observable reduction or binary inference/calibration in the requested normalized or physical frame",
+    domain="stored observable reduction or binary inference in the requested normalized or physical frame",
     reference="nwqlib.algorithms.expectation.ExpectationMethod.analyze",
 )
 _ERROR_SOURCES = (
@@ -148,23 +142,21 @@ _ERROR_SOURCES = (
 )
 
 
-def _error_model(problem, output, construction, *, mitigated=False):
+def _error_model(problem, output, construction):
     """Declare every expectation error source as unknown in the requested output frame.
 
     The Method supplies no bound for preparation, native simulation, physical
-    model, sampling or reconstruction error, and adds calibration transfer
-    when mitigation is selected. A sampling fact from _sampling_facts can
+    model, sampling or reconstruction error. A sampling fact from _sampling_facts can
     fill only the sampling term, so a total-error assessment stays
     INCONCLUSIVE while the other terms remain unknown.
     """
     frame = output.frame(problem)
-    names = (*_ERROR_SOURCES, "calibration_transfer") if mitigated else _ERROR_SOURCES
     return ErrorModel(
         output_id=output.content_id,
         subject_id=problem.content_id,
         construction_id=construction.content_id,
         frame=frame,
-        required_sources=names,
+        required_sources=_ERROR_SOURCES,
         terms=tuple(
             ErrorTerm(
                 name=name,
@@ -184,7 +176,7 @@ def _error_model(problem, output, construction, *, mitigated=False):
                     ),
                 ),
             )
-            for name in names
+            for name in _ERROR_SOURCES
         ),
         source=_METHOD,
     )
@@ -265,10 +257,9 @@ class PauliCoefficient(Record):
 
 
 class ExpectationSetting(Record):
-    """One measurement setting: a qubit-wise commuting (QWC) group, a parity or a calibration.
+    """One measurement setting for a qubit-wise commuting (QWC) group.
 
-    Measured counts without mitigation use one setting of role ``group``
-    per qubit-wise commuting group. labels lists the group's nonzero
+    labels lists the group's nonzero
     nonidentity labels in first-fit member order, basis is the group's
     accumulated local Pauli basis (one I/X/Y/Z per qubit, qubit zero
     rightmost), and qubits lists the group's support, the non-I sites of
@@ -276,38 +267,21 @@ class ExpectationSetting(Record):
     experiment measures the whole width-q register ``system`` into the
     width-q classical value ``readout``, bit i holding qubit i, and each
     label's parity is decoded from the support bits of that joint outcome.
-
-    With mitigation, a ``science`` setting measures one label's parity on
-    its pivot, the qubit whose single measured bit carries the parity, the
-    highest qubit index at which the label is not I (its leftmost non-I
-    character, since labels list the highest qubit first). Calibration
-    settings measure the same pivot so that their fitted channel describes
-    that readout.
     """
 
     name: Text
-    role: Literal["group", "science", "calibration_zero", "calibration_one"]
-    pivot: Count | None = None
-    label: Text | None = None
-    labels: tuple[Text, ...] = ()
-    basis: Text | None = None
-    qubits: tuple[Count, ...] = ()
+    labels: tuple[Text, ...] = Field(min_length=1)
+    basis: Text
+    qubits: tuple[Count, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _role(self):
-        group = self.role == "group"
-        if group != bool(self.labels) or group != (self.basis is not None) or group != bool(self.qubits):
-            raise ValueError("group settings require their labels, basis and support qubits; others do not")
-        if group == (self.pivot is not None):
-            raise ValueError("parity and calibration settings require a pivot; group settings do not")
-        if (self.role == "science") != (self.label is not None):
-            raise ValueError("science settings require a Pauli label; other settings do not")
-        if group and (tuple(sorted(set(self.qubits))) != self.qubits or len(set(self.labels)) != len(self.labels)):
+    def _group(self):
+        if tuple(sorted(set(self.qubits))) != self.qubits or len(set(self.labels)) != len(self.labels):
             raise ValueError("group settings require distinct labels and increasing support qubits")
         # Analysis decodes each label from the support bits of the whole-register
         # outcome, so every label must use the group basis on its non-I sites,
         # and the support qubits must be exactly the non-I sites of that basis.
-        if group and (
+        if (
             set(self.basis) - set("IXYZ")
             or tuple(bit for bit, axis in enumerate(reversed(self.basis)) if axis != "I") != self.qubits
             or any(len(label) != len(self.basis) or any(a not in ("I", b) for a, b in zip(label, self.basis))
@@ -321,8 +295,7 @@ class ExpectationReconstruction(Record):
     """Physical observable and state-scale metadata for sum c_P <P>.
 
     terms keep the physical coefficients without encoding normalization.
-    settings are the measured QWC group experiments, or with mitigation the
-    parity and calibration experiments, empty on the exact, provider and
+    settings are the measured QWC groups, empty on the exact, provider and
     classical paths. A classical Plan stores either
     constant, when the observable is a scalar matrix or the state is zero, or
     operator_exponent, the binary exponent e by which the classical routine
@@ -347,48 +320,40 @@ class ExpectationStatistics(Record):
     """Counts, inference and variance behind a measured `ExpectationAnalysis` value.
 
     A run with positive shots returns it as `result.statistics`. `variance`
-    is an empirical or delta-method estimate under its recorded covariance
+    is an empirical or posterior estimate under its recorded covariance
     assumptions, not the total physical variance. `interval` has the
     statistical meaning of the chosen inference and no physical-model
     guarantee. The fields below are read-only.
 
-    `populations`. Without mitigation, it holds one `BinaryEstimate` per
+    `populations` holds one `BinaryEstimate` per
     nonzero non-identity term, named `<group setting>:<label>`, in group and
     member order. The counts of each estimate are the term's marginal
     parities in its group's histogram. The terms of one group share that
     group's measured data and preparation records, which count as one
-    measurement. With mitigation, it holds one `BinaryEstimate` per
-    predeclared science and calibration setting, in setting order. Each
-    keeps its raw counts and any posterior.
+    measurement. Each estimate keeps its raw counts and any posterior.
 
     Attributes:
         inference_options_id: Content hash of the `BinaryInferenceOptions`
             this analysis used.
-        populations: One `BinaryEstimate` per nonzero non-identity term
-            without mitigation, or per predeclared science and calibration
-            setting with mitigation. See `populations` above.
-        corrections: With mitigation, one affine `BinaryCorrection` per
-            science term, with its signed corrected point. Empty otherwise.
+        populations: One `BinaryEstimate` per nonzero non-identity term.
         receipt_ids: Content hashes of the preparation records behind the
             counted data.
         raw_value: The weighted sum that gives `ExpectationAnalysis.value`,
-            evaluated with the uncorrected raw means, for the requested
+            evaluated with the raw means, for the requested
             output.
-        variance_kind: `"empirical"`, `"delta_method"` for fitted calibration,
-            or `"posterior"` for Beta inference.
+        variance_kind: `"empirical"` or `"posterior"` for Beta inference.
         variance: Variance of the requested output under the recorded
-            covariance assumptions, or None. Without mitigation it has one
+            covariance assumptions, or None. Empirical variance has one
             contribution per group, the empirical variance of the mean of the
             group's weighted score, the sum of the group's term parities each
             times its coefficient. The covariance between terms of one group
             is therefore included.
         variance_unavailable: Reason `variance` is None.
-        interval: Linear image of the simultaneous per-term intervals (the
-            corrected ones with mitigation) for the requested output, or None
-            for point inference.
+        interval: Linear image of the simultaneous per-term intervals for
+            the requested output, or None for point inference.
         fixed_time: Whether the data qualify for a fixed-time interval:
             exactly one complete original measurement per predeclared setting
-            (group, parity or calibration) with its preparation records, no
+            with its preparation records, no
             recorded reason that rules out an interval for a setting's
             counts, and no cancellation or early stop.
         fixed_time_reason: Why `fixed_time` holds or fails.
@@ -403,10 +368,9 @@ class ExpectationStatistics(Record):
 
     inference_options_id: ContentID
     populations: tuple[BinaryEstimate, ...]
-    corrections: tuple[BinaryCorrection, ...]
     receipt_ids: tuple[ContentID, ...]
     raw_value: Real | None
-    variance_kind: Literal["empirical", "delta_method", "posterior"]
+    variance_kind: Literal["empirical", "posterior"]
     variance: VarianceAssessment | None
     variance_unavailable: Text | None
     interval: BinaryInterval | None
@@ -445,8 +409,7 @@ class ExpectationAnalysis(Result):
     `result.analyze(inference=...)` applies other `BinaryInferenceOptions` to
     the same counts without new measurement.
     [Reading the Result](../../algorithms/expectation.md#reading-the-result)
-    gives the meaning and scaling of each field, including the `BinaryEstimate`
-    and `BinaryCorrection` records inside `statistics`.
+    gives the meaning and scaling of each field, including the `BinaryEstimate` records inside `statistics`.
 
     `value`. In the sum `c_0 + sum_j c_j*estimate_j`, `estimate_j` is one
     of:
@@ -454,7 +417,6 @@ class ExpectationAnalysis(Result):
     - the Pauli mean from exact readout, that is, without shot sampling,
       subject to numerical rounding
     - the chosen binary estimate
-    - the corrected point with mitigation
 
     A provider estimate or a classical matrix-vector product gives the whole
     sum instead.
@@ -483,6 +445,9 @@ class ExpectationAnalysis(Result):
     unavailable: Text | None = None
     inference: BinaryInferenceOptions | None = None
 
+    def _has_estimate(self):
+        return self.value is not None
+
     def _summary_lines(self):
         """Return the printed summary: the value, missing data and the uncertainty scope."""
         title = (
@@ -498,7 +463,7 @@ class ExpectationAnalysis(Result):
         if self.unavailable:
             lines.append(self.unavailable)
         if self.statistics is not None:
-            lines.append("Count inference uses its recorded sampling and calibration premises")
+            lines.append("Count inference uses its recorded sampling assumptions")
         elif self.estimates:
             lines.append(
                 "Provider estimate. NWQLib does not verify the reported uncertainty's statistical "
@@ -554,9 +519,8 @@ class ExpectationAnalysis(Result):
         identity constant and provider mean. For measured data it must keep
         the complete predeclared setting family, the interval kind, family
         size and probability of the chosen inference, the fixed-time and
-        independence status, the variance kind and the exact science and
-        calibration counts (`BinaryPopulation`) of each correction. Only the
-        saved per-setting points are recombined. No inference is rerun and
+        independence status and the variance kind. Only the saved per-label
+        points are recombined. No inference is rerun and
         nothing is measured.
         """
         self._validate_common_plan(plan, Plan)
@@ -611,66 +575,31 @@ class ExpectationAnalysis(Result):
                 )
         elif self.estimates:
             raise ValueError("provider estimates require the selected provider acquisition")
-        # Measured inference must keep its complete declared science/calibration
-        # family, original contribution identities and selected coverage convention.
         if plan.reconstruction.settings:
             _validate_measured_family(self, plan, inference)
             _validate_interval_meaning(self.statistics, plan, inference)
-            _validate_corrections_and_value(self, plan)
+            _validate_measured_value(self, plan)
         elif self.statistics is not None:
             raise ValueError("exact or identity-only expectation has no sampled inference record")
 
 
-def _variance_kind(plan, inference):
-    """Return the statistical role of the output variance for this inference.
-
-    ``posterior`` for Beta inference, where the variance is that of the
-    posterior. ``delta_method`` with readout mitigation, where the fitted
-    correction is linearized. ``empirical`` otherwise, the sample-mean
-    variance of the raw counts.
-    """
-    return (
-        "posterior"
-        if inference.method == "beta"
-        else "delta_method"
-        if plan.method.mitigation is not None
-        else "empirical"
-    )
+def _variance_kind(inference):
+    return "posterior" if inference.method == "beta" else "empirical"
 
 
-def _science_parities(settings):
-    """Return (label, population name, setting) per measured science parity, in population order.
-
-    A QWC group setting supplies one parity per label, named
-    ``<setting>:<label>``. With mitigation each science setting is one
-    parity named by its setting.
-    """
-    parities = []
-    for setting in settings:
-        if setting.role == "group":
-            parities.extend((label, f"{setting.name}:{label}", setting) for label in setting.labels)
-        elif setting.role == "science":
-            parities.append((setting.label, setting.name, setting))
-    return tuple(parities)
+def _parities(settings):
+    return tuple((label, f"{group.name}:{label}") for group in settings for label in group.labels)
 
 
 def _population_names(settings):
-    """Return the population names: group labels, or every parity and calibration setting.
-
-    Their number is the family size F of the simultaneous intervals: L
-    labels for grouped readout, all science and calibration settings with
-    mitigation.
-    """
-    if settings and settings[0].role == "group":
-        return tuple(name for _, name, _ in _science_parities(settings))
-    return tuple(item.name for item in settings)
+    return tuple(name for _, name in _parities(settings))
 
 
 def _validate_measured_family(result, plan, inference):
     """Check that saved measured statistics cover exactly the Plan's setting family.
 
     The statistics must name the inference options, list one population per
-    predeclared label (grouped readout) or setting (mitigation) in order,
+    predeclared label in order,
     and use this Plan's construction. The labels of one group must share
     its source, observation and preparation identities, which are counted
     once. The distinct observation, reused-observation and receipt
@@ -695,7 +624,7 @@ def _validate_measured_family(result, plan, inference):
     shared = {}
     for item in statistics.populations:
         population = item.population
-        key = population.name.split(":", 1)[0] if settings[0].role == "group" else population.name
+        key = population.name.split(":", 1)[0]
         exposure = (
             population.source_ids,
             population.observation_ids,
@@ -725,7 +654,7 @@ def _validate_measured_family(result, plan, inference):
         )
     if statistics.interval is not None and statistics.interval.family_size != len(names):
         raise ValueError(
-            "binary interval changed the predeclared label/science/calibration family"
+            "binary interval changed the predeclared label family"
         )
 
 
@@ -790,64 +719,20 @@ def _validate_interval_meaning(statistics, plan, inference):
         raise ValueError(
             "known dependent settings cannot claim independent covariance or a product posterior"
         )
-    variance_kind = _variance_kind(plan, inference)
+    variance_kind = _variance_kind(inference)
     if statistics.variance_kind != variance_kind:
         raise ValueError(
             "binary variance differs from the selected estimator's statistical role"
         )
 
 
-def _validate_corrections_and_value(result, plan):
-    """Check fitted corrections against their data and recombine the saved value.
-
-    With mitigation, each science term needs one correction built from its
-    own science population and the zero and one calibration populations of
-    its pivot, with the Plan's mitigation options. The Result's value must
-    equal _weighted_sum of the stored per-label points (the corrected
-    points with mitigation), and statistics.raw_value the _weighted_sum of
-    the raw means. Equal floats, signed zeros included, give equal exact
-    sums, so when the two mappings are equal one sum serves both
-    comparisons. Nothing is inferred again. Raises ValueError on the first
-    disagreement.
-    """
+def _validate_measured_value(result, plan):
+    """Recombine the saved per-label points and raw means in the output frame."""
     statistics = result.statistics
-    settings = plan.reconstruction.settings
-    # Associate each fitted correction with the actual science and pivot
-    # calibration populations, even when two numeric estimates happen to agree.
+    parities = _parities(plan.reconstruction.settings)
     populations = {item.population.name: item for item in statistics.populations}
-    science = tuple((item for item in settings if item.role == "science"))
-    if plan.method.mitigation is None:
-        if statistics.corrections:
-            raise ValueError("uncalibrated expectation cannot contain fitted corrections")
-    elif len(statistics.corrections) != len(science):
-        raise ValueError(
-            "calibrated expectation requires one kept correction per science term"
-        )
-    else:
-        calibration = {
-            (item.role, item.pivot): populations[item.name].population.content_id
-            for item in settings
-            if item.role != "science"
-        }
-        for item, correction in zip(science, statistics.corrections, strict=True):
-            if (
-                correction.science_id != populations[item.name].population.content_id
-                or correction.zero_id != calibration["calibration_zero", item.pivot]
-                or correction.one_id != calibration["calibration_one", item.pivot]
-                or (correction.options_id != plan.method.mitigation.content_id)
-            ):
-                raise ValueError(
-                    "fitted correction changed its exact science/calibration data or options"
-                )
-    selected = {
-        label: (
-            populations[name].point
-            if plan.method.mitigation is None
-            else statistics.corrections[index].point
-        )
-        for index, (label, name, _) in enumerate(_science_parities(settings))
-    }
-    raw = {label: populations[name].raw_mean for label, name, _ in _science_parities(settings)}
+    selected = {label: populations[name].point for label, name in parities}
+    raw = {label: populations[name].raw_mean for label, name in parities}
     value = _weighted_sum(plan.reconstruction.terms, selected, plan.reconstruction)
     raw_value = value if raw == selected else _weighted_sum(plan.reconstruction.terms, raw, plan.reconstruction)
     if result.value != value or statistics.raw_value != raw_value:
@@ -860,15 +745,15 @@ class _BinaryData(NamedTuple):
     """Checked count populations and the facts that decide which inference is valid.
 
     Attributes:
-        populations: One BinaryPopulation per stored population name (_population_names): per label for grouped readout, per setting with mitigation.
+        populations: One BinaryPopulation per measured Pauli label.
         receipt_ids: Content ids of the preparation receipts that were checked and used.
         contribution_ids: Content ids of every observed chunk, in observation order.
         applicability_reason: Why the receipts or sampling-model selection leave a statistical conclusion unsupported, or None.
-        population_reasons: Setting name to the reason its population cannot support an interval: unknown sampling semantics, a stream reused within the setting, imported data or a broken chronological prefix.
+        population_reasons: Setting name to the reason its population cannot support an interval: unknown sampling semantics, a stream reused within the setting or incomplete sampling history.
         independence_reason: Why a fixed sampling stream shared across settings leaves their independence unverified, or None.
         fixed_time: Whether the data are one complete original measurement per setting with its receipts, no population reason that rules out an interval, and no cancellation or early termination.
         fixed_time_reason: Why fixed_time holds or fails.
-        histograms: Group setting name to its joint histogram over distinct sources, outcome index to count, for grouped readout. Empty with mitigation.
+        histograms: Each group’s joint histogram over distinct sources, outcome index to count.
     """
 
     populations: tuple
@@ -885,9 +770,7 @@ class _BinaryData(NamedTuple):
 def _expected_observations(plan, admission):
     """Return setting name to (Realization, ObservationSpec) of each predeclared setting.
 
-    A group or science setting must request plan.shots counts and a calibration
-    setting the mitigation's calibration_shots, both as unconditional
-    populations. Raises ValueError otherwise.
+    Each group must request plan.shots unconditional counts. Raises ValueError otherwise.
     """
     settings = plan.reconstruction.settings
     experiments = {item.name: item for item in plan.experiments}
@@ -895,17 +778,14 @@ def _expected_observations(plan, admission):
     for item in settings:
         experiment = experiments[item.name]
         setting, observation = experiment._resolved_observation(admission)
-        requested = (
-            plan.shots if item.role in ("group", "science") else plan.method.mitigation.calibration_shots
-        )
         if (
             setting != item.name
             or observation.kind != "counts"
-            or observation.shots != requested
+            or observation.shots != plan.shots
             or (observation.population != "unconditional")
         ):
             raise ValueError(
-                "measured expectation acquisition differs from its declared science/calibration role"
+                "measured expectation differs from its requested counts"
             )
         realization = Realization(plan_id=plan.content_id, experiment=item.name, bindings=())
         expected[item.name] = (realization, observation)
@@ -922,9 +802,8 @@ def _label_supports(labels):
 def _accumulated_populations(settings, groups, reused, associations, *, width):
     """Return the populations and each group's joint histogram from distinct sources.
 
-    groups maps each setting to its distinct sources and their counts: an
-    (n0, n1) pair for a parity or calibration setting, and the (outcome
-    index, count) pairs of the joint histogram for a QWC group. reused
+    groups maps each setting to its distinct sources and the (outcome
+    index, count) pairs of their joint histograms. reused
     maps a setting to the further observations of those sources and
     associations to the receipts of each source. Only distinct sources add
     counts, which are summed as Python integers.
@@ -954,12 +833,6 @@ def _accumulated_populations(settings, groups, reused, associations, *, width):
             reused_observation_ids=tuple(reused[item.name]),
             preparation_ids=tuple((tuple(associations[item.name][key]) for key in unique)),
         )
-        if item.role != "group":
-            n0, n1 = (0, 0)
-            for _, pair in unique.values():
-                n0, n1 = (n0 + pair[0], n1 + pair[1])
-            populations.append(BinaryPopulation(name=item.name, zeros=n0, ones=n1, **fields))
-            continue
         joint, total = {}, 0
         for _, pairs in unique.values():
             for key, count in pairs:
@@ -984,8 +857,8 @@ def _prefix_reasons(trace, receipt_map, sources, groups, expected):
     """Return setting name to the reason its data are not a complete chronological prefix.
 
     Statistical inference needs every earlier prepared population of a
-    setting, in trace order. A reason is recorded when the data come from an
-    imported preparation without fresh history in this run, omit an earlier
+    setting, in trace order. A reason is recorded when supplied data lack
+    the preparation history of a fixed stream in this run, omit an earlier
     population, or include an incomplete or uncertain measurement. A later
     event overwrites an earlier reason for the same setting.
     """
@@ -1009,7 +882,7 @@ def _prefix_reasons(trace, receipt_map, sources, groups, expected):
             gaps.add(name)
         elif source.kind != "fresh" and event.prepared_id not in local_sources:
             updates[name] = (
-                "imported prepared population has no validated fresh chronological history in this run"
+                "the supplied trace lacks this sampling stream's preparation history in this Run"
             )
         elif unknown_gap or name in gaps:
             updates[name] = (
@@ -1022,8 +895,8 @@ def _prefix_reasons(trace, receipt_map, sources, groups, expected):
     return updates
 
 
-def _parity_counts(chunk, plan, trace, events, expected, layouts, support=None):
-    """Check one observed chunk as a parity or QWC group population and return its counts.
+def _parity_counts(chunk, plan, trace, events, expected, layouts, supports):
+    """Check one observed group and return the histogram on its support.
 
     trace.validate_observation first joins the chunk to its submission
     item. The chunk must then belong to this Plan and Run and to a
@@ -1034,11 +907,7 @@ def _parity_counts(chunk, plan, trace, events, expected, layouts, support=None):
     and must record the chunk's preparation, identity and returned shots.
     The chunk's layouts must equal layouts, the logical registers and the
     classical readout that _measured_program declares.
-    For a parity or calibration setting (support is None) the values may
-    hold only "0" and "1" count bins. n0 counts outcome 0 of the measured
-    pivot bit, which is the +1 eigenvalue for a science term's Pauli, and
-    n1 counts outcome 1, and (n0, n1) is returned. For a QWC group the
-    histogram, read through ObservationChunk.histogram (indices, or packed
+    The histogram, read through ObservationChunk.histogram (indices, or packed
     indices above 64 bits), spans the whole q-bit readout, and support is
     the mask of the group's non-I sites. Each outcome is restricted to
     ``outcome & support``: summing the counts over the other measured sites
@@ -1076,39 +945,26 @@ def _parity_counts(chunk, plan, trace, events, expected, layouts, support=None):
         or (tuple(((r.name, r.bits) for r in chunk.quantum_layout)) != quantum_layout)
         or (tuple(((r.name, r.bits) for r in chunk.classical_layout)) != classical_layout)
     ):
-        raise ValueError("binary contribution differs from its fixed actual parity pivot/readout layout")
+        raise ValueError("binary contribution differs from its expected readout layout")
     # chunk.observation equals the selected counts observation here.
     histogram = chunk.histogram()
     width = sum(len(bits) for _, bits in classical_layout)
     if histogram.entries and histogram.width != width:
-        raise ValueError("binary contribution differs from its fixed actual parity pivot/readout layout")
+        raise ValueError("histogram width differs from the readout width")
     if histogram.width <= 64:
         indices = histogram.indices().tolist()
     else:
         indices = [int.from_bytes(row.astype("<u8").tobytes(), "little") for row in histogram.packed_indices()]
-    pairs = tuple(zip(indices, histogram.weights.tolist(), strict=True))
-    if support is None:
-        return (
-            sum(count for index, count in pairs if index == 0),
-            sum(count for index, count in pairs if index == 1),
-        )
+    support = supports[chunk.experiment]
     counts = {}
-    for index, count in pairs:
-        index &= support
-        counts[index] = counts.get(index, 0) + count
+    for index, count in zip(indices, histogram.weights.tolist(), strict=True):
+        key = index & support
+        counts[key] = counts.get(key, 0) + count
     return tuple(sorted(counts.items()))
 
 
 class _ReceiptChecks:
     """Check each preparation receipt once and record what all receipts must share.
-
-    All checked receipts must share one execution context (the `context`
-    attribute below), with or without mitigation. A fitted readout
-    correction relies on this, because it applies the channel measured by
-    the calibration settings to the science settings. With mitigation, a
-    science term and the calibrations of its pivot must also read the same
-    physical qubit. The attributes record those shared values as receipts
-    are checked.
 
     Attributes:
         admitted: prepared_id to its checked receipt, in first-use order.
@@ -1124,18 +980,16 @@ class _ReceiptChecks:
             measurement (measure) and an X measurement (measure, rx, ry).
             When the chunk's job ran at the provider "ionq", the basis member
             is therefore None. The backend configuration id, which is still
-            compared, fixes the IonQ device, gateset and optimization level,
+            compared, fixes the IonQ device and optimization level,
             and submission refuses a record of another configuration.
         acquisition: The trace's lookup from an attempt to its submission
             and submission item.
-        native_pivots: Logical pivot to the physical qubit that the first
-            receipt using it maps it to, checked only with mitigation.
     """
 
-    def __init__(self, plan, receipt_map, descriptors, q, acquisition):
-        self.plan, self.receipt_map, self.descriptors, self.q = plan, receipt_map, descriptors, q
+    def __init__(self, plan, receipt_map, acquisition):
+        self.plan, self.receipt_map = plan, receipt_map
         self.acquisition = acquisition
-        self.admitted, self.construction_ids, self.native_pivots = {}, {}, {}
+        self.admitted, self.construction_ids = {}, {}
         self.missing = False
         self.context = None
 
@@ -1146,9 +1000,7 @@ class _ReceiptChecks:
         execution kind and unconditional population, and the construction
         that planning chose for the setting. A preparation without a receipt
         sets missing. Raises ValueError for a differing receipt, a different
-        execution context, or with mitigation a logical-to-physical qubit
-        mapping of the wrong width or a second physical qubit for one logical
-        pivot.
+        execution context or a different construction for the same setting.
         """
         if chunk.prepared_id in self.admitted:
             return
@@ -1189,17 +1041,8 @@ class _ReceiptChecks:
             self.context = context
         elif self.context != context:
             raise ValueError(
-                "science and calibration require matching actual target/compiler/readout context"
+                "measurement groups require matching actual target/compiler/readout context"
             )
-        if self.plan.method.mitigation is not None:
-            pivot = self.descriptors[chunk.experiment].pivot
-            if len(receipt.logical_to_native) != self.q:
-                raise ValueError("binary calibration requires the actual native parity pivot mapping")
-            native_pivot = receipt.logical_to_native[pivot]
-            if self.native_pivots.setdefault(pivot, native_pivot) != native_pivot:
-                raise ValueError(
-                    "science and calibration require the same actual native parity pivot"
-                )
         self.admitted[chunk.prepared_id] = receipt
 
 
@@ -1344,19 +1187,9 @@ def _binary_data(plan, observations, trace, receipts, sampling_model):
         raise ValueError("measured analysis requires distinct actual attempt and preparation identities")
     if any((receipt.plan_id != plan.content_id for receipt in receipts)):
         raise ValueError("measured analysis receipt belongs to another Plan")
-    descriptors = {item.name: item for item in settings}
     q = plan.problem.state.manifest.basis.dimension.bit_length() - 1
-    # _measured_program: a QWC group measures the width-q register "system"
-    # into the width-q classical value "readout", bit i holding qubit i. With
-    # mitigation it allocates q one-qubit registers bit_0..bit_(q-1) and
-    # measures one pivot bit into the one-bit classical value "readout".
-    if plan.method.mitigation is None:
-        layouts = ((("system", tuple(range(q))),), (("readout", tuple(range(q))),))
-    else:
-        layouts = (tuple(((f"bit_{bit}", (bit,)) for bit in range(q))), (("readout", (0,)),))
-    supports = {
-        item.name: sum(1 << bit for bit in item.qubits) for item in settings if item.role == "group"
-    }
+    layouts = ((("system", tuple(range(q))),), (("readout", tuple(range(q))),))
+    supports = {item.name: sum(1 << bit for bit in item.qubits) for item in settings}
     admission = _Admission(plan.construction.program)
     readiness = admission.check()
     readiness.require_ready()
@@ -1365,7 +1198,7 @@ def _binary_data(plan, observations, trace, receipts, sampling_model):
             "measured expectation uses its fixed predeclared setting family, without effective parameter rebinding"
         )
     expected = _expected_observations(plan, admission)
-    receipt_checks = _ReceiptChecks(plan, receipt_map, descriptors, q, trace._acquisition)
+    receipt_checks = _ReceiptChecks(plan, receipt_map, trace._acquisition)
     groups = {item.name: {} for item in settings}
     reused = {item.name: [] for item in settings}
     associations = {item.name: {} for item in settings}
@@ -1373,9 +1206,7 @@ def _binary_data(plan, observations, trace, receipts, sampling_model):
     first_population, first_setting = {}, {}
     independence_reason = None
     for chunk in observations.chunks:
-        pair = _parity_counts(
-            chunk, plan, trace, events, expected, layouts, supports.get(chunk.experiment)
-        )
+        pair = _parity_counts(chunk, plan, trace, events, expected, layouts, supports)
         receipt_checks.admit(chunk, *expected[chunk.experiment])
         source = sources.observation(chunk)
         shared = _note_source_limits(
@@ -1563,14 +1394,12 @@ def _weighted_sum(terms, values, reconstruction):
 def _combined_interval(terms, selected, options, family_size, reconstruction, *, shared_group_shots):
     """Map the simultaneous binary interval family through the signed physical Pauli sum.
 
-    With delta=failure_probability, each of the F predeclared populations
-    (the L labels of grouped readout, or every setting with mitigation) was
+    With delta=failure_probability, each of the F measured labels was
     evaluated at delta/F, so all its intervals hold jointly with probability
     at least 1-delta by the union bound, a posterior probability for Beta
     inference. On that event the weighted sum lies in the interval whose
     endpoints take each term's lower or upper endpoint by the sign of its
-    coefficient. Terms that share calibration data make this an outer
-    enclosure. Labels of one QWC group use the same shots. The union bound
+    coefficient. Labels of one QWC group use the same shots. The union bound
     needs no independence between them. A joint Beta credibility statement also
     needs a joint model for the parities, which is absent for shared-group shots.
     """
@@ -1655,10 +1484,7 @@ _JOINT_BETA_INTERVAL = (
 
 
 def _shares_group_shots(plan):
-    """Whether some QWC group of an unmitigated Plan supplies more than one label."""
-    return plan.method.mitigation is None and any(
-        len(item.labels) > 1 for item in plan.reconstruction.settings
-    )
+    return any(len(item.labels) > 1 for item in plan.reconstruction.settings)
 
 
 def _group_scores(outcomes, weights, supports, width):
@@ -1767,21 +1593,16 @@ def _group_variance(plan, estimates, histograms, frame):
 
 
 def _binary_variance(
-    plan, estimates, corrections, *, histograms, joint_id, applicability_reason, inference
+    plan, estimates, *, histograms, joint_id, applicability_reason, inference
 ):
     """Return (kind, assessment, reason) for the variance of the output estimator.
 
-    Grouped readout without mitigation enters one variable per QWC group,
+    Empirical variance uses one variable per QWC group,
     the mean of its weighted score (_group_variance), so covariance between
     labels measured in the same shots is included. With Beta inference, a
     group with several labels leaves the aggregate posterior variance
     unavailable because the joint posterior model of its parities is
     unspecified. Each label can retain its marginal Beta estimate.
-    With mitigation each science term enters as its three correction
-    derivatives in (z, z0, z1) times its output-frame coefficient, keyed
-    by data identity, so terms that share a pivot's calibration add their
-    derivatives before squaring. This first-order (delta-method) variance
-    is Var(sum_j c_j mu_j) with mu_j linearized at the fitted channel.
     Covariance across distinct groups or populations is taken as zero only
     through an IndependenceLaw built from independent_populations, recorded
     as a user assertion.
@@ -1792,13 +1613,13 @@ def _binary_variance(
         explains a None assessment.
     """
     posterior = inference.method == "beta"
-    kind = _variance_kind(plan, inference)
+    kind = _variance_kind(inference)
     if applicability_reason is not None:
         return (kind, None, applicability_reason)
     if posterior and _shares_group_shots(plan):
         return (kind, None, _JOINT_BETA_UNAVAILABLE)
     unit = plan.output.frame(plan.problem).unit
-    if plan.method.mitigation is None and not posterior:
+    if not posterior:
         frame = ErrorFrame(
             quantity=plan.output.kind + "_estimator",
             metric="variance",
@@ -1830,49 +1651,10 @@ def _binary_variance(
         metric="variance",
         unit=Unit(symbol=f"({unit.symbol})^2", dimension="custom"),
         scope=plan.problem.evidence_scope,
-        conditioning="variables are binary means times one input observable unit; coefficients are unit-scale numeric coordinates; "
-        + (
-            "product Beta posterior"
-            if posterior
-            else "first-order fitted calibration Jacobian"
-            if corrections
-            else "empirical sample-mean variance"
-        ),
+        conditioning="product Beta posterior for the binary means in the observable's input unit",
     )
-    statements = {}
-    for estimate in estimates.values():
-        value = estimate.posterior_variance if posterior else estimate.empirical_variance
-        assumptions = (
-            "selected iid likelihood/prior are unverified"
-            if posterior
-            else "sample-mean variance formula assumes iid data within this actual population",
-        )
-        if corrections:
-            assumptions += (
-                "first-order delta-method at the fitted channel; calibration transfer and fit bias remain unverified",
-            )
-        fields = dict(
-            quantity="binary_population_variance",
-            unit=frame.unit,
-            scope=frame.scope,
-            assumptions=assumptions,
-        )
-        if value is None:
-            fields.update(
-                availability="unknown", reason="selected population variance is unavailable"
-            )
-        else:
-            from nwqlib.core.records import Float64
+    from nwqlib.core.records import Float64
 
-            fields.update(
-                availability="concrete",
-                value=Float64(value=value) if posterior else value,
-                evidence=Evidence(kind="numerical_estimate", source=BINARY_SOURCE),
-            )
-        fact = Fact(**fields)
-        statements[estimate.population.content_id] = FramedFact(frame=frame, bindings=(), fact=fact)
-    # Use data identity to express shared calibration dependence. Multiplying
-    # the fitted Jacobian by each Pauli coefficient preserves that covariance.
     coefficients = {
         term.label: _output_value(term.coefficient, plan.reconstruction)
         for term in plan.reconstruction.terms
@@ -1880,41 +1662,29 @@ def _binary_variance(
     if any(value is None for value in coefficients.values()):
         return kind, None, "physical coefficient-weighted variance is unrepresentable"
     contributions = []
-    for index, (label, name, _) in enumerate(_science_parities(plan.reconstruction.settings)):
+    for label, name in _parities(plan.reconstruction.settings):
         estimate = estimates[name]
-        if plan.method.mitigation is None:
-            inputs = ((estimate.population.content_id, coefficients[label]),)
+        value = estimate.posterior_variance
+        fields = dict(
+            quantity="binary_population_variance",
+            unit=frame.unit,
+            scope=frame.scope,
+            assumptions=("selected iid likelihood/prior are unverified",),
+        )
+        if value is None:
+            fields.update(
+                availability="unknown", reason="selected population variance is unavailable"
+            )
         else:
-            correction = corrections[index]
-            if correction.derivatives is None:
-                return (kind, None, "selected fitted point/Jacobian is unavailable")
-            weighted = tuple(
-                (
-                    _float(
-                        exact(coefficients[label]) * exact(derivative),
-                    )
-                    for derivative in correction.derivatives
-                )
+            fields.update(
+                availability="concrete",
+                value=Float64(value=value),
+                evidence=Evidence(kind="numerical_estimate", source=BINARY_SOURCE),
             )
-            if any((value is None for value in weighted)):
-                return (
-                    kind,
-                    None,
-                    "coefficient-weighted calibration Jacobian is unrepresentable in binary64",
-                )
-            inputs = tuple(
-                zip(
-                    (correction.science_id, correction.zero_id, correction.one_id),
-                    weighted,
-                    strict=True,
-                )
-            )
-        for source_id, coefficient in inputs:
-            contributions.append(
-                EstimatorContribution(
-                    data_id=source_id, coefficient=coefficient, variance=statements[source_id]
-                )
-            )
+        contributions.append(EstimatorContribution(
+            data_id=estimate.population.content_id, coefficient=coefficients[label],
+            variance=FramedFact(frame=frame, bindings=(), fact=Fact(**fields)),
+        ))
     independence = None
     if inference.independent_populations:
         independence = IndependenceLaw(
@@ -1933,14 +1703,10 @@ def _binary_variance(
 
 
 def _analyze_measured(plan, observations, *, trace, receipts, inference):
-    """Infer each binary population, correct each science term with calibration when mitigation is set, and combine the terms into the value.
+    """Combine marginal parity estimates in the output frame.
 
-    Each stored population is inferred with infer_binary at delta/F for the
-    F predeclared populations: the L labels of grouped readout, whose
-    marginal parities share their group's shots, or every science and
-    calibration setting with mitigation. Each science term is then
-    corrected with its pivot's calibration when mitigation is selected. The
-    value is c0+sum_j c_j*point_j in the output frame. The variance, the
+    Each of the F measured labels uses delta/F. Labels of the same group
+    share shots. The value is c0+sum_j c_j*point_j. The variance, the
     linear image of the joint interval family and the sampling fact are
     separate results with their own availability. Returns the validated
     ExpectationAnalysis.
@@ -1973,42 +1739,17 @@ def _analyze_measured(plan, observations, *, trace, receipts, inference):
         )
         for population in populations
     }
-    selected, raw, intervals, corrections = ({}, {}, {}, [])
-    # Share zero/one calibration by physical readout pivot, then keep both
-    # raw and corrected science estimates for the same acquired population.
-    calibration = {
-        (item.role, item.pivot): estimates[item.name]
-        for item in plan.reconstruction.settings
-        if item.role in ("calibration_zero", "calibration_one")
-    }
+    selected, raw, intervals = {}, {}, {}
     missing = []
     reasons = []
-    for label, name, setting in _science_parities(plan.reconstruction.settings):
+    for label, name in _parities(plan.reconstruction.settings):
         estimate = estimates[name]
         raw[label] = estimate.raw_mean
         if estimate.raw_mean is None:
             missing.append(label)
-        if plan.method.mitigation is None:
-            selected[label], intervals[label] = (estimate.point, estimate.interval)
-            reasons.extend(estimate.unavailable)
-        else:
-            correction = correct_binary(
-                estimate,
-                calibration["calibration_zero", setting.pivot],
-                calibration["calibration_one", setting.pivot],
-                options=plan.method.mitigation,
-                inference=options,
-                applicability_reason=applicability,
-            )
-            corrections.append(correction)
-            selected[setting.label], intervals[setting.label] = (
-                correction.point,
-                correction.interval,
-            )
-            reasons.extend(correction.unavailable)
+        selected[label], intervals[label] = estimate.point, estimate.interval
+        reasons.extend(estimate.unavailable)
     value = _weighted_sum(plan.reconstruction.terms, selected, plan.reconstruction)
-    # Equal selected and raw means, as without mitigation when the point is
-    # the raw mean, give the same exact sum (_validate_corrections_and_value).
     raw_value = value if raw == selected else _weighted_sum(plan.reconstruction.terms, raw, plan.reconstruction)
     unavailable = (
         None
@@ -2021,7 +1762,6 @@ def _analyze_measured(plan, observations, *, trace, receipts, inference):
     variance_kind, variance, variance_unavailable = _binary_variance(
         plan,
         estimates,
-        corrections,
         histograms=histograms,
         inference=inference,
         joint_id=observation_id,
@@ -2040,7 +1780,6 @@ def _analyze_measured(plan, observations, *, trace, receipts, inference):
     statistics = ExpectationStatistics(
         inference_options_id=options.content_id,
         populations=tuple(estimates.values()),
-        corrections=tuple(corrections),
         receipt_ids=receipt_ids,
         raw_value=raw_value,
         variance_kind=variance_kind,
@@ -2085,8 +1824,7 @@ def _sampling_facts(plan, statistics, value, inference):
     quadratic form. Parities that share a group's shots refer to one
     measurement. A conditional interval of the chosen inference supplies
     the larger distance from the reported output-frame point to its
-    endpoints. Mitigated and Beta
-    analyses have no raw-count sampling fact. The requested tolerance is
+    endpoints. Beta analyses have no raw-count sampling fact. The requested tolerance is
     not substituted for the achieved radius.
 
     Each label's parity mean satisfies Hoeffding's bound at failure
@@ -2096,7 +1834,7 @@ def _sampling_facts(plan, statistics, value, inference):
     doi:10.1080/01621459.1963.10500830, Theorem 2). The fact is a numerical
     estimate, so an assessment lists it as unverified.
     """
-    if value is None or plan.method.mitigation is not None or inference.method == "beta":
+    if value is None or inference.method == "beta":
         return ()
     interval = statistics.interval
     if interval is not None and interval.status == "conditional":
@@ -2135,10 +1873,10 @@ def _sampling_facts(plan, statistics, value, inference):
             item.population.name: item.population.zeros + item.population.ones
             for item in statistics.populations
         }
-        parities = _science_parities(plan.reconstruction.settings)
+        parities = _parities(plan.reconstruction.settings)
         logarithm = log(2 * len(parities)) - log(failure)
         terms = [
-            coefficients[label] * sqrt(2 * logarithm / sizes[name]) for label, name, _ in parities
+            coefficients[label] * sqrt(2 * logarithm / sizes[name]) for label, name in parities
         ]
         try:
             radius = _output_value(nextafter(fsum(terms), float("inf")), plan.reconstruction)
@@ -2284,7 +2022,7 @@ def _analyze_estimated(plan, observations, *, trace, receipts):
 def _measured_program(problem, labels, method, shots):
     """Prepare the state, rotate to each measured basis and measure its readout qubits.
 
-    Without mitigation, the nonzero nonidentity labels are partitioned into
+    The nonzero nonidentity labels are partitioned into
     qubit-wise commuting groups by deterministic first fit in term order
     (PauliTerms.group with strategy "qwc"), with max_products as
     the running comparison budget. The Program declares one width-q
@@ -2302,32 +2040,50 @@ def _measured_program(problem, labels, method, shots):
     basis rotation or CX gate, and summing over their outcomes gives the
     support marginal. shots counts the shots of one setting, which here is
     one group, so the science workload is G*shots.
-
-    With mitigation, each nonidentity term gets its own science experiment,
-    which applies the state PREP, the label's basis rotations and CX parity
-    network, and then measures one bit on the pivot. That bit is the +/-1
-    sample that binary inference and pivot calibration use. One all-zero
-    preparation is shared, each distinct pivot gets its own one-preparation,
-    and each pivot is measured in separate zero and one calibration
-    settings. A group histogram with local measurements has
-    a different readout channel, which these pivot calibrations do not
-    describe.
     """
-    from nwqlib.blocks.selection import select_pauli_group_basis, select_pauli_parity
+    from nwqlib.blocks.selection import select_pauli_group_basis
+    from nwqlib.operators.inputs import pauli_table
     from nwqlib.core.planning import ReadoutDetails
 
     state = problem.state
     q = (state.manifest.basis.dimension - 1).bit_length()
-    grouped = method.mitigation is None
     settings, experiments, batches = [], [], []
-
-    def body(setting, children, count):
-        """Add one single-setting counts batch whose body Sequence runs children.
-
-        children allocates the registers, runs the preparation and any basis
-        or parity blocks, measures and releases the registers. The batch
-        repeats count times. setting and its Experiment are recorded.
-        """
+    registers = (Register(name="system", width=q),)
+    classical = (ClassicalValue(name="readout", dtype="bits", width=q),)
+    port = (PortMap(port="system", wire="system"),)
+    blocks = [select_preparation("state", state, choice=method.prep_choice, per_bit=False)]
+    definitions = [
+        Definition(id="allocate", node=Allocate(wire="system")),
+        Definition(id="release", node=Release(wire="system")),
+        Definition(id="measure", node=Measure(wire="system", result="readout")),
+        Definition(id="prepare_science", node=BlockCall(signature="state", ports=port)),
+    ]
+    table = pauli_table(((label, 1.0) for label in labels), num_qubits=q, max_bytes=method.max_bytes)
+    grouping = table.group(
+        strategy="qwc", max_bytes=method.max_bytes, max_comparisons=method.max_products,
+        limit_name="ExpectationMethod.max_products",
+    )
+    for index, members in enumerate(grouping.groups):
+        members = tuple(labels[member] for member in members)
+        # A QWC group has at most one nonidentity axis on each qubit.
+        axes = ["I"] * q
+        for label in members:
+            for bit, axis in enumerate(reversed(label)):
+                if axis != "I":
+                    axes[bit] = axis
+        basis = "".join(reversed(axes))
+        # One selected basis block per group. First fit gives each group a
+        # distinct accumulated basis.
+        signature = f"basis_{index}"
+        blocks.append(select_pauli_group_basis(signature, basis, basis=state.manifest.basis))
+        definitions.append(Definition(id=signature, node=BlockCall(signature=signature, ports=port)))
+        setting = ExpectationSetting(
+            name=f"group_{index}",
+            labels=members,
+            basis=basis,
+            qubits=tuple(bit for bit in range(q) if axes[bit] != "I"),
+        )
+        children = ("allocate", "prepare_science", signature, "measure", "release")
         name = setting.name
         definitions.append(Definition(id="body_" + name, node=Sequence(children=children)))
         batch = "batch_" + name
@@ -2341,7 +2097,7 @@ def _measured_program(problem, labels, method, shots):
                 node=MeasurementBatch(
                     body="body_" + name,
                     settings=(Setting(label=name, metadata=metadata),),
-                    repetitions=count,
+                    repetitions=shots,
                     observation_kind="counts",
                 ),
             )
@@ -2349,94 +2105,6 @@ def _measured_program(problem, labels, method, shots):
         batches.append(batch)
         settings.append(setting)
         experiments.append(Experiment(name=name, batch=batch, setting_index=0, readout=ReadoutDetails()))
-
-    if grouped:
-        from nwqlib.operators.inputs import pauli_table
-
-        registers = (Register(name="system", width=q),)
-        classical = (ClassicalValue(name="readout", dtype="bits", width=q),)
-        port = (PortMap(port="system", wire="system"),)
-        blocks = [select_preparation("state", state, choice=method.prep_choice, per_bit=False)]
-        definitions = [
-            Definition(id="allocate", node=Allocate(wire="system")),
-            Definition(id="release", node=Release(wire="system")),
-            Definition(id="measure", node=Measure(wire="system", result="readout")),
-            Definition(id="prepare_science", node=BlockCall(signature="state", ports=port)),
-        ]
-        table = pauli_table(((label, 1.0) for label in labels), num_qubits=q, max_bytes=method.max_bytes)
-        grouping = table.group(
-            strategy="qwc", max_bytes=method.max_bytes, max_comparisons=method.max_products,
-            limit_name="ExpectationMethod.max_products",
-        )
-        for index, members in enumerate(grouping.groups):
-            members = tuple(labels[member] for member in members)
-            # A QWC group has at most one nonidentity axis on each qubit.
-            axes = ["I"] * q
-            for label in members:
-                for bit, axis in enumerate(reversed(label)):
-                    if axis != "I":
-                        axes[bit] = axis
-            basis = "".join(reversed(axes))
-            # One selected basis block per group. First fit gives each group a
-            # distinct accumulated basis.
-            signature = f"basis_{index}"
-            blocks.append(select_pauli_group_basis(signature, basis, basis=state.manifest.basis))
-            definitions.append(Definition(id=signature, node=BlockCall(signature=signature, ports=port)))
-            setting = ExpectationSetting(
-                name=f"group_{index}",
-                role="group",
-                labels=members,
-                basis=basis,
-                qubits=tuple(bit for bit in range(q) if axes[bit] != "I"),
-            )
-            body(setting, ("allocate", "prepare_science", signature, "measure", "release"), shots)
-    else:
-        registers = tuple(Register(name=f"bit_{bit}", width=1) for bit in range(q))
-        classical = (ClassicalValue(name="readout", dtype="bits", width=1),)
-        allocate = tuple(f"allocate_{bit}" for bit in range(q))
-        release = tuple(f"release_{bit}" for bit in range(q))
-        definitions = [Definition(id=name, node=Allocate(wire=f"bit_{bit}")) for bit, name in enumerate(allocate)]
-        definitions += [Definition(id=name, node=Release(wire=f"bit_{bit}")) for bit, name in enumerate(release)]
-        ports = tuple(PortMap(port=f"system_{bit}", wire=f"bit_{bit}") for bit in range(q))
-        blocks = [select_preparation("state", state, choice=method.prep_choice, per_bit=True)]
-        definitions.append(Definition(id="prepare_science", node=BlockCall(signature="state", ports=ports)))
-
-        def pivot_body(setting, calls, count):
-            """Add a batch that runs calls and measures the setting's pivot into readout."""
-            measure = "measure_" + setting.name
-            definitions.append(Definition(id=measure, node=Measure(wire=f"bit_{setting.pivot}", result="readout")))
-            body(setting, (*allocate, *calls, measure, *release), count)
-
-        pivots = tuple(
-            sorted({max(bit for bit, axis in enumerate(reversed(label)) if axis != "I") for label in labels})
-        )
-        for index, label in enumerate(labels):
-            name = f"parity_{index}"
-            parity = select_pauli_parity(name, label, basis=state.manifest.basis)
-            blocks.append(parity)
-            definitions.append(Definition(id=name, node=BlockCall(signature=name, ports=ports)))
-            pivot = max(bit for bit, axis in enumerate(reversed(label)) if axis != "I")
-            setting = ExpectationSetting(name=f"science_{index}", role="science", pivot=pivot, label=label)
-            pivot_body(setting, ("prepare_science", name), shots)
-        # Use a common zero preparation and a separate one preparation per pivot.
-        # Each pivot still acquires its own zero and one calibration populations.
-        for pivot in (None, *pivots):
-            state = ingest_occupation(tuple(int(bit == pivot) for bit in range(q)), num_qubits=q)
-            name = "calibration_zero" if pivot is None else f"calibration_one_{pivot}"
-            blocks.append(select_preparation(name, state, per_bit=True))
-            definitions.append(Definition(id="prepare_" + name, node=BlockCall(signature=name, ports=ports)))
-        for pivot in pivots:
-            calibration_shots = method.mitigation.calibration_shots
-            pivot_body(
-                ExpectationSetting(name=f"zero_{pivot}", role="calibration_zero", pivot=pivot),
-                ("prepare_calibration_zero",),
-                calibration_shots,
-            )
-            pivot_body(
-                ExpectationSetting(name=f"one_{pivot}", role="calibration_one", pivot=pivot),
-                (f"prepare_calibration_one_{pivot}",),
-                calibration_shots,
-            )
     definitions.append(Definition(id="root", node=Sequence(children=tuple(batches))))
     return (
         Program(
@@ -2546,8 +2214,6 @@ class ExpectationMethod(Method):
     - `shots=n`: one circuit per qubit-wise commuting group, n shots each,
       with `inference` applied to each term's parity. The uncertainty
       includes the covariance of terms in one group.
-    - `shots=n` with `mitigation`: one parity circuit per non-identity term,
-      plus calibration circuits for each pivot qubit.
     - `estimate_precision`: one provider estimate of the whole weighted sum.
     - `execution="classical"`: a matrix-vector product with the observable
       in its input format and original dimension.
@@ -2575,16 +2241,10 @@ class ExpectationMethod(Method):
         inference: Default `BinaryInferenceOptions()`, empirical points
             without an interval. How measured counts become estimates and
             intervals. Any other choice needs positive shots.
-        mitigation: Default `None`, no calibration. A
-            `BinaryReadoutMitigation` measures one parity circuit per
-            non-identity term instead of one circuit per commuting group and
-            adds its calibration circuits. It needs positive shots and
-            excludes Beta inference.
         estimate_precision: Default `None`. Positive precision requested from
             a provider Estimator for the whole weighted sum, in the units of
-            the observable's coefficients. It excludes positive shots, a
-            non-default `inference` and `mitigation`, and it does not set a
-            shot count.
+            the observable's coefficients. It excludes positive shots and
+            non-default `inference`. The provider chooses the shot count.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the known bytes of the operator, the state and the
             classical workspace.
@@ -2596,8 +2256,7 @@ class ExpectationMethod(Method):
 
     Raises:
         ValueError: If `estimate_precision` is combined with a non-default
-            `inference` or with `mitigation`, or if `mitigation` is combined
-            with Beta inference.
+            `inference`.
 
     Examples:
         For the state `psi = (3, 4)` and `O = Z`, the quadratic form is
@@ -2618,9 +2277,10 @@ class ExpectationMethod(Method):
 
     schema_version: Literal[3] = 3
     result_type: ClassVar[type[Result]] = ExpectationAnalysis
+    _independent_points: ClassVar[bool] = True
+    _additional_counts: ClassVar[bool] = True
     prep_choice: Literal["native", "hzh"] = "native"
     inference: BinaryInferenceOptions = BinaryInferenceOptions()
-    mitigation: BinaryReadoutMitigation | None = None
     estimate_precision: Annotated[Real, Field(gt=0)] | None = None
     max_bytes: PositiveInt | None = None
     max_products: PositiveInt | None = None
@@ -2629,12 +2289,8 @@ class ExpectationMethod(Method):
 
     @model_validator(mode="after")
     def _configuration(self):
-        if self.estimate_precision is not None and (
-            self.inference != BinaryInferenceOptions() or self.mitigation is not None
-        ):
-            raise ValueError("provider estimation excludes direct binary inference and calibration")
-        if self.mitigation is not None and self.inference.method == "beta":
-            raise ValueError("binary readout mitigation has no selected Beta posterior model")
+        if self.estimate_precision is not None and self.inference != BinaryInferenceOptions():
+            raise ValueError("provider estimation excludes direct binary inference")
         return self
 
     def sampling_shots(self, problem, *, output, accuracy, execution, shots):
@@ -2654,7 +2310,7 @@ class ExpectationMethod(Method):
         union bound over terms permits their parities to be correlated
         within a shot. A quadratic form uses `s*C`, with s the squared norm
         of the state. This choice supports raw quantum counts without
-        mitigation, Beta inference or a provider estimate, and it conflicts
+        Beta inference or a provider estimate, and it conflicts
         with an explicit shot count.
 
         For fixed counts, Hoeffding's inequality (Hoeffding (1963),
@@ -2683,7 +2339,7 @@ class ExpectationMethod(Method):
 
         Raises:
             ApplicabilityError: If `accuracy` is not an absolute sampling
-                tolerance, if execution is classical, or if mitigation, Beta
+                tolerance, if execution is classical, or if Beta
                 inference or a provider estimate is chosen.
             ValueError: If `shots` is also given, or if the count, or the
                 declared physical scale of a quadratic form's state, needs
@@ -2696,11 +2352,10 @@ class ExpectationMethod(Method):
             or accuracy.relative_tolerance is not None
             or execution != "quantum"
             or self.estimate_precision is not None
-            or self.mitigation is not None
             or self.inference.method == "beta"
         ):
             raise ApplicabilityError(
-                "sampling accuracy supports only absolute finite-Pauli raw counts without mitigation"
+                "sampling accuracy supports only absolute finite-Pauli raw counts"
             )
         if shots is not None:
             raise ValueError(
@@ -2758,33 +2413,27 @@ class ExpectationMethod(Method):
         return shots
 
     def before_submit(self, plan, prepared, *, run):
-        """Reject a fixed sampling stream already known to the Run when the shots were chosen for an accuracy target."""
-        if plan.selection_accuracy is None:
-            return
-        run.admit_count_preparations(prepared, require_all=True)
+        """Check that the chosen sampling accuracy can use these preparations."""
+        if plan.selection_accuracy is not None:
+            run.admit_count_preparations(prepared, require_all=True)
 
     def plan(self, problem, *, output, execution, shots, rng, accuracy=None):
-        """Choose exact readout, measured group or parity counts, or a provider estimate
-        for the normalized observable.
-        """
+        """Choose exact readout, measured group counts or a provider estimate."""
         if execution == "classical":
             if (
                 shots is not None
-                or self.mitigation is not None
                 or self.estimate_precision is not None
                 or self.inference != BinaryInferenceOptions()
                 or accuracy is not None
             ):
                 raise ValueError(
-                    "classical expectation excludes shots, binary inference, mitigation and provider precision"
+                    "classical expectation excludes shots, binary inference and provider precision"
                 )
             return self._plan_classical(problem, output, rng)
         if self.estimate_precision is not None and shots is not None:
             raise ValueError("provider estimates cannot honor an explicit raw shot count")
-        if shots is None and (
-            self.inference != BinaryInferenceOptions() or self.mitigation is not None
-        ):
-            raise ValueError("binary inference and calibration require selected positive shots")
+        if shots is None and self.inference != BinaryInferenceOptions():
+            raise ValueError("binary inference requires positive shots")
         terms = _terms(problem, output)
         if accuracy is not None:
             selected = self.sampling_shots(
@@ -2846,9 +2495,7 @@ class ExpectationMethod(Method):
         construction = SelectedConstruction(
             program=program, selections=tuple(block.record for block in blocks)
         )
-        model = _error_model(
-            problem, output, construction, mitigated=bool(settings and self.mitigation is not None)
-        )
+        model = _error_model(problem, output, construction)
         return Plan(
             problem=problem,
             method=self,
@@ -2871,7 +2518,7 @@ class ExpectationMethod(Method):
                 if accuracy is None
                 else (
                     "sampling design assumes independent stationary raw counts within each setting",
-                    "the selected sampling criterion excludes native, preparation, physical-model and calibration bias",
+                    "the selected sampling criterion excludes native, preparation and physical-model bias",
                     "resolved PCG64 seeds do not establish statistical independence",
                 )
             ),
@@ -3062,7 +2709,8 @@ class ExpectationMethod(Method):
             unavailable=None
             if value is not None
             else "classical physical observable is unrepresentable",
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=value is not None,
+                                         random_draws=False),
         )
         return result
 
@@ -3074,8 +2722,6 @@ class ExpectationMethod(Method):
         inference = settings.get("inference", self.inference)
         if not isinstance(inference, BinaryInferenceOptions):
             raise TypeError("inference must be BinaryInferenceOptions")
-        if self.mitigation is not None and inference.method == "beta":
-            raise ValueError("binary mitigation has no Beta posterior model")
         if "inference" in settings and not plan.reconstruction.settings:
             raise ValueError("binary inference requires existing measured counts")
         if (
@@ -3111,7 +2757,8 @@ class ExpectationMethod(Method):
             unavailable="physical weighted sum is unrepresentable"
             if value is None and not missing
             else None,
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=value is not None,
+                                         random_draws=False),
         )
         return result
 

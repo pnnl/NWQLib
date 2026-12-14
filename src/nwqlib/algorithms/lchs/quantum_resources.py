@@ -112,13 +112,13 @@ def resource_breakdown(plan, *, basis="cx"):
     context=ResourceContext(basis=basis))` gives the totals.
 
     Raises:
-        ValueError: For a Plan that is not a quantum LCHS Plan, or a body
-            node other than those above.
+        ValueError: For a Plan that is not a quantum Plan of LCHS or a
+            subclass of it, or a body node other than those above.
     """
     from nwqlib.core.planning import Plan
     from nwqlib.ir import Allocate, BlockCall, Measure, MeasurementBatch, Release, Repeat, Reset, Sequence
     from .method import LCHS
-    if type(plan) is not Plan or type(plan.method) is not LCHS or plan.execution != "quantum":
+    if type(plan) is not Plan or not isinstance(plan.method, LCHS) or plan.execution != "quantum":
         raise ValueError("resource_breakdown requires a quantum LCHS Plan")
     program = plan.construction.program
     nodes = {item.id: item.node for item in program.definitions}

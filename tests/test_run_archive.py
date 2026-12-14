@@ -1,20 +1,143 @@
 """Actual scientific cache snapshots and pending Run copies; no replanning."""
 
 
+from typing import ClassVar
+
 import numpy as np
 import pytest
 import sympy as sp
 
 import nwqlib
 from nwqlib._prepared_execution import Run
+from nwqlib.algorithms import LCHS, QLS, QSCI, Lanczos
 from nwqlib.algorithms.gcim import ADAPT
+from nwqlib.algorithms.lanczos import LanczosResult
 from nwqlib.algorithms.qhd import QHD
 from nwqlib.algorithms.qpe import QCELS
 from nwqlib.operators import ingest_pauli
-from nwqlib.problems import Eigenproblem, Optimization
+from nwqlib.problems import Eigenproblem, LinearDynamics, LinearSystem, Optimization
 from test_run_lifecycle import CountsMethod, InjectedBackend, selected
 from test_run_lifecycle import clear_backend as clear_backend
 from test_saved_evidence import supplied_qhd as supplied_qhd
+
+
+@pytest.mark.parametrize("durable", (False, True), ids=("save-after-extra", "run-folder"))
+def test_additional_counts_extend_only_the_selected_analysis(tmp_path, durable):
+    """A one-dimensional projected Z problem measures 300 pilot shots and 900 main shots.
+
+    The main mean is the signed count divided by the total shots. A further 100 shots enter a new
+    mean with denominator 1000, while the pilot decision and the original Result stay unchanged.
+    """
+    from nwqlib.algorithms.gcim import FixedGCIM, PencilSampling
+    from nwqlib.execution import ExecutionLimits
+
+    def mean(*chunks):
+        counts = [item for chunk in chunks for item in chunk.values]
+        # The left bit is the system. The other bit is the ancilla of the diagonal measurement.
+        return sum(item.count if item.bits[0] == "0" else -item.count for item in counts) / sum(
+            item.count for item in counts)
+
+    folder = tmp_path / "run"
+    plan = nwqlib.plan(Eigenproblem(A=ingest_pauli([("Z", 1.)], num_qubits=1)),
+        method=FixedGCIM(basis=([1., 1.],), sampling=PencilSampling(total_shots=1200, pilot_fraction=.25)), seed=7)
+    with Run(plan, directory=folder if durable else None, progress=False,
+             limits=ExecutionLimits(max_total_shots=1299)) as run:
+        base = run.wait()
+        pilot, main = base.data.observations.chunks
+        assert (pilot.returned_shots, main.returned_shots) == (300, 900)
+        with pytest.raises(ValueError, match="main-stage"):
+            run.measure_extra(pilot, shots=50)
+        with pytest.raises(ValueError, match="1300 needed"):
+            run.measure_extra(main, shots=100)
+        assert (run.trace.preparations, run.trace.jobs) == (2, 2)
+        run.extend_limits(max_total_shots=1400)
+        first = run.measure_extra(main, shots=100)
+        combined = run.analyze(additional=[first, first, main])
+        assert combined.data.observations.chunks == (pilot, main, first)
+        assert [e.shots for e in combined.data.trace.events] == [300, 900, 100]
+        assert combined.shot_allocation == base.shot_allocation
+        # The printout keeps the allocation decided after the pilot and counts the 900 + 100 main shots used.
+        assert "900 main shots allocated, 1000 returned main shots analyzed" in str(combined)
+        # Each normalized mean and the weighted sum round once at unit scale.
+        assert combined.eigenvalue == pytest.approx(mean(main, first), abs=1e-15, rel=0)
+        assert run.wait() is base and run.trace.jobs == 3
+        combined.save(tmp_path / "combined")
+        if not durable:
+            run.save(folder)
+    saved = nwqlib.load_result(tmp_path / "combined")
+    assert saved.analyze().eigenvalue == combined.eigenvalue
+    assert saved.data.observations == combined.data.observations
+    with nwqlib.load_run(folder, progress=False) as run:
+        assert run.wait().data.trace == base.data.trace
+        assert run.result.data.receipts == base.data.receipts
+        assert run.result.analyze().eigenvalue == base.eigenvalue
+        assert run.analyze(additional=[first]).eigenvalue == combined.eigenvalue
+        second = run.measure_extra(main, shots=100)
+        other = run.analyze(additional=[second])
+        assert other.data.observations.chunks == (pilot, main, second)
+        assert other.eigenvalue == pytest.approx(mean(main, second), abs=1e-15, rel=0)
+        assert [e.shots for e in other.data.trace.events] == [300, 900, 100, 100]
+        # The unselected first measurement was paid for but is not among the shots analyzed.
+        assert "1000 returned main shots analyzed" in str(other)
+        assert len({r.counts_sampling.seed for r in other.data.receipts}) == 4
+    with nwqlib.load_run(folder, progress=False) as run:
+        assert run.result.data.trace == base.data.trace and run.trace.jobs == 4
+        assert run.analyze(additional=[second, first]).data.observations.chunks == (pilot, main, first, second)
+
+
+def test_fixed_setting_repeats_its_request_and_requires_this_runs_records(tmp_path):
+    """Each measurement of Z on |0> returns 64 zero bits, even when two histograms coincide.
+
+    After the Result no data are collected, so the completed extra measurement's circuit can be released, and an
+    analysis that selects it reads its saved data.
+    """
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import prepare_experiment, submit_experiment
+
+    plan = nwqlib.plan(nwqlib.Expectation(state=[1., 0.], observable=ingest_pauli(
+        [("Z", 1.)], num_qubits=1)), method=ExpectationMethod(), shots=64, seed=7)
+    with Run(plan, directory=tmp_path / "run", progress=False) as run, Run(plan, progress=False) as another:
+        foreign, = another.wait().data.observations.chunks
+        source, = run.wait().data.observations.chunks
+        with pytest.raises(ValueError, match="completed acquisition"):
+            run.measure_extra(foreign)
+        with pytest.raises(ValueError, match="completed acquisition"):
+            run.analyze(additional=[foreign])
+        with pytest.raises(ValueError, match="64 shots"):
+            run.measure_extra(source, shots=32)
+        with pytest.raises(ValueError, match="already has a Result"):
+            prepare_experiment(plan.resolve(source.experiment), run=run)
+        assert (run.trace.preparations, run.trace.jobs) == (1, 1)
+        extra = run.measure_extra(source)
+        assert extra.returned_shots == 64 and run.trace.jobs == 2
+        both = run.analyze(additional=[extra])
+        assert both.data.observations.chunks == (source, extra)
+        assert both.statistics.populations[0].population.zeros == 128
+        assert run.result.statistics.populations[0].population.zeros == 64
+        assert extra.prepared_id in run.release_native()["released"]
+        assert run.analyze(additional=[extra]).statistics == both.statistics
+    with Run(plan, progress=False) as run:
+        point = plan.resolve(source.experiment)
+        earlier = submit_experiment(prepare_experiment(point, run=run), run=run, collect=True)
+        selected = submit_experiment(prepare_experiment(point, run=run), run=run, collect=True)
+        run.collect(selected, primary=True)
+        assert run.wait().data.observations.chunks == (selected,)
+        assert run.analyze(additional=[earlier]).data.observations.chunks == (earlier, selected)
+        assert run.result.data.trace.jobs == run.trace.jobs == 2
+
+
+def test_lanczos_with_fixed_shots_repeats_the_selected_degree():
+    """Scalar shots fix the size of each moment measurement even though the circuit binds a stage."""
+    plan = nwqlib.plan(Eigenproblem(A=ingest_pauli([("Z", 1.), ("X", .1)], num_qubits=1)),
+                       method=Lanczos(initial_state=[1., 1.], krylov_dimension=2), shots=64, seed=7)
+    with Run(plan, progress=False) as run:
+        base = run.wait()
+        source = next(chunk for chunk in base.data.observations.chunks if chunk.experiment == "moment_1")
+        with pytest.raises(ValueError, match="64 shots"):
+            run.measure_extra(source, shots=32)
+        extra = run.measure_extra(source)
+        pooled = run.analyze(additional=[extra])
+        assert dict(pooled.statistics)[1].shots == 128 and run.trace.jobs == base.data.trace.jobs + 1
 
 
 def classical_plan(family):
@@ -355,43 +478,6 @@ def test_exact_adapt_resumes_reused_native_readout_without_replaying_acquisition
         assert again.value_basis == result.value_basis
 
 
-def test_adapt_checks_the_final_stage_analysis_on_the_basis_that_growth_ends_with(tmp_path, monkeypatch):
-    """Planning checks only the 4m* shot floor, and the stage analysis is checked when growth stops.
-
-    Planning never evaluates the grouped-pass law of a stage, since the final basis is not known yet.
-    The two-qubit run ends on b = 4 states with m = b(b+1)G/2 settings. When its growth stops, the
-    physical memory falls below the analysis of one stage on that basis, and the Run refuses before its
-    first pilot circuit, naming the stage, the basis and the memory. The reopened folder holds the
-    growth and nothing more.
-    """
-    from nwqlib import _limits
-    from nwqlib.algorithms.gcim import PencilSampling
-    from nwqlib.algorithms.gcim import adapt, pencil_workflow
-
-    def unexpected(*args, **kwargs):
-        raise AssertionError("planning evaluated a final-stage analysis")
-
-    with monkeypatch.context() as planning:
-        planning.setattr(adapt, "grouped_pass_requirements", unexpected)
-        sampled = _two_qubit_adapt("quantum", 2, shots=64, sampling=PencilSampling(total_shots=480, pilot_fraction=.25))
-    real = _limits.physical_memory_bytes
-    folder = tmp_path / "run"
-    with Run(sampled, directory=folder) as run:
-        monkeypatch.setattr(_limits, "physical_memory_bytes",
-                            lambda: 1000 if (run.checkpoint_state or {}).get("phase") == "final" else real())
-        monkeypatch.setattr(pencil_workflow, "prepare_experiment",
-                            lambda *args, **kwargs: pytest.fail("a pilot circuit was prepared"))
-        with pytest.raises(ValueError, match=r"final PencilSampling stage of at most \d+ shots on the final basis "
-                                             r"of 4 states needs about \d+ bytes, exceeding the physical memory "
-                                             r"\(1000 bytes\)\. The stages were refused before their first circuit"):
-            run.wait()
-        growth = run.trace.jobs
-        assert growth > 0 and run.checkpoint_state["phase"] == "final"
-    monkeypatch.setattr(_limits, "physical_memory_bytes", real)
-    with nwqlib.load_run(folder) as restored:
-        assert restored.trace.jobs == growth == len(restored.observations.chunks)
-
-
 def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkeypatch):
     """An interrupted grouped sampled ADAPT run resumes to the counts, moments and exposure of an uninterrupted one.
 
@@ -421,6 +507,7 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
     run.resume(reanalyze=True), which measures nothing again.
     """
     from nwqlib.algorithms.gcim import PencilSampling
+    import nwqlib._prepared_execution as shared
     from nwqlib.algorithms.gcim import adapt_acquisition as acquisition, pencil_workflow
     from nwqlib.execution import ExecutionLimits
 
@@ -469,7 +556,7 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
             jobs + 2 * m, shots + 8 * m)
         jobs, shots = reference.trace.jobs, sum(event.shots for event in reference.trace.events)
         counts = {c.realization_id: c.values for c in reference.observations.chunks}
-    stage_submit, staged = pencil_workflow.submit_experiment, 0
+    stage_submit, staged = shared.submit_experiment, 0
 
     def stopped(*args, **kwargs):
         nonlocal staged
@@ -481,12 +568,14 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
     path = tmp_path / "adapt-sampled"
     with Run(sampled, directory=path) as run:
         with monkeypatch.context() as patch:
-            patch.setattr(pencil_workflow, "submit_experiment", stopped)
+            patch.setattr(shared, "submit_experiment", stopped)
             with pytest.raises(RuntimeError, match="inside the main stage"):
                 run.resume()
         final = run.checkpoint_state["final"]
         prefix = tuple(chunk.content_id for chunk in run.observations.chunks)
-    assert (final["stage"], final["index"], len(prefix)) == (1, 3, jobs - m + 3)
+        measured = sum(item.attempt is not None for key, item in run._state["workflow_items"].items()
+                       if key.startswith("adapt_final:main:"))
+    assert (final["stage"], measured, len(prefix)) == (1, 3, jobs - m + 3)
 
     with nwqlib.load_run(path, backend=backend) as restored:
         result = restored.wait()
@@ -515,7 +604,7 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
                 return chunk
 
             with monkeypatch.context() as patch:
-                patch.setattr(pencil_workflow, "submit_experiment", cancelling)
+                patch.setattr(shared, "submit_experiment", cancelling)
                 cancelled = run.wait()
         stages = [stage(c) for c in cancelled.data.observations.chunks]
         assert (cancelled.stop_reason, stages.count(0), stages.count(1)) == ("cancelled", pilot, main)
@@ -525,13 +614,12 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
         assert {moment.contribution_id for moment in cancelled.group_moments} <= growth
         assert cancelled.eigenvalue == cancelled.history[-1].energy
 
-    # Every unit of growth needs room for its own shots and all B = 8m shots of the stages, so a cap one
-    # shot short of the whole run refuses during growth, with B still free, before any stage starts.
+    # One shot short of the selected final budget stops after growth and before the pilot.
     with Run(sampled, limits=ExecutionLimits(max_total_shots=np.int64(shots - 1))) as run:
-        with pytest.raises(ValueError, match=rf"max_total_shots.* include the {8 * m} total_shots"):
+        with pytest.raises(ValueError, match="max_total_shots"):
             run.resume()
         spent = sum(event.shots for event in run.trace.events)
-        assert run.trace.jobs < jobs - 2 * m and spent + 8 * m <= shots - 1
+        assert run.trace.jobs == jobs - 2 * m and spent + 8 * m == shots
         run.extend_limits(max_total_shots=np.int64(shots))
         assert run.wait().eigenvalue == uninterrupted.eigenvalue
 
@@ -562,6 +650,132 @@ def test_grouped_adapt_resume_keeps_its_population_and_exposure(tmp_path, monkey
                                                                   uninterrupted.eigenvalue)
             (entry,) = run.checkpoint_state["analysis_retries"]
             assert entry["stage"] == retry
+
+
+class _LanczosAtStrongCutoff(Lanczos):
+    """A Lanczos subclass whose analyze only changes the default overlap cutoff to 0.95, as a Method author may write."""
+
+    def analyze(self, plan, data, *, settings):
+        return super().analyze(plan, data, settings={"overlap_cutoff": .95, **settings})
+
+
+class _LabelledLanczosResult(LanczosResult):
+    """A Lanczos Result with one field of its own."""
+
+    sample_label: str
+
+
+class _LanczosWithOwnResult(Lanczos):
+    """A Lanczos subclass that declares its own Result class in `result_type`, as the extension protocol allows."""
+
+    result_type: ClassVar[type] = _LabelledLanczosResult
+
+    def analyze(self, plan, data, *, settings):
+        basic = super().analyze(plan, data, settings=settings)
+        return _LabelledLanczosResult(**basic.model_dump(exclude_computed_fields=True), sample_label="group A")
+
+
+class _QSCISubclass(QSCI):
+    """A QSCI subclass that overrides nothing."""
+
+
+class _ADAPTAtStrongCutoff(ADAPT):
+    """An ADAPT subclass whose analyze only changes the default overlap cutoff to 0.95, as a Method author may write."""
+
+    def analyze(self, plan, data, *, settings):
+        return super().analyze(plan, data, settings={"overlap_cutoff": .95, **settings})
+
+
+class _LCHSSubclass(LCHS):
+    """An LCHS subclass that overrides nothing."""
+
+
+class _QHDSubclass(QHD):
+    """A QHD subclass that overrides nothing."""
+
+
+class _QLSSubclass(QLS):
+    """A QLS subclass that overrides nothing."""
+
+
+def _subclass_plan(family):
+    """A small Plan of ``family`` with the subclass above, as each guide's first example plans it."""
+    from nwqlib.algorithms.gcim import PencilSampling
+    from nwqlib.algorithms.lanczos import SensitivitySampling
+    from test_qsci_workflow import _hubbard
+
+    x = sp.Symbol("x", real=True)
+    problem, method, shots = {
+        "lanczos": (Eigenproblem(A=ingest_pauli((("Z", 1.), ("X", .1)), num_qubits=1)),
+                    _LanczosAtStrongCutoff(initial_state=[2**-.5] * 2, krylov_dimension=2,
+                                           sampling=SensitivitySampling(total_shots=1400, pilot_fraction=.2)), None),
+        "lanczos_result": (Eigenproblem(A=ingest_pauli((("Z", 1.), ("X", .1)), num_qubits=1)),
+                           _LanczosWithOwnResult(initial_state=[2**-.5] * 2, krylov_dimension=2,
+                                                 sampling=SensitivitySampling(total_shots=1400, pilot_fraction=.2)),
+                           None),
+        "qsci": (_hubbard(), _QSCISubclass(reference=(0, 2), optimize_orbitals=False), 64),
+        "adapt": (Eigenproblem(A=[[1., 0.], [0., -1.]]),
+                  _ADAPTAtStrongCutoff(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),),
+                                       max_iterations=1, sampling=PencilSampling(total_shots=800, pilot_fraction=.25)),
+                  128),
+        "lchs": (LinearDynamics(A=[[.4, .15], [.05, .25]], initial_state=[.6, .8], time=.5), _LCHSSubclass(), None),
+        "qhd": (Optimization(objective=(x - sp.Rational(1, 5))**2, variables=(x,), bounds=((-1., 1.),)),
+                _QHDSubclass(), 64),
+        "qls": (LinearSystem(A=[[1., .2], [.2, .7]], b=[1., 0.]), _QLSSubclass(), None),
+    }[family]
+    return nwqlib.plan(problem, method=method, shots=shots, seed=7)
+
+
+@pytest.mark.parametrize("family", ["lanczos", "lanczos_result", "qsci", "adapt", "lchs", "qhd", "qls"])
+def test_a_subclass_of_a_built_in_method_reopens_its_prepared_run_and_its_result(family, tmp_path):
+    """A subclass of a built-in Method reopens a Run that was only prepared, finishes it and reloads its Result.
+
+    The Run is prepared, closed before any measurement and reopened with the
+    subclass, which loading rebuilds, so the reopened Plan is the selected
+    one. The finished Result saves and loads with the subclass, and the
+    finished Run reopens with the same Result. A reanalysis of the loaded
+    Result gives the same scientific fields, which only its origin and
+    content hash can change. A Lanczos subclass that declares its own Result
+    class with an added field gets that class and field from the two-stage
+    run, from the reopened Run and from the loaded Result. The Lanczos and ADAPT
+    subclasses analyze at the overlap cutoff 0.95, which keeps one of the
+    two directions of this input where the Method's own default keeps both:
+    two Krylov directions, or the two states of the main-stage ADAPT pencil.
+    The Run's first Result already reports at 0.95. A reanalysis at 1e-6
+    keeps both, and a further reanalysis without settings returns to the
+    subclass's single direction. ADAPT's decisions, made at the Plan's
+    cutoff, stay in its history unchanged.
+    """
+    chosen = _subclass_plan(family)
+    method = type(chosen.method)
+    with nwqlib.prepare(chosen, directory=tmp_path / "run", progress=False).run as run:
+        assert not run.trace.events
+    with nwqlib.load_run(tmp_path / "run", method=method, progress=False) as run:
+        assert type(run.plan.method) is method and run.plan.content_id == chosen.content_id
+        result = run.wait()
+    with nwqlib.load_run(tmp_path / "run", method=method, progress=False) as run:
+        assert type(run.result) is type(result) and run.result.content_id == result.content_id
+    loaded = nwqlib.load_result(result.save(tmp_path / "result"), method=method)
+    assert type(loaded.plan.method) is method and loaded.content_id == result.content_id
+    if family == "lanczos_result":
+        assert type(result) is type(loaded) is _LabelledLanczosResult
+        assert result.sample_label == loaded.sample_label == "group A"
+
+    def science(item):
+        return {name: value for name, value in item.model_dump(mode="json").items()
+                if name not in ("origin", "content_id")}
+
+    assert science(loaded.analyze()) == science(result)
+    if family in ("lanczos", "adapt"):
+        both = loaded.analyze(overlap_cutoff=1e-6)
+
+        def rank(item):
+            return item.kept_rank if family == "lanczos" else item.pencil.kept_rank
+
+        assert (rank(result), rank(both)) == (1, 2)
+        assert science(both.analyze()) == science(result)
+        if family == "adapt":
+            assert both.history == result.history and result.history[-1].kept_rank == 2
 
 
 @pytest.mark.parametrize("kind", ["amplitudes", "probabilities", "pauli_expectation"])

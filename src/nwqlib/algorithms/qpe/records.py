@@ -82,17 +82,19 @@ class QPEQuery(Record):
     ``multiplicity`` records how many random SPE or RFE draws share this
     query. QCELS and RWPE queries have multiplicity one. An exact query is
     evaluated once. With counts, each SPE or RFE query contributes its mean
-    over the shots returned, weighted by its draw multiplicity. At least one
-    valid shot is required for every count query. Under outcome-independent
-    sampling with stationary independent shots, the expected weighted
-    contribution is the multiplicity times the query signal, and its shot
-    variance scales as the square of the multiplicity divided by the number
-    of received shots. The Result records the requested and received shots
-    and whether every query received its requested shots. Sampling bounds use
-    those shot numbers and keep the uncertainty from drawing Fourier powers
-    separate. When every query receives its requested shots, the pooled data
-    have the distribution of separate draws measured with equal shots. A
-    query that returns fewer shots has a different shot-noise distribution.
+    over the shots returned by its count tables, weighted by its draw
+    multiplicity. At least one valid shot is required for every count
+    table. Under outcome-independent sampling and selection with stationary
+    independent shots, the expected weighted contribution is the
+    multiplicity times the query signal, and its shot variance scales as the
+    square of the multiplicity divided by the number of received shots. The
+    Result records each query's planned shots, the total requested by
+    the tables used in the analysis and the total received. If every
+    query receives the same integer number of shots per draw, the pooled
+    means have the distribution of means from separate draws with that
+    many shots. Repeating a single query can break this equality even when
+    all requests return in full. Sampling bounds use the received shots
+    and keep the uncertainty from drawing Fourier powers separate.
     The finite CDF crossing and Fourier peak do not provide an energy
     confidence interval.
 
@@ -298,8 +300,9 @@ class QPEReconstruction(Record):
             Hamiltonian`` or ``unitary input``.
         spectral_radius_bound: R with every |E| <= R, in operator units, or
             None when unavailable.
-        aliasing_bound_sufficient: True when tau*R < pi, so integer powers
-            identify tau*E on one branch, or for unitary input.
+        aliasing_bound_sufficient: True for unitary input or when tau*R < pi
+            puts every Hamiltonian phase on one branch. The sampled powers
+            can still give equivalent Fourier peaks within that branch.
         queries: Planned logical quadratures in first-occurrence order.
         powers: One entry per distinct query power, sorted.
         pauli_labels: Kept nonidentity Pauli labels for product-formula
@@ -657,7 +660,8 @@ def plan_route(execution, estimator, shots):
 def validate_selection(plan):
     """Check that an existing Plan is internally consistent before it is executed or analyzed.
 
-    The checks cover the concrete Method type, the original problem and
+    The checks cover the Method, one of the four estimators or a subclass of
+    one that keeps its estimator, the original problem and
     initial state, tau, the padded register size, the Hamiltonian or
     unitary kind, the aliasing flag tau*R < pi, the RWPE time schedule
     1/sigma_k and single shot, the SPE and RFE pairing of real and imaginary
@@ -668,9 +672,11 @@ def validate_selection(plan):
     from .method import QCELS, SPE, RFE, RWPE
     from nwqlib.problems import Eigenproblem, SpectralEstimation
 
+    family = next((kind for kind in (QCELS, SPE, RFE, RWPE) if isinstance(plan.method, kind)), None)
     if (
         type(plan) is not Plan
-        or type(plan.method) not in (QCELS, SPE, RFE, RWPE)
+        or family is None
+        or plan.method.estimator != family.estimator
         or not isinstance(plan.problem, (Eigenproblem, SpectralEstimation))
     ):
         raise ValueError("QPE requires its original scientific Problem and configured Method")
@@ -790,20 +796,27 @@ class QPEExposure(Record):
     """Requested and received shots of one SPE or RFE query measured with counts.
 
     A query is one planned quadrature of z_p at one power, with the setting
-    that observes it.
+    that observes it. Each count table of the query requested
+    `requested` shots. The Plan measures one table, and an analysis that
+    adds further measurements of the query uses more.
 
     Attributes:
         experiment: Query name. Its power and quadrature are those of the
             query in the [Plan](../../glossary.md#plan), and the content
             hashes of its counts are the `contributions` of its samples.
         multiplicity: Number m of random draws of this query's power.
-        requested: Requested shots ``plan.shots * m``.
-        received: Shots returned, 1 <= received <= requested.
+        requested: Shots ``plan.shots * m`` that the Plan requests for the
+            query, and that each of its count tables requested.
+        selected_requested: Shots requested by all the count tables that
+            the analysis uses for the query, `requested` times their number.
+        received: Shots returned by those tables, with
+            1 <= received <= selected_requested.
     """
 
     experiment: Text
     multiplicity: PositiveInt
     requested: PositiveInt
+    selected_requested: PositiveInt
     received: PositiveInt
 
 
@@ -838,11 +851,13 @@ class QPEAnalysis(Result):
     classical routines as they were built, list the points that were run.
 
     `rfe_coordinate_variance_upper`. Conditional on the drawn schedule and
-    outcome-independent received counts, the field value A bounds the shot
-    variance of each real and imaginary coordinate of the sampled Fourier
-    coefficients, in units of squared ancilla expectation, under independent
-    stationary shots. The value A excludes the random-draw term and gives no
-    energy confidence interval.
+    outcome-independent table selection and sample sizes, the field value
+    A bounds the shot variance of each real and imaginary coordinate of
+    the sampled Fourier coefficients, in units of squared ancilla
+    expectation, under independent stationary shots. The value A excludes
+    the random-draw term and gives no energy confidence interval. If you
+    choose measurements after looking at the outcomes, the reported value
+    need not bound the variance.
 
     For SPE, ``4*S**2*A`` bounds the conditional shot variance of its
     sampled filtered CDF at any fixed evaluation point, where S is the sum of
@@ -857,7 +872,10 @@ class QPEAnalysis(Result):
             time step tau it is `(-tau*E/(2*pi)) mod 1`. For a signed
             unitary angle theta it is `(theta/(2*pi)) mod 1`.
         interval: Nominal model interval, RWPE only.
-        samples: Reduced ancilla means, one per measured value.
+        samples: Reduced ancilla means, one per measured value that the
+            estimate uses. For RWPE these are the measurements of the
+            applied steps (`processed_steps`), so a measurement collected
+            before a cancellation stopped its update is not among them.
         missing: Names of planned queries without data. For QCELS, SPE
             and RFE, a query is one planned quadrature of z_p at one power,
             with the setting that observes it. For RWPE, the entry states
@@ -867,14 +885,16 @@ class QPEAnalysis(Result):
         gaussian: RWPE posterior moments, None for the other estimators.
         processed_steps: RWPE updates applied.
         stop_reason: Why the measurement stopped, why no estimate is
-            identified, or, for QCELS, that the fit is aliased.
+            identified, or a QCELS alias or RFE tie between grid points.
         analysis_settings: Reanalysis settings, such as a changed `grid_size`.
         fit: QCELS search record, None for the other estimators.
         exposure: Requested and received shots of every SPE or RFE query
             measured with counts, empty otherwise.
-        requested_exposure_complete: Whether every sampled query returned its
-            requested shots, computed from all queries and separate from
-            `complete`. None without sampled SPE or RFE queries.
+        requested_exposure_complete: Whether every sampled query returned the
+            shots of all the count tables that the analysis uses for it
+            (`QPEExposure.selected_requested`), computed from all queries and
+            separate from `complete`. None without sampled SPE or RFE
+            queries.
         minimum_effective_shots_per_draw: The exact rational `min_q n_q/m_q`
             of received shots n_q over draw multiplicity m_q, as
             `(numerator, denominator)`, an effective number of shots per draw
@@ -905,6 +925,9 @@ class QPEAnalysis(Result):
     requested_exposure_complete: StrictBool | None = None
     minimum_effective_shots_per_draw: tuple[PositiveInt, PositiveInt] | None = None
     rfe_coordinate_variance_upper: Nonnegative | None = None
+
+    def _has_estimate(self):
+        return self.estimator_value is not None
 
     def _summary_lines(self):
         """Report lines that print each estimate together with the scope limits it carries."""
@@ -947,7 +970,7 @@ class QPEAnalysis(Result):
             interval = self.interval
             lines.append(f"Nominal {interval.method} interval [{self._scalar_text(interval.low)}, "
                          f"{self._scalar_text(interval.high)}]; {interval.frame}; {interval.interpretation}")
-        if not self.complete:
+        if self.missing:
             lines.append(f"Partial data: {len(self.missing)} missing queries")
         if self.stop_reason:
             lines.append("Stop: " + self.stop_reason)
@@ -1034,11 +1057,11 @@ class QPEAnalysis(Result):
         for item in self.exposure:
             query = queries.get(item.experiment)
             requested = None if query is None else plan.shots * query.multiplicity
-            if (query is None or item.multiplicity != query.multiplicity
-                    or item.requested != requested or not 1 <= item.received <= requested):
+            if (query is None or item.multiplicity != query.multiplicity or item.requested != requested
+                    or item.selected_requested % requested or not 1 <= item.received <= item.selected_requested):
                 raise ValueError(
                     f"QPE query {item.experiment} records {item.received} received shots "
-                    f"for an admitted request of {requested}")
+                    f"for count tables of {requested} requested shots each")
 
     @property
     def phase(self):
@@ -1187,7 +1210,10 @@ class QPEVerification(Record):
     the span of those eigenvectors, and its prepared-state weight is compared
     with `minimum_overlap`. SPE compares the lowest spectral cluster, and
     the other estimators compare the cluster with the largest prepared-state
-    weight.
+    weight. When projector roundoff leaves several possible largest clusters,
+    `component_error` is unknown. Its reason lists the possible reference
+    values. The maximum weight can still be compared with the minimum
+    overlap if that threshold is clear of the rounding uncertainty.
 
     The check returns `(receipt, facts)`, a record of the check and the
     [error evidence](../../glossary.md#error-evidence) that compares
@@ -1259,7 +1285,7 @@ class QPEVerification(Record):
     def source(self):
         return Source(
             name="qpe.nominal_cluster_reference",
-            version="4",
+            version="5",
             domain="explicit nominal spectral cluster and QR projector",
             reference="numerical grouping/projector overlap; no exact degeneracy or ground-identity proof",
         )

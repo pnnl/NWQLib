@@ -82,6 +82,8 @@ from __future__ import annotations
 from fractions import Fraction
 from math import fsum, isfinite, sqrt
 
+from nwqlib._validation import MAX_COUNT
+
 
 def sensitivity_weights(settings, coefficients):
     """Return the weight ``kappa_s`` of each setting in ``dE = sum_s kappa_s dM_s``.
@@ -178,8 +180,15 @@ def pilot_split(total_shots, pilot_fraction, active):
     have at least 2m shots. ``total_shots`` is a Python int, and f is a
     finite binary64 in (0, 1), which the calling option checks.
 
+    One setting of a stage requests at most L = 2**63 - 1 shots, the count
+    limit of a counts readout, so a stage of m settings can spend at most
+    mL. A stage above that is refused here, before any measurement, while B
+    itself may exceed L. Whether each main setting fits is known only from
+    the main allocation (``pencil_workflow.pilot_decision``).
+
     Raises:
-        ValueError: If m > 0 and B < 4m, before any measurement.
+        ValueError: If m > 0 and B < 4m, or a stage needs more than mL
+            shots, before any measurement.
     """
     if active == 0:
         return 0, 0
@@ -188,6 +197,11 @@ def pilot_split(total_shots, pilot_fraction, active):
                          f"active settings, two pilot and two main shots each, but is {total_shots}")
     p, q = pilot_fraction.as_integer_ratio()
     pilot = min(total_shots - 2 * active, max(2 * active, p * total_shots // q))
+    for stage, shots in (("pilot", pilot), ("main", total_shots - pilot)):
+        if shots > active * MAX_COUNT:
+            raise ValueError(f"the {stage} stage of PencilSampling.total_shots={total_shots} needs {shots} shots for "
+                             f"m = {active} active settings, more than m times {MAX_COUNT}, the most one setting can "
+                             "request. Lower total_shots or change pilot_fraction")
     return pilot, total_shots - pilot
 
 

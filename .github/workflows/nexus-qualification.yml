@@ -1,4 +1,4 @@
-name: Nexus Offline Qualification
+name: Nexus SDK checks
 
 on:
   pull_request:
@@ -31,7 +31,7 @@ jobs:
           python -m pip install --upgrade -c docs/ENVIRONMENT_LOCK.txt pip
           python -m pip install -c docs/ENVIRONMENT_LOCK.txt --build-constraint docs/ENVIRONMENT_LOCK.txt -e ".[dev,aer,nexus]"
           python -m pip check
-      - name: Require the real SDK before offline tests
+      - name: Check Nexus SDK imports
         run: |
           python - <<'PY'
           import qnexus
@@ -39,8 +39,8 @@ jobs:
           from pytket.extensions.qiskit import qiskit_to_tk
           from pytket.backends.backendresult import BackendResult
           PY
-      - name: Exercise SDK decoding and durable workflow without service calls
-        run: python -m pytest tests/test_nexus_backend.py tests/test_nexus_sdk.py tests/test_nexus_workflow.py --junitxml=nexus-results.xml
+      - name: Check circuit conversion and preparation limits
+        run: python -m pytest tests/test_nexus_sdk.py tests/test_nexus_workflow.py --junitxml=nexus-results.xml
       - name: Record resolved environment
         if: always()
         run: |
@@ -49,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: nexus-offline-qualification
+          name: nexus-sdk-checks
           path: |
             nexus-environment.txt
             nexus-results.xml

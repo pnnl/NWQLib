@@ -10,9 +10,11 @@ from dataclasses import dataclass, field
 import json
 from math import fsum, isfinite, pi
 import numpy as np
+from nwqlib._limits import ResourceLimitError
 from nwqlib._numerics import normalize_state_vector, stable_vector_norm
 from nwqlib._projected_eigensolver import gram_formation_allowance
-from nwqlib._validation import reanalysis_settings
+from nwqlib._validation import overlap_cutoff, reanalysis_settings
+from nwqlib.algorithms._eigen_support import two_stage_measurements
 from nwqlib.blocks.kernels import BoundKernel, KernelOutput
 from nwqlib.core.planning import Realization, RuntimeOptions
 from nwqlib.core.analysis import capture_analysis_origin
@@ -24,7 +26,8 @@ from nwqlib.execution import (
     ObservationChunk,
     PendingPreparation,
 )
-from nwqlib._prepared_execution import prepare_experiment, submit_experiment, restore_prepared
+from nwqlib._prepared_execution import (
+    prepare_experiment, restore_prepared, stage_status, submit_experiment)
 from nwqlib.ir import Binding
 from nwqlib.ir.expressions import number
 from nwqlib.operators._pauli import apply_terms
@@ -40,13 +43,14 @@ from .adapt_records import (
     label_cache,
 )
 from . import pencil_workflow
+from .pencil_sampling import pilot_split
 from .fixed_basis import (
     GroupMoment,
     PairPreparation,
     ProjectedPencil,
     ShotAllocation,
     _exact_overlap_allowance,
-    grouped_pass_requirements,
+    _GroupedPass,
     pencil_pairs,
     pooled_statistics,
     processed_pauli_enclosure,
@@ -73,7 +77,9 @@ class AdaptContext:
     A run archive (``adapt_archive.save_context``) saves the state, action
     and gate caches, the shift rules, the compiler plans and the current
     pencil. The observation index is rebuilt from the Run's chunks, and
-    attributes noted as excluded are rebuilt on demand.
+    attributes noted as excluded are rebuilt on demand. Which observations
+    each round used is part of the saved iteration state, not of the
+    context (``_new_controller_state``).
 
     Attributes:
         vectors: Classical prefix states keyed by generator chain, read-only once stored.
@@ -96,9 +102,19 @@ class AdaptContext:
             is never saved, and a resumed Run builds each adjoint again from
             its restored forward gate.
         reference_gates: Qiskit reference preparation variants.
-        observations: The observation chunk kept for each resolved query, keyed by its content hash.
-        contribution_order: Content hashes of the chunks in the order first collected.
-        contribution_seen: Set view of ``contribution_order`` for membership tests.
+        observations: The measurements of the iteration's growth queries,
+            keyed by the query's content hash. An exact query can have
+            two points from one attempt (``_observation_index``). The
+            pilot and main stages read their own scheduled attempts
+            (``pencil_workflow.scheduled_observations``).
+        screen: ``(chain, {group: point}, {point hash: (chunk hash, values)})``
+            of the screen in progress: the resolved query of each group that
+            this live context has visited, and the label values read from
+            each query's observation, with the hash of that observation's
+            first chunk. A screen continued after a stop therefore resolves
+            no point and decodes no counts twice. It is released when that
+            screen ends, and it is never saved, so a reopened Run reads the
+            collected counts once more.
         accepted: Current selected chain, whose ``basis_chains`` the caches
             must keep under the default growth.
         basis: The current explicit chains under ``BoundedRitzGrowth``,
@@ -164,8 +180,7 @@ class AdaptContext:
     adjoints: dict = field(default_factory=dict)
     reference_gates: dict = field(default_factory=dict)
     observations: dict = field(default_factory=dict)
-    contribution_order: list = field(default_factory=list)
-    contribution_seen: set = field(default_factory=set)
+    screen: tuple | None = None
     accepted: tuple = ()
     basis: tuple | None = None
     pending_items: frozenset = frozenset()
@@ -280,16 +295,9 @@ def _keep_current(context, basis, *queries):
     are the chains of the active queries. Only prefixes of these chains are
     kept. The gate cache also keeps the items of
     ``context.pending_items``, while the state, column, pair-value and
-    preparation caches keep only these prefixes, so the bounded
-    ``2(B + 2L)`` count of the classical caches is unchanged. The realized
-    adjoints keep only the items of these chains, so the pending items add
-    at most their four gate variants each and no adjoint. Cache memory
-    therefore stays proportional to the current basis instead of growing
-    with the whole trajectory. A dropped entry is recomputed if a later
-    query needs it again. A residual query also builds the at most L - 1
-    single-generator states of ``basis_chains(right)`` that are not
-    prefixes, which the next pruning drops. It has no left chain, so its
-    states stay within the classical cache count.
+    preparation caches keep only these prefixes. The realized adjoints
+    keep only the items of these chains. The returned prefix count bounds
+    each classical cache for the query.
     """
     keep = {()}
     for items in (*basis, *queries):
@@ -312,6 +320,7 @@ def _keep_current(context, basis, *queries):
     for key in tuple(context.adjoints):
         if key not in items:
             del context.adjoints[key]
+    return len(keep)
 
 
 def _native_preparation(
@@ -1249,6 +1258,21 @@ def _classical_energy(plan, state, counts):
     return {"energy": float(np.vdot(state, h_state).real)}
 
 
+def check_classical_query(plan, run, point):
+    """Check the current cache and query before recording the host invocation."""
+    from .adapt import classical_query_bytes
+
+    context = run._method_context(AdaptContext, marks_changes=True)
+    values = {b.parameter: b.value for b in point.bindings}
+    right = chain(values, "r")
+    queries = basis_chains(right) if point.experiment == "residual" else (chain(values, "l"), right)
+    prefixes = _keep_current(context, current_basis(context), *queries)
+    gradient = point.experiment == "energy" and int(number(values["insert_position"])) < 0
+    r = plan.reconstruction
+    size = classical_query_bytes(plan._native["inputs"], r.num_qubits, prefixes, len(right) if gradient else 0)
+    _check_bytes(size + r.reference_action_bytes, plan.method.max_bytes, "ADAPT classical query")
+
+
 def bind_classical(plan, inputs, reference):
     """Bind the classical ADAPT routine to the Plan without computing anything.
 
@@ -1277,7 +1301,6 @@ def bind_classical(plan, inputs, reference):
 
         def invoke():
             """Evaluate one query's scalars and record the work performed."""
-            _keep_current(context, current_basis(context), left, right)
             counts = dict(
                 reference_materializations=0,
                 generator_exponentials=0,
@@ -1285,8 +1308,6 @@ def bind_classical(plan, inputs, reference):
                 generator_actions=0,
                 scalar_products=0,
             )
-            # Planning checked the dominant arrays of the largest query once
-            # (adapt.classical_frontier_bytes), so a query repeats no check.
             gradient = name == "energy" and int(number(values["insert_position"])) < 0
             if gradient:
                 answer = _classical_energy_gradient(plan, context, counts, right)
@@ -1653,6 +1674,26 @@ def _matrix_entries(plan, basis, available=(), full=None, *, stage=-1, counts=No
                     plan, "pair", *canonical, term=term, quadrature=quadrature))
 
 
+def _pencil_query_count(size, reconstruction):
+    """Return the quantum queries c(b) of a complete pencil of ``size`` = b states under the Plan's resolved acquisition.
+
+    With L nonidentity Pauli terms and G Hamiltonian groups it is
+    ``pencil.pair_count`` for exact pair reductions,
+    ``fixed_basis.sampled_setting_count`` for grouped settings, ``b**2 G``
+    or ``b(b+1)G/2`` real-only, and ``pencil.matrix_element_count`` for
+    termwise queries, ``b**2 L + b(b-1)`` or ``bL + b(b-1)(L+1)/2``
+    real-only. The reference alone, b = 1, has G grouped or L termwise
+    sampled settings.
+    """
+    terms = len(reconstruction.nonidentity_terms)
+    acquisition = reconstruction.acquisition
+    if acquisition.matrix_measurement is None:
+        return pair_count(size, terms)
+    if acquisition.matrix_measurement == "grouped":
+        return sampled_setting_count(size, len(reconstruction.energy_groups), acquisition.quadratures)
+    return matrix_element_count(size * (size + 1) // 2, size, terms, acquisition.quadratures)
+
+
 def _new_pencil_queries(basis, earlier, reconstruction):
     """Return a lower bound on the quantum pencil queries of the chains ``basis`` that no earlier stage obtained.
 
@@ -1667,13 +1708,8 @@ def _new_pencil_queries(basis, earlier, reconstruction):
     acquired stage also reuses its own queries, whose chains can be new, so
     this shortcut does not apply to it, nor to a pass over a candidate basis
     outside the selected chain. With ``s`` such chains among the ``b``
-    current ones, at least ``c(b) - c(s)`` queries are new, where ``c(b)`` is the
-    complete b-state population of the Plan's resolved acquisition with L
-    nonidentity Pauli terms and G Hamiltonian groups: ``pencil.pair_count``
-    for exact pair reductions, ``fixed_basis.sampled_setting_count`` for
-    grouped settings, ``b**2 G`` or ``b(b+1)G/2`` real-only, and
-    ``pencil.matrix_element_count`` for termwise queries, ``b**2 L + b(b-1)``
-    or ``bL + b(b-1)(L+1)/2`` real-only. For the legacy growth from two to
+    current ones, at least ``c(b) - c(s)`` queries are new, where ``c(b)`` is
+    ``_pencil_query_count``. For the legacy growth from two to
     three selections, b = 6 and s = 4, so ``(36 - 16)G = 20G`` grouped
     complex settings are new and ``(21 - 10)G = 11G`` real-only. The bound
     is exact whenever the earlier chains that the current basis holds all
@@ -1683,32 +1719,25 @@ def _new_pencil_queries(basis, earlier, reconstruction):
     an older basis, which only makes the bound smaller than the new count.
     It costs O(b) set lookups and forms no query.
     """
-    terms = len(reconstruction.nonidentity_terms)
-    acquisition = reconstruction.acquisition
-
-    def count(size):
-        if acquisition.matrix_measurement is None:
-            return pair_count(size, terms)
-        if acquisition.matrix_measurement == "grouped":
-            return sampled_setting_count(size, len(reconstruction.energy_groups), acquisition.quadratures)
-        return matrix_element_count(size * (size + 1) // 2, size, terms, acquisition.quadratures)
-
-    return count(len(basis)) - count(sum(item in earlier for item in basis))
+    return (_pencil_query_count(len(basis), reconstruction)
+            - _pencil_query_count(sum(item in earlier for item in basis), reconstruction))
 
 
-def _missing_queries(plan, basis, position, observations):
-    """Return the number of distinct pencil queries of the chains ``basis`` with an entry in row ``position`` that ``observations`` lacks.
+def _missing_queries(plan, basis, position, observations, *, full=None):
+    """Count the unobserved queries of one row, or the whole matrix for ``position=None``.
 
-    Bounded growth admits its stages with this exact count of the queries
-    still to run, because a bounded candidate or a chain added to the basis
-    can reuse queries outside every completed earlier basis, where the
-    shortcut of ``_new_pencil_queries`` does not apply. It resolves the
-    points of the b entries of that row, and in exact quantum execution
-    also the shared full-chain point of each diagonal that
-    ``_matrix_entries`` checks.
+    A bounded extension needs only its own row. A resumed matrix can
+    already have observations anywhere in the upper triangle. Each pair
+    of distinct basis positions identifies a unique pair of chains, and
+    each setting of the pair is visited once. Use the same diagonal
+    screen queries as the exact matrix assembly. Whether a query is
+    measured is decided by its full identity.
     """
-    return len({point().content_id for (i, j), _, _, point in _matrix_entries(plan, basis)
-                if position in (i, j)} - observations.keys())
+    missing = 0
+    for pair, _, _, point in _matrix_entries(plan, basis, observations, full):
+        if position is None or position in pair:
+            missing += point().content_id not in observations
+    return missing
 
 
 def _group_rows(plan):
@@ -1777,18 +1806,9 @@ def _grouped_moments(plan, basis, context, acquire=None, *, stage=-1, counts=Non
     (``_grouped_statistics`` or ``pencil_workflow.pilot_decision``), so the
     whole current population, the chunk of each new query and the chunk
     behind each cached moment, is admitted by
-    ``fixed_basis.grouped_pass_requirements`` (bytes against ``max_bytes``,
-    work against ``max_products``) with its oriented view. With ``acquire`` the pass is
-    admitted once, before the first missing query runs, each table not yet
-    acquired charged its largest possible bin count ``min(N, 2**(n+1))`` for
-    the shots N that its point binds, so a refusal leaves no new
-    acquisition. The stored bins of the chunks it then acquires are at most
-    these, and the law increases with every bin count, so they need no
-    second check. A later stage, whose basis depends on the observations,
-    is admitted the same way before its own first query. Without
-    ``acquire`` every chunk comes from the observations, and the pass is
-    admitted with their stored bins before any count is decoded or any
-    current view is formed. Only the new chunks are decoded, and their canonical
+    ``fixed_basis._GroupedPass`` (bytes against ``max_bytes``,
+    work against ``max_products``) with its oriented view. Check the stored
+    bins before decoding. Only the new chunks are decoded, and their canonical
     moments enter ``context.pair_values`` with the stored bin count of their
     chunk. The moments are then placed at their basis positions, conjugated
     where the basis reverses the canonical order. Returns
@@ -1802,34 +1822,30 @@ def _grouped_moments(plan, basis, context, acquire=None, *, stage=-1, counts=Non
         if key not in context.pair_values and key not in pending:
             pending[key] = setting, point()
 
-    # Every current setting enters the pass, cache hits included. The
-    # allowance covers this pass only, not other passes or the Run's history
-    # (fixed_basis.grouped_pass_requirements).
-    def admit(bins):
-        """Check the pass of every current setting, with ``bins(key)`` the stored bins of its chunk."""
-        size, work = grouped_pass_requirements(
-            rec.num_qubits, ((len(groups[key[3]]), bins(key)) for _, _, key, _ in entries),
-            len(rec.nonidentity_terms), len(basis), oriented=True)
-        _check_bytes(size, plan.method.max_bytes, "ADAPT grouped count arrays and scalar payload")
-        _check_products(work, plan.method.max_products)
+    def bins(key):
+        if key in context.pair_values:
+            return context.pair_values[key][2]
+        observed = context.observations.get(pending[key][1].content_id)
+        return len(_single_chunk(observed).values) if observed is not None else 1
 
-    if acquire is not None:
-        # The law increases with every bin count, so the largest one bounds a
-        # table not yet acquired: its point's bound shots or the 2**(n+1)
-        # outcomes, never the shots of another stage.
-        largest = {key: min(point.resolved_observation(plan)[1].shots, 1 << (rec.num_qubits + 1))
-                   for key, (_, point) in pending.items()}
-        held = {key: context.observations.get(point.content_id) for key, (_, point) in pending.items()}
-        admit(lambda key: context.pair_values[key][2] if key not in pending else
-              largest[key] if held[key] is None else len(_single_chunk(held[key]).values))
+    from collections import Counter
+
+    uses = Counter(key for _, _, key, _ in entries)
+    budget = _GroupedPass(
+        rec.num_qubits, ((len(groups[key[3]]), bins(key)) for _, _, key, _ in entries),
+        len(rec.nonidentity_terms), len(basis), oriented=True)
     new = {}
     for key, (setting, point) in pending.items():
-        chunk = context.observations.get(point.content_id) if acquire is None else acquire(point)
+        chunk = context.observations.get(point.content_id)
+        if chunk is None and acquire is not None:
+            budget.check(plan.method, "ADAPT", minimum=True)
+            chunk = acquire(point)
+            budget.observe(len(groups[key[3]]), len(_single_chunk(chunk).values), uses[key])
         if chunk is None:
             raise _PartialData((f"matrix {setting[0]}",))
         new[key] = point, _single_chunk(chunk)
-    if acquire is None:
-        admit(lambda key: len(new[key][1].values) if key in new else context.pair_values[key][2])
+
+    budget.check(plan.method, "ADAPT")
     rows = _group_rows(plan)
     for key, (point, chunk) in new.items():
         context.pair_values[key] = (_reduce_query(plan, point, chunk, rows), chunk.prepared_id, len(chunk.values))
@@ -2030,8 +2046,10 @@ def _pencil_from_observations(plan, basis, context, *, cutoff=None, receipt=None
 # once, by their names there, and the top-level checkpoint fields that hold
 # them apart from the stage cursor ``final``.
 _FINAL_FIXED = {"pilot_counts": "pilot_counts", "decision": "shot_allocation"}
+# The row name of the final pilot and main stages (_prepared_execution.measure_stage).
+FINAL_WORKFLOW = "adapt_final"
 
-_KIND = "adapt_gcim/4"
+_KIND = "adapt_gcim/7"
 
 
 def _supported_kind(state):
@@ -2097,24 +2115,32 @@ def _new_controller_state(controls, *, bounded=False):
     - ``final``: only from the ``final`` phase on, the stop reason that ended
       growth (``stop_reason``) and, once the stages start, their cursor: the
       fields of ``pencil_workflow.new_state`` other than the two fixed
-      values below. Its ``pending``, ``analysis_in_progress`` and
-      ``analysis_attempts`` belong to the stages and are separate from the
-      top-level fields of the same names. Its ``analysis_attempts`` counts
-      the started pilot allocations. Its ``analysis_in_progress`` stays
-      False, because the analysis of the main stage uses the top-level
-      ``analysis_in_progress``.
+      values below. Its ``pending`` and ``analysis_attempts`` belong to the
+      stages and are separate from the top-level fields of the same names.
+      Its ``analysis_attempts`` counts the started pilot allocations. Its
+      ``analysis_started`` stays False, because the analysis of the main
+      stage uses the top-level ``analysis_in_progress``. ``pilot_sources`` and ``main_sources`` are
+      the content hashes of the scheduled pilot and main chunks in setting
+      order, saved with the allocation and with the analysis of the main
+      stage that used them.
     - ``pilot_counts``, ``shot_allocation``: once the stages start, the
       pilot shots of each setting and the serialized ``ShotAllocation``,
       None until the decision. ``new_state`` returns them as
       ``pilot_counts`` and ``decision`` (``_FINAL_FIXED``). Each is a field
       of its own, so a checkpoint of the cursor does not write it again.
     - ``pending``, ``pending_labels``: records of queries whose external work
-      is not complete, and the labels reported as ``ADAPTResult.pending``.
+      is not complete, and the texts reported as ``ADAPTResult.pending``: the
+      status, cancellation reason, refusal or missing data that stopped the run.
     - ``history``: one dictionary per projected analysis, the future
-      ``AdaptRound`` fields plus ``new_start``/``new_stop`` indices into the
-      contribution order. A checkpoint saves record i as its own field
-      ``history.{i:06d}`` (``_checkpoint_fields``), and a saved state is
-      read back through ``_joined_history``.
+      ``AdaptRound`` fields. Its ``contribution_ids`` grow with the
+      decisions of the round and are saved with each of them. A checkpoint
+      saves record i as its own field ``history.{i:06d}``
+      (``_checkpoint_fields``), and a saved state is read back through
+      ``_joined_history``.
+    - ``stage_start``: the number of chunks the Run had collected at the
+      previous saved decision. This controller acquires a query only to use
+      it, so its own chunks collected since then are what the next saved
+      decision adds to ``contribution_ids``.
     - ``value``, ``value_selected``, ``value_theta``, ``coefficients``: the
       latest projected Ritz value, the chain of its basis and its
       coefficient vector as ``[real, imag]`` pairs. ``project_current`` adds
@@ -2134,7 +2160,6 @@ def _new_controller_state(controls, *, bounded=False):
       analysis of the main stage. ``ADAPTResult.analysis_attempts`` adds the
       pilot allocations that ``final`` counts.
     - ``stop_reason``: outcome of the iteration, ``running`` until a stop.
-    - ``stage_start``: first contribution index of the next history record.
     """
     extra = dict(basis=[[]], value_basis=[], cursor=[]) if bounded else {}
     return dict(
@@ -2308,23 +2333,20 @@ def _chunks(observation):
     return observation if isinstance(observation, tuple) else (observation,)
 
 
-def _observation_index(chunks):
-    """Index observations by resolved query, keeping the point chunks of one data collection together.
+def _observation_index(chunks, events):
+    """Index ADAPT growth measurements by query, grouping the points of one exact measurement.
 
-    The first data collection of a query is kept, as for single
-    chunks. A later point chunk of that same collection joins it in
-    collection order, which is its schedule order.
+    Each growth query has one attempt, which names its pending checkpoint.
+    Direct measurements name none. The pilot and main stages have their own
+    scheduled attempts. If collection stopped between two points of a growth
+    query, ``pending_completed`` restores both from that attempt before use.
     """
+    own = {event.attempt for event in events if event.checkpoint_sequence is not None}
     index = {}
     for chunk in chunks:
-        held = index.get(chunk.realization_id)
-        if held is None:
-            index[chunk.realization_id] = chunk
-            continue
-        held = _chunks(held)
-        if chunk.point is not None and chunk.attempt == held[0].attempt and all(
-                c.point != chunk.point for c in held):
-            index[chunk.realization_id] = (*held, chunk)
+        if chunk.attempt in own:
+            key = chunk.realization_id
+            index[key] = (*_chunks(index[key]), chunk) if key in index else chunk
     return index
 
 
@@ -2376,9 +2398,13 @@ def drive_adapt(plan, *, run, prepare_only=False):
       the recorded ones (``provenance``) is raised with the checkpoint
       unchanged, so the same Run continues where the recorded versions are
       installed.
-    - A logical energy query is counted against ``max_evals``
-      before its circuits run, and an identical point reuses collected
-      values without being counted again.
+    - A new energy input is counted against ``max_evals`` before its
+      circuits run, and an input that the optimizer has already evaluated
+      reuses its values without being counted again.
+    - Only this controller's own attempts, those whose attempt names a
+      checkpoint of a pending query, supply its queries. A measurement that
+      a caller submits directly stays in the Run, charged and readable,
+      and the controller measures the same point again when it needs it.
     - SciPy BFGS has no resumable internal state. After resume it restarts
       from the best completed point and records the restart.
     - An interrupted projected analysis, the analysis of the main stage
@@ -2427,10 +2453,12 @@ def drive_adapt(plan, *, run, prepare_only=False):
     state = run.checkpoint_state
     restored = state is not None
     # Checkpoint the scientific phase and query frontier together, so reopening
-    # can distinguish unfinished work from a new adaptive decision.
+    # can distinguish unfinished work from a new adaptive decision. Without a
+    # saved state no attempt or preparation can name a checkpoint
+    # (prepare_experiment, Run._check_new_attempts), so any attempt already in
+    # the Run was made directly, and the iteration starts from the beginning
+    # without it.
     if state is None:
-        if run.trace.events:
-            raise ValueError("a fresh ADAPT controller requires a run without unrelated attempts")
         state = _new_controller_state(controls, bounded=growth is not None)
     else:
         _supported_kind(state)
@@ -2445,14 +2473,28 @@ def drive_adapt(plan, *, run, prepare_only=False):
         context, current_basis(context),
         *((tuple(zip(indices, active["theta"], strict=True)),) if active else ())
     )
-    # Rebuild only the observation index, preserving original contribution order.
-    prior = run.observations
-    for key, observation in _observation_index(prior.chunks).items():
-        context.observations.setdefault(key, observation)
-    for chunk in prior.chunks:
-        if chunk.content_id not in context.contribution_seen:
-            context.contribution_seen.add(chunk.content_id)
-            context.contribution_order.append(chunk.content_id)
+
+    # A live iteration updates its index when it collects an attempt.
+    # Rebuild it on resume only if the Run has just been reopened.
+    if restored and not context.observations:
+        context.observations = _observation_index(run.observations.chunks, run._state["events"])
+
+    def round_uses():
+        """Return this iteration's new observations since the previous decision.
+
+        Each chunk enters the Run once. Reusing a query appends no chunk,
+        so the disjoint slices name each contribution only in its first round.
+        """
+        from nwqlib._prepared_execution import _tail
+
+        chunks = run._state["chunks"]
+        added = _tail(chunks, state["stage_start"])
+        state["stage_start"] = len(chunks)
+        return [c.content_id for _, c in added if run.attempt_record(c.attempt).checkpoint_sequence is not None]
+
+    def note_uses(**fields):
+        """Update the current round's record with ``fields`` and the chunks that the decision being saved used first."""
+        update_last(contribution_ids=[*state["history"][-1]["contribution_ids"], *round_uses()], **fields)
 
     # A checkpoint writes only the fields that changed since the previous one.
     # Fields other than the pencil, the fixed values of the final stages and
@@ -2487,15 +2529,6 @@ def drive_adapt(plan, *, run, prepare_only=False):
         saved = identities()
         return sequence
 
-    def accept_chunk(point, chunk, *, fresh=False):
-        """Index a query's observation (one chunk or its point chunks) and, when new, append each to the contribution order."""
-        context.observations[point.content_id] = chunk
-        for item in _chunks(chunk):
-            if fresh and item.content_id not in context.contribution_seen:
-                context.contribution_seen.add(item.content_id)
-                context.contribution_order.append(item.content_id)
-        return chunk
-
     # Resolve pending work through its original attempt and preparation receipt.
     # An uncertain submission is not permission to create another population.
     def pending_event(pending):
@@ -2525,6 +2558,16 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 raise ValueError("checkpoint attempt differs from its exact pending query/runtime")
         return event
 
+    def pending_preparation(pending):
+        """Return the checkpoint's preparation and any receipt saved before the next checkpoint."""
+        identity = pending.get("preparation_id") or run.preparation_for_checkpoint(
+            pending.get("preparation_sequence", pending["sequence"])
+        )
+        receipt_id = pending["prepared_id"]
+        if receipt_id is None and identity is not None:
+            receipt_id = run._state["preparation_charges"][identity].prepared_id
+        return identity, receipt_id
+
     def pending_status(pending):
         """Return the current status of a pending query's external work.
 
@@ -2536,9 +2579,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
         """
         event = pending_event(pending)
         if event is None:
-            identity = pending.get("preparation_id") or run.preparation_for_checkpoint(
-                pending.get("preparation_sequence", pending["sequence"])
-            )
+            identity, _ = pending_preparation(pending)
             preparation = run._state["remote_preparations"].get(identity)
             if preparation is not None:
                 return "preparation_" + preparation.status
@@ -2562,34 +2603,88 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 if item.prepared_id != event.prepared_id or item.realization_id != point.content_id:
                     raise ValueError("completed checkpoint differs from its original acquisition")
                 run.collect(item)
-            accept_chunk(point, chunk, fresh=True)
+            context.observations[point.content_id] = chunk
             state["pending"].remove(pending)
             save()
 
-    # Acquire each exact realization once, or resume its saved preparation/job.
-    # Persist its seed before any external work can become visible.
-    def admit_growth(*, preparations=0, circuits=0, shots=0):
-        """Check one unit of growth against the Run's limits, together with the final stages' shots.
+    def settled(pending):
+        """Whether no external work of a pending query is outstanding: no attempt, and no remote preparation that has not ended.
 
-        Under ``PencilSampling`` a Plan that measures spends ``total_shots``
-        in the two final stages once growth stops, a cost that the Plan
-        fixes, so until then each growth unit is admitted only while those
-        shots still fit after it. Nothing is set aside. The stages' circuits
-        depend on the final basis and are checked when they start.
+        Such work, a saved circuit, a local preparation that stopped before
+        its circuit was saved, or a remote compilation that completed,
+        failed or was cancelled, can return nothing more by itself, so a
+        cancellation need not wait for it or ask for a rebuild. Its preparation stays
+        counted. Whether the query itself can continue is decided where it
+        does (``acquire``): a preparation without its circuit needs
+        ``Run.resume(rebuild_preparations=True)``, a completed compilation is
+        submitted, and a failed or cancelled one stops the run with its
+        status, never preparing the query again. A submitted attempt and a
+        remote preparation still running keep their recovery.
         """
-        final = (options.sampling.total_shots
-                 if options.sampling is not None and state["phase"] not in ("final", "complete")
-                 and reconstruction.acquisition.matrix_measurement == "grouped" else 0)
-        try:
-            run.check_capacity(preparations=preparations, circuits=circuits, shots=shots + final)
-        except ValueError as error:
-            if not final or "max_total_shots" not in str(error):
-                raise
-            raise ValueError(f"{error} The requested shots include the {final} total_shots of the two final "
-                             "PencilSampling stages, which this Plan spends once its growth stops.") from None
+        if pending_event(pending) is not None:
+            return False
+        remote = run._state["remote_preparations"].get(pending_preparation(pending)[0])
+        return remote is None or remote.status in {"completed", "failed", "cancelled"}
+
+    def admit_growth(*, preparations, circuits):
+        """Count only new work in the current stage. Each circuit uses the Plan's growth shot count."""
+        run.check_capacity(preparations=preparations, circuits=circuits, shots=(plan.shots or 0) * circuits)
+
+    def block_limits():
+        """Whether a circuit or shot limit can refuse a block of quantum queries (``admit_block``)."""
+        return plan.execution == "quantum" and (run.limits.max_total_circuits is not None or (
+            plan.shots is not None and run.limits.max_total_shots is not None))
+
+    def missing_work(points):
+        """Return the preparations and acquisitions that the distinct queries ``points`` still need.
+
+        A collected observation or an attempt already reserved for a pending
+        query needs nothing more. A saved preparation or a pending remote
+        preparation needs only its acquisition, and a missing preparation, an
+        interrupted local one included, needs both.
+        """
+        preparations = circuits = 0
+        for point in points:
+            if point.content_id in context.observations:
+                continue
+            pending = next((item for item in state["pending"] if item["point_id"] == point.content_id), None)
+            if pending is not None and pending_event(pending) is not None:
+                continue
+            identity, prepared_id = (None, None) if pending is None else pending_preparation(pending)
+            preparations += prepared_id is None and identity not in run._state["remote_preparations"]
+            circuits += 1
+        return preparations, circuits
+
+    def admit_block(points):
+        """Check the distinct queries still needed for this screen or energy evaluation."""
+        if not block_limits():
+            return
+        preparations, circuits = missing_work(points)
+        if circuits:
+            admit_growth(preparations=preparations, circuits=circuits)
+
+    reduction = None
+
+    def reduction_work():
+        """Return the scalar products of one exact pair reduction (``pair_reducer.pair_work``), computed once per drive.
+
+        It depends only on the qubits, the terms and their flips, so every
+        pair reduction of the Plan counts the same.
+        """
+        nonlocal reduction
+        if reduction is None:
+            from .fixed_basis import pair_reduction_point
+            from .pair_reducer import pair_work
+
+            point = pair_reduction_point(
+                reconstruction.processed_hamiltonian.identity,
+                [t.coefficient for t in reconstruction.nonidentity_terms],
+                reconstruction.num_qubits, diagonal=False)
+            reduction = pair_work(json.loads(point.parameters))
+        return reduction
 
     def acquire(point):
-        """Resume or start the data collection for one resolved query and record its result once."""
+        """Reuse this iteration's completed query or resume its own preparation and submission."""
         if point.content_id in context.observations:
             return context.observations[point.content_id]
         pending = next(
@@ -2599,7 +2694,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
             pending = dict(
                 point=point.model_dump(mode="json", exclude_computed_fields=True),
                 point_id=point.content_id,
-                seed=run.rng.next_seed(),
+                seed=run._next_seed(),
                 sequence=run.checkpoint_sequence + 1,
                 preparation_sequence=run.checkpoint_sequence + 1,
                 preparation_id=None,
@@ -2614,30 +2709,36 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 raise _AcquisitionPending(pending_status(pending))
             chunk = _single_chunk(run.completed_observation(event.attempt))
         else:
-            prepared_id = pending["prepared_id"]
-            preparation_id = pending["preparation_id"] or run.preparation_for_checkpoint(
-                pending["preparation_sequence"]
-            )
-            if prepared_id is None and preparation_id is not None:
-                prepared_id = run._state["preparation_charges"][preparation_id].prepared_id
-            _, observation = point.resolved_observation(plan)
-            admit_growth(circuits=int(plan.execution == "quantum"), shots=observation.shots)
+            preparation_id, prepared_id = pending_preparation(pending)
+            remote = preparation_id in run._state["remote_preparations"]
+            quantum = plan.execution == "quantum"
+            admit_growth(preparations=int(quantum and prepared_id is None and not remote), circuits=int(quantum))
             if prepared_id is not None:
                 prepared = run._state["handles"].get(prepared_id) or restore_prepared(
                     prepared_id, run=run, for_submission=True
                 )
-            elif preparation_id is not None:
-                if preparation_id not in run._state["remote_preparations"]:
-                    raise RuntimeError(
-                        "original ADAPT preparation was interrupted; it was not repeated"
-                    )
+            elif remote:
                 from nwqlib._remote_preparation import refresh_preparation
 
                 prepared = refresh_preparation(preparation_id, run=run)
+            elif preparation_id is not None:
+                # A local preparation stopped after its charge. Only the rebuild
+                # that Run.resume(rebuild_preparations=True) requests prepares the
+                # query again, with its saved seed, under a new preparation
+                # checkpoint that this query's state then names.
+                if not run._state["rebuild_requested"]:
+                    from nwqlib._prepared_execution import _not_rebuilt
+
+                    raise _not_rebuilt(f"ADAPT query {pending['point_id']}")
+                pending["preparation_sequence"] = run.checkpoint_sequence + 1
+                save()
+                prepared = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=pending["seed"]),
+                                              checkpoint_sequence=pending["preparation_sequence"])
             else:
-                prepared = prepare_experiment(
-                    point, run=run, runtime=RuntimeOptions(seed=pending["seed"])
-                )
+                # The charge names this query's own checkpoint, so a preparation
+                # that a caller makes directly never stands in for the query.
+                prepared = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=pending["seed"]),
+                                              checkpoint_sequence=pending["preparation_sequence"])
             if isinstance(prepared, PendingPreparation):
                 pending["preparation_id"] = prepared.preparation_id
                 save()
@@ -2651,7 +2752,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 raise _AcquisitionPending("pending_acquisition")
         for item in _chunks(chunk):
             run.collect(item)
-        accept_chunk(point, chunk, fresh=True)
+        context.observations[point.content_id] = chunk
         state["pending"].remove(pending)
         save()
         return chunk
@@ -2724,25 +2825,39 @@ def drive_adapt(plan, *, run, prepare_only=False):
             return value, np.array([values[f"gradient_{j}"] for j in range(len(request["theta"]))])
         return value
 
-    # Charge a new logical objective before its constituent acquisitions, while
-    # reusing already collected values at an identical parameter point.
+    def evaluated(points):
+        """Whether the optimizer has already evaluated the energy input of the queries ``points``.
+
+        Every query must have an observation, which only this controller's
+        own attempts supply. It acquires an energy query only for an
+        evaluation that it has counted, and the single ``active_energy``
+        request finishes before any other evaluation, so a partly read input
+        is never found here. An input without queries, of a quantum Plan for
+        a scalar Hamiltonian, needs no evaluation.
+        """
+        return all(point.content_id in context.observations for point in points)
+
+    # Count a new energy input against max_evals before its acquisitions, and
+    # reuse the values of an input that the optimizer has already evaluated.
     def evaluate_energy(theta, *, insertion=None, role="objective", gradient=False):
-        """Return the product-state energy at ``theta``, counting a new point against the evaluation limit.
+        """Return the product-state energy at ``theta``, counting a new input against the evaluation limit.
 
         This is the ``evaluate`` callback of ``optimize_product``. ``role`` is
         ``objective`` or ``derivative``, and ``insertion`` selects a
         Pauli-insertion derivative query. With ``gradient`` a classical query
-        returns ``(energy, gradient)`` of one energy-and-gradient evaluation,
-        so ``max_evals`` counts distinct evaluated parameter
-        points, and an energy and gradient at the same point are counted once.
-        Raises ``_EvaluationBudgetExhausted`` when a new point would exceed
-        ``max_evals``.
+        returns ``(energy, gradient)`` of one energy-and-gradient evaluation.
+        ``max_evals`` counts distinct inputs, the ordered generators with
+        their binary64 angles and the insertion, in the order the optimizer
+        first asks for them. Its energy groups, and a classical energy with
+        its gradient, are one input. A repeated input reuses its values
+        uncounted (``evaluated``). Raises ``_EvaluationBudgetExhausted`` when
+        a new input would exceed ``max_evals``.
         """
         points = energy_points(theta, insertion)
         request = dict(
             theta=list(theta), insertion=None if insertion is None else list(insertion), role=role
         )
-        if all(point.content_id in context.observations for point in points):
+        if evaluated(points):
             return finish_energy(request, points, gradient=gradient)
         if state["active_energy"] is not None:
             raise ValueError("optimizer advanced before its original energy query completed")
@@ -2751,27 +2866,35 @@ def drive_adapt(plan, *, run, prepare_only=False):
         state["energy_queries"] += 1
         state["active_energy"] = request
         save()  # Reserve the logical query before any of its native attempts.
-        return complete_saved_energy(gradient)
+        return complete_saved_energy(gradient, points)
 
-    def complete_saved_energy(gradient=False):
-        """Run the energy query that was already counted, if any, and return its value (``finish_energy``)."""
+    def complete_saved_energy(gradient=False, points=None):
+        """Run the energy query that was already counted, if any, and return its value (``finish_energy``).
+
+        Check all missing groups of this evaluation together, including
+        when completing an evaluation after reopening the Run.
+        """
         request = state["active_energy"]
         if request is None:
             return
-        points = energy_points(request["theta"], request["insertion"])
+        if points is None:
+            points = energy_points(request["theta"], request["insertion"])
+        admit_block(points)
         values = {}
         for point in points:
-            chunk = acquire(point)
-            if chunk is not None:
-                values.update(_read_values(plan, point, chunk))
-        if state["pending"]:
-            raise _AcquisitionPending(pending_status(state["pending"][0]))
+            values.update(_read_values(plan, point, acquire(point)))
         return finish_energy(request, points, values, gradient)
 
     def result():
-        """Analyze the Run's saved trajectory into an ``ADAPTResult``."""
+        """Report the Run's saved trajectory through the selected Method's ``analyze`` with its default settings.
+
+        A subclass that only changes how a Result is reported, for example its
+        overlap cutoff, so reports the first Result and a partial one as
+        ``result.analyze()`` does. The saved decisions, history and allocation
+        stay as they were made at the Plan's cutoff.
+        """
         run.progress("analyze", 0, 1)
-        analyzed = analyze_adapt(plan, run.data, settings={})
+        analyzed = plan.method.analyze(plan, run.data, settings={})
         run.progress("analyze", 1, 1)
         return analyzed
 
@@ -2862,6 +2985,12 @@ def drive_adapt(plan, *, run, prepare_only=False):
         )
         if basis_point is not None and basis_point.content_id not in context.observations:
             raise ValueError("completed matrix stage lacks its full-product source")
+        if len(state["history"]) != iteration:
+            raise ValueError(
+                "controller projected stage differs from its committed decision history"
+            )
+        # The round's record starts with the optimizer's energy queries since
+        # the last selection and the new matrix elements of its basis.
         record = dict(
             iteration=iteration,
             selected=[i for i, _ in selected],
@@ -2872,8 +3001,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
             energy_decrease=None if previous is None or state["value"] is None else previous - state["value"],
             kept_rank=pencil.kept_rank,
             candidates=[],
-            new_start=state["stage_start"],
-            new_stop=len(context.contribution_order),
+            contribution_ids=round_uses(),
             gradient_norm=None,
             gradients=[],
             winner=None,
@@ -2885,13 +3013,8 @@ def drive_adapt(plan, *, run, prepare_only=False):
             sampled_failure=pencil.sampled_failure,
             sampled_enclosure_violation=pencil.sampled_enclosure_violation,
         )
-        if len(state["history"]) != iteration:
-            raise ValueError(
-                "controller projected stage differs from its committed decision history"
-            )
         state["history"].append(record)
         dirty.add(iteration)
-        state["stage_start"] = len(context.contribution_order)
         if (
             pencil.failure_reason is not None
             and pencil.overlap_filter == "sampled_positive_subspace"
@@ -2924,11 +3047,24 @@ def drive_adapt(plan, *, run, prepare_only=False):
             status = pending_status(pending)
             if status in {"intent", "uncertain", "failed", "cancelled"}:
                 raise _AcquisitionPending(status)
-        complete_saved_energy()
+            # Queries run one at a time in a fixed order, so a query without an
+            # observation whose attempt has not completed is the first query of
+            # its phase that this drive would reach, and it would stop there.
+            # Stopping now spares the points and checks of the phase before it.
+            if (run.cancel_requested is None and pending["point_id"] not in context.observations
+                    and pending_event(pending) is not None):
+                raise _AcquisitionPending(status)
+        # A cancellation ends the run on its last solved pencil once the
+        # completed work is collected, before the counted energy evaluation or
+        # any other query starts new work. Pending work with nothing outstanding
+        # (``settled``) is dropped with its preparation still counted, and a
+        # submitted attempt or a remote preparation still running stays.
         if run.cancel_requested is not None:
+            state["pending"] = [item for item in state["pending"] if not settled(item)]
             state.update(stop_reason="cancelled", pending_labels=[run.cancel_requested])
             save()
             return None if state["pending"] else result()
+        complete_saved_energy()
         # SciPy BFGS has no saved internal continuation here. Resume pending
         # acquisitions first, then explicitly restart from the completed incumbent.
         if restored and state["phase"] == "optimize" and state["optimizer"] is not None:
@@ -2952,29 +3088,43 @@ def drive_adapt(plan, *, run, prepare_only=False):
             return result()
         if not restored:
             save()
+
         def admit_stage(count):
-            """Check ``count`` new pencil queries against the Run's limits, and exact pair reductions against ``max_products``.
+            """Check remaining stage work, counting preparation and submission separately.
 
-            Each new pencil query is one circuit preparation and one
-            acquisition, and each exact pair reduction registers
-            ``pair_work`` host work, counted only under an explicit
-            ``max_products``.
+            A pending point of this stage still lacks its observation.
+            A submitted attempt has already charged both counts and its
+            shots. A saved circuit or a pending remote compilation needs
+            only its submission. A local preparation interrupted before
+            saving its circuit needs another preparation to finish. A stage
+            whose queries all have observations or submitted attempts adds
+            no work, so, as in ``admit_block``, the next new work is checked
+            instead, after the stage's measurements have been analyzed.
             """
-            if plan.shots is None and plan.method.max_products is not None:
-                from .fixed_basis import pair_reduction_point
-                from .pair_reducer import pair_work
+            preparations = count
+            for pending in state["pending"]:
+                if pending["point_id"] in context.observations:
+                    continue
+                if pending_event(pending) is not None:
+                    preparations -= 1
+                    count -= 1
+                else:
+                    identity, prepared_id = pending_preparation(pending)
+                    if prepared_id is not None or identity in run._state["remote_preparations"]:
+                        preparations -= 1
+            if not count:
+                return
+            if plan.shots is None and options.max_products is not None:
+                _check_products(count * reduction_work(), options.max_products)
+            admit_growth(preparations=preparations, circuits=count)
 
-                point = pair_reduction_point(
-                    reconstruction.processed_hamiltonian.identity,
-                    [t.coefficient for t in reconstruction.nonidentity_terms],
-                    reconstruction.num_qubits, diagonal=False)
-                _check_products(count * pair_work(json.loads(point.parameters)), plan.method.max_products)
-            admit_growth(preparations=count, circuits=count, shots=count * (plan.shots or 0))
-
-        # A matrix stage, or bounded rows stage, entered during this call has
-        # acquired nothing yet. The stage that a restored call resumes may be
-        # partly acquired, so its queries are admitted one at a time in acquire.
-        resumed_matrix = restored and state["phase"] in ("matrix", "rows")
+        # Resolving a partly measured matrix can visit every setting.
+        # Skip that pass when no stage count can reach a configured limit.
+        check_stages = plan.execution == "quantum" and (
+            run.limits.max_total_circuits is not None
+            or (run.limits.max_total_shots is not None if plan.shots else options.max_products is not None)
+        )
+        resumed_matrix = restored and state["phase"] == "matrix"
         while state["phase"] != "complete":
             if run.cancel_requested is not None:
                 state.update(stop_reason="cancelled", pending_labels=[run.cancel_requested])
@@ -2987,9 +3137,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
             # every pencil function.
             basis = basis_chains(selected) if growth is None else saved_chains(state["basis"])
             context.basis = None if growth is None else basis
-            # Before this phase's prune, so that the gates that depth
-            # screening built for the extensions still to be evaluated
-            # survive every prune of the rows phase.
+            # Retain gates while scoring the admitted extensions.
             context.pending_items = frozenset(
                 chain[-1] for chain in saved_chains(
                     label["chain"] for label in state["history"][-1]["candidates"] if label["reason"] == "candidate")
@@ -3000,8 +3148,12 @@ def drive_adapt(plan, *, run, prepare_only=False):
             if state["phase"] == "matrix":
                 # Admit the whole stage before its first query, so a limit that
                 # the stage would exceed refuses it before any of its work.
-                if plan.execution == "quantum" and not resumed_matrix:
-                    if growth is None:
+                if check_stages:
+                    if growth is None and resumed_matrix:
+                        # A resumed stage can already hold some of its own
+                        # queries, which only the actual missing queries count.
+                        admit_stage(_missing_queries(plan, basis, None, context.observations, full=selected))
+                    elif growth is None:
                         # Every pair query of an analyzed earlier basis was obtained.
                         earlier = {
                             item
@@ -3033,8 +3185,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
                     coefficients=coefficients,
                     energy=state["value"],
                 )
-                residual = _read_values(plan, point, acquire(point))["residual_norm"]
-                update_last(residual_norm=residual)
+                note_uses(residual_norm=_read_values(plan, point, acquire(point))["residual_norm"])
                 state["phase"] = "decision"
                 save()
             elif state["phase"] == "decision":
@@ -3053,8 +3204,8 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 # are saved before any of their rows is obtained, so a resume
                 # repeats no examination.
                 labels, cursor, exhausted = frontier(
-                    basis, saved_cursor(state["cursor"]), pool_size=len(reconstruction.pool), theta=options.theta,
-                    growth=growth, weight=depth_weight, reference_bound=reference_bound)
+                    basis, saved_cursor(state["cursor"]), pool_size=len(reconstruction.pool),
+                    theta=options.theta, growth=growth, weight=depth_weight, reference_bound=reference_bound)
                 state["cursor"] = [list(item) for item in cursor]
                 update_last(candidates=[dict(label, chain=[list(item) for item in label["chain"]])
                                         for label in labels])
@@ -3062,8 +3213,6 @@ def drive_adapt(plan, *, run, prepare_only=False):
                     state["phase"] = "rows"
                     save()
                 else:
-                    update_last(new_stop=len(context.contribution_order))
-                    state["stage_start"] = len(context.contribution_order)
                     stop(_round_stop_reason(labels, exhausted))
             elif state["phase"] == "rows":
                 # Each admitted extension's row and diagonal come from the
@@ -3073,10 +3222,9 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 # the cache.
                 labels = state["history"][-1]["candidates"]
                 pending_rows = [label for label in labels if label["reason"] == "candidate"]
-                if plan.execution == "quantum" and not resumed_matrix:
+                if check_stages:
                     admit_stage(sum(_missing_queries(plan, (*basis, saved_chains([label["chain"]])[0]), len(basis),
                                                      context.observations) for label in pending_rows))
-                resumed_matrix = False
                 pencil = ProjectedPencil.model_validate(state["pencil"])
                 current = metric = None
                 floor = independence_floor(options)
@@ -3086,11 +3234,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
                         h, s, _, _ = _matrix_from_observations(plan, extended, context, acquire=acquire,
                                                                receipt=receipt)
                     else:
-                        # ADAPT.plan admits bounded growth with shots only for
-                        # grouped settings, whose overlap moments decide
-                        # whether the extension is scored. Planning already
-                        # checked the projected-solve size of the enlarged
-                        # basis, at most bounded_basis_size states.
+                        # Sampled eligibility uses the grouped overlap moments of the extension.
                         moments, pairs, _ = _grouped_statistics(plan, extended, context, acquire)
                         h, s, _, _ = _grouped_matrices(len(extended), pairs)
                         entries = _overlap_settings(moments)
@@ -3107,11 +3251,11 @@ def drive_adapt(plan, *, run, prepare_only=False):
                                      overlap_cutoff=pencil.overlap_cutoff, kept_rank=pencil.kept_rank)
                     if label["reason"] in ("candidate", None):
                         label.update(candidate_score(current, h[:-1, -1], s[:-1, -1], h[-1, -1].real, floor))
-                    update_last(candidates=labels)
+                    # The extension's row informed its eligibility or score,
+                    # rejected extensions included, and is saved with it.
+                    note_uses(candidates=labels)
                     save()
                 ranked = [k for k, label in enumerate(labels) if label["reason"] == "ranked"]
-                update_last(new_stop=len(context.contribution_order))
-                state["stage_start"] = len(context.contribution_order)
                 if not ranked:
                     # With shots, a round none of whose evaluated extensions
                     # passed the sampled eligibility stops as noise-inconclusive
@@ -3158,9 +3302,38 @@ def drive_adapt(plan, *, run, prepare_only=False):
                         if active
                         else ()
                     )
-                    for group in groups:
-                        point = _point(plan, "screen", right=selected, group=group)
-                        measured.update(_read_values(plan, point, acquire(point)))
+                    # A screen stopped and continued in this live context, as
+                    # after an interruption or while its groups return one at a
+                    # time from a provider, finds the points it already
+                    # resolved and the values it already decoded. Without a
+                    # limit a point is resolved only when the screen reaches it.
+                    if context.screen is None or context.screen[0] != selected:
+                        context.screen = (selected, {}, {})
+                    _, resolved, decoded = context.screen
+
+                    def screen_point(group):
+                        if group not in resolved:
+                            resolved[group] = _point(plan, "screen", right=selected, group=group)
+                        return resolved[group]
+
+                    # Every group that meets an active commutator label is needed for
+                    # the gradient norm and the winner, so under a circuit or shot limit
+                    # the screen is checked whole before its first new query.
+                    points = map(screen_point, groups)
+                    if block_limits():
+                        points = tuple(points)
+                        admit_block(points)
+                    for point in points:
+                        # acquire still records the observation's use and any
+                        # pending work, and a value is kept only once its
+                        # complete observation has been read without error.
+                        observation = acquire(point)
+                        first = _chunks(observation)[0].content_id
+                        held = decoded.get(point.content_id)
+                        if held is None or held[0] != first:
+                            held = decoded[point.content_id] = first, _read_values(plan, point, observation)
+                        measured.update(held[1])
+                    context.screen = None
                     # [H, A_i] = sum_r b_ir P_(k_ir) (adapt_inputs.CommutatorTable), so its
                     # expectation is the coefficient-weighted sum of the measured labels.
                     # Every label of a remaining member is active and measured.
@@ -3170,13 +3343,11 @@ def drive_adapt(plan, *, run, prepare_only=False):
                 if not isfinite(norm):
                     raise _PartialData(("gradient norm is not representable in binary64",))
                 winner = max(remaining, key=lambda i: (abs(gradients[i]), -i))
-                update_last(
+                note_uses(
                     gradient_norm=norm,
                     gradients=sorted(gradients.items()),
                     winner=winner if norm > reconstruction.gradient_norm_floor else None,
-                    new_stop=len(context.contribution_order),
                 )
-                state["stage_start"] = len(context.contribution_order)
                 if norm <= reconstruction.gradient_norm_floor:
                     stop("gradient_norm_floor")
                     continue
@@ -3253,27 +3424,32 @@ def drive_adapt(plan, *, run, prepare_only=False):
             # Under PencilSampling, measure the value basis afresh once growth
             # has stopped: a uniform pilot, one allocation and a main stage
             # (pencil_workflow.advance_stages). Every stage point binds its
-            # stage, so no selection query or moment serves it, and the main
-            # pencil is solved from the main-stage chunks alone.
+            # stage, so no selection query or moment serves it. The allocation
+            # and the main pencil read the measurement that each stage row
+            # scheduled, so a direct measurement of the same point never
+            # replaces it, whenever it was collected.
             elif state["phase"] == "final":
                 final, chosen = state["final"], _value_chains(state, growth is not None)
                 if prepare_only:
                     # nwqlib.prepare drives a fresh Run, which reaches this
                     # phase only when it measures nothing.
                     raise _PreparedOnly
-                if "stage" not in final:
-                    m = (sampled_setting_count(len(chosen), len(reconstruction.energy_groups),
-                                               reconstruction.acquisition.quadratures)
-                         if reconstruction.acquisition.matrix_measurement == "grouped" else 0)
-                    if m:
-                        # The final basis is known only now, so the analysis of
-                        # its stages is checked here, before the first pilot circuit.
-                        from .adapt import _admit_final_analysis
-                        _admit_final_analysis(options, len(chosen), reconstruction.num_qubits,
-                                              reconstruction.energy_groups, len(reconstruction.nonidentity_terms),
-                                              reconstruction.acquisition.quadratures)
-                    run.check_capacity(preparations=2 * m, circuits=2 * m,
-                                       shots=options.sampling.total_shots if m else 0)
+                fresh, sampling = "stage" not in final, options.sampling
+                m = ((sampled_setting_count(len(chosen), len(reconstruction.energy_groups),
+                                            reconstruction.acquisition.quadratures)
+                      if reconstruction.acquisition.matrix_measurement == "grouped" else 0)
+                     if fresh else len(state["pilot_counts"]))
+                if fresh and sampling.total_shots < 4 * m:
+                    state.update(phase="complete", stop_reason="insufficient_final_shots", pending_labels=[
+                        f"Growth stopped at {final['stop_reason']}. The {m} selected settings need at least "
+                        f"{4 * m} final shots, with {sampling.total_shots} requested. No pilot or main shots ran."
+                    ])
+                    save()
+                    continue
+                request = two_stage_measurements(m, lambda: pilot_split(
+                    sampling.total_shots, sampling.pilot_fraction, m))._run_request()
+                if fresh:
+                    run.check_capacity(**request)
                     fields = pencil_workflow.new_state(options.sampling, m)
                     state.update({field: fields.pop(name) for name, field in _FINAL_FIXED.items()})
                     final.update(fields)
@@ -3303,30 +3479,46 @@ def drive_adapt(plan, *, run, prepare_only=False):
                     return points[stage][index](shots)
 
                 def decide():
-                    """Return the allocation that ``pencil_workflow.pilot_decision`` makes from the pilot moments, read and oriented as for the selection pencils."""
+                    """Return the allocation that ``pencil_workflow.pilot_decision`` makes from the scheduled pilot moments, read and oriented as for the selection pencils.
+
+                    The chunks it reads are saved in ``final["pilot_sources"]``
+                    with the allocation.
+                    """
+                    pilot = pencil_workflow.scheduled_observations(run, FINAL_WORKFLOW, 0, len(stages["pilot_counts"]))
+                    final["pilot_sources"] = [chunk.content_id for chunk in pilot.values()]
                     settings, moments = _grouped_moments(
-                        plan, chosen, AdaptContext(observations=_observation_index(run.observations.chunks)),
-                        stage=0, counts=stages["pilot_counts"])
+                        plan, chosen, AdaptContext(observations=pilot), stage=0, counts=stages["pilot_counts"])
                     return pencil_workflow.pilot_decision(
                         options.sampling, settings, moments, basis_size=len(chosen),
                         identity_shift=reconstruction.identity_shift,
                         enclosure=processed_pauli_enclosure(reconstruction), cutoff=options.overlap_cutoff)
 
                 if not pencil_workflow.advance_stages(run, stages, save=save_stages, resolve=resolve,
-                                                      decide=decide):
+                                                      decide=decide, workflow=FINAL_WORKFLOW, request=request,
+                                                      rec=reconstruction, basis_size=len(chosen)):
                     if run.cancel_requested is not None:
                         continue
-                    raise _AcquisitionPending(pending_status(stages["pending"]))
+                    rows = pencil_workflow.stage_rows(stages, FINAL_WORKFLOW, resolve)
+                    raise _AcquisitionPending(stage_status(run, rows["stage"], len(rows["shots"])))
                 counts = stages["decision"]["main_counts"]
                 if counts:
                     state["analysis_in_progress"] = True
                     state["analysis_attempts"] += 1
                     save()
                     run.progress("analyze", 0, 1)
-                    main = AdaptContext(observations=_observation_index(run.observations.chunks))
-                    main.matrix_data = (chosen, _grouped_matrices(
-                        len(chosen), _grouped_statistics(plan, chosen, main, stage=1, counts=counts)[1]))
-                    pencil = _pencil_from_observations(plan, chosen, main)
+                    # Only the scheduled main measurements form the pencil, and
+                    # their chunks are saved with it.
+                    main = AdaptContext(observations=pencil_workflow.scheduled_observations(
+                        run, FINAL_WORKFLOW, 1, len(counts)))
+                    final["main_sources"] = [chunk.content_id for chunk in main.observations.values()]
+                    try:
+                        pairs = _grouped_statistics(plan, chosen, main, stage=1, counts=counts)[1]
+                        main.matrix_data = (chosen, _grouped_matrices(len(chosen), pairs))
+                        pencil = _pencil_from_observations(plan, chosen, main)
+                    except ResourceLimitError:
+                        state["analysis_in_progress"] = False
+                        save()
+                        raise
                     run.progress("analyze", 1, 1)
                     state.update(analysis_in_progress=False,
                                  value=pencil.eigenvalues[0] if pencil.eigenvalues else None,
@@ -3422,8 +3614,10 @@ def recover_adapt_analysis(plan, *, run):
     """Reopen an interrupted projected analysis for an explicit retry.
 
     Recovery is allowed only when the saved state is this Plan's analysis
-    phase, nothing is pending and every attempt completed. Each original
-    matrix observation is validated before the state is cleared, and the
+    phase and none of its measurements is pending. The state of other
+    attempts of the Run, such as a separately submitted measurement whose
+    outcome is uncertain, does not affect it. Each original matrix
+    observation is validated before the state is cleared, and the
     retry is recorded in ``analysis_retries``. The next drive then repeats the
     analysis from the same observations. This is the explicit step behind
     ``run.resume(reanalyze=True)`` (docs/run_archives.md).
@@ -3432,10 +3626,10 @@ def recover_adapt_analysis(plan, *, run):
     analysis of the main stage, or an interrupted allocation, which
     ``pencil_workflow.advance_stages`` marks with
     ``final["allocation_in_progress"]``. Before it clears the marker, it
-    requires no pending stage point and a count table of every setting of
-    the value basis in the interrupted stage, main or pilot, and checkpoints
-    the retry, which names that stage. Nothing is measured or submitted
-    again.
+    requires no pending stage point and the scheduled count table of every
+    setting of the value basis in the interrupted stage, main or pilot
+    (``pencil_workflow.scheduled_observations``), and checkpoints the
+    retry, which names that stage. Nothing is measured or submitted again.
     """
     state = run.checkpoint_state
     if isinstance(state, dict):
@@ -3450,23 +3644,23 @@ def recover_adapt_analysis(plan, *, run):
         or state.get("phase") != ("analysis" if final is None else "final")
         or state.get("pending")
         or state.get("active_energy") is not None
-        or final is not None and final.get("pending") is not None
     ):
         raise ValueError(
             "reanalyze requires this ADAPT controller's interrupted projected analysis"
         )
     trace = run.trace
-    if any(event.status != "completed" for event in trace.events):
-        raise ValueError("analysis recovery cannot resolve an uncertain acquisition")
     bounded = plan.method.basis_growth is not None
     if final is None:
         basis = (saved_chains(state["basis"]) if bounded
                  else basis_chains(tuple(zip(state["selected"], state["theta"], strict=True))))
         stage, counts = -1, None
+        observations = _observation_index(run.observations.chunks, trace.events)
     else:
+        # The retried allocation or main analysis reads the scheduled stage
+        # measurements, as the interrupted one did.
         basis = _value_chains(state, bounded)
         stage, counts = (0, state["pilot_counts"]) if allocation else (1, state["shot_allocation"]["main_counts"])
-    observations = _observation_index(run.observations.chunks)
+        observations = pencil_workflow.scheduled_observations(run, FINAL_WORKFLOW, stage, len(counts))
     grouped = plan.reconstruction.acquisition.matrix_measurement == "grouped"
     for _, _, _, point in _matrix_entries(plan, basis, observations, stage=stage, counts=counts):
         point = point()
@@ -3537,19 +3731,24 @@ def analyze_adapt(plan, data, *, settings):
     state as they were decided. With ``settings={"overlap_cutoff": c}`` the
     pencil of the value basis (``value_selected`` and ``value_theta``, or the
     explicit ``value_basis`` chains of bounded growth) is solved
-    again from its saved observations at cutoff ``c``. No circuit runs and
-    the history is not rewritten. Under ``ADAPT.sampling`` the
+    again from its saved observations at cutoff ``c``, the controller's own
+    observation of each query as growth used it (``_observation_index``), never a
+    measurement that a caller submitted directly. No circuit runs and the
+    history is not rewritten. Under ``ADAPT.sampling`` the
     ``ShotAllocation`` is read from the saved stage fields as decided, and
     once the analysis of the main stage has completed, the pencil, the group
     moments, the pair variances and ``contribution_ids`` are those of the
-    main-stage chunks alone, also at a new cutoff. Otherwise, as after a
-    stop inside a stage, ``contribution_ids`` lists the selection chunks
-    (``stage`` -1) that grew the basis and no pilot or main-stage chunk.
-    Without sampling it lists every chunk.
+    scheduled main-stage chunks that it saved (``final["main_sources"]``),
+    also at a new cutoff. Otherwise, as after a stop inside a stage or
+    without sampling, ``contribution_ids`` lists the chunks that the saved
+    rounds used, in collection order, and no pilot or main-stage chunk. A
+    collected chunk that no decision used stays in ``data`` only.
     """
     from .adapt import METHOD
 
     reanalysis_settings(settings, ("overlap_cutoff",), "ADAPT")
+    # The cutoff is checked before any saved observation is read.
+    cutoff = overlap_cutoff(settings.get("overlap_cutoff", plan.method.overlap_cutoff))
     chunks = tuple(_matched_query_chunks(plan, data))
     import json
 
@@ -3561,21 +3760,23 @@ def analyze_adapt(plan, data, *, settings):
     state = _joined_history(state)
     raw = state.get("pencil")
     pencil = None if raw is None else ProjectedPencil.model_validate(raw)
-    cutoff = settings.get("overlap_cutoff", plan.method.overlap_cutoff)
-    if not isinstance(cutoff, (int, float)) or not 0 < cutoff < float("inf"):
-        raise ValueError("overlap_cutoff must be positive and finite")
     # A new overlap cutoff reuses the basis that produced the saved value.
     # Later selected-but-unprojected coordinates, or a bounded chain added
     # after the last analysis, must not replace that basis.
     bounded = plan.method.basis_growth is not None
     basis = _value_chains(state, bounded)
-    context = AdaptContext(observations=_observation_index(chunks))
     # The saved pencil is the main stage's once its analysis has ended the
     # run, which only follows the complete main stage.
     final, decision = state.get("final"), state.get("shot_allocation")
     allocation = None if decision is None else ShotAllocation.model_validate(decision)
     main = (decision["main_counts"] or None
             if allocation is not None and final["stage"] == 2 and state.get("phase") == "complete" else None)
+    if main is None:
+        context = AdaptContext(observations=_observation_index(chunks, data.trace.events))
+    else:
+        sources = set(final["main_sources"])
+        context = AdaptContext(observations={chunk.realization_id: chunk for chunk in chunks
+                                             if chunk.content_id in sources})
     # The value basis's group statistics and pair constructions are read from
     # the same observations and Plan rule, without new acquisition. One
     # grouped pass supplies the moments and the matrices a new cutoff solves.
@@ -3619,9 +3820,7 @@ def analyze_adapt(plan, data, *, settings):
                 optimizer_attempts=item["optimizer_attempts"],
                 optimizer_rounds=item["optimizer_rounds"],
                 energy_queries=item["energy_queries"],
-                contribution_ids=tuple(
-                    chunk.content_id for chunk in chunks[item["new_start"] : item["new_stop"]]
-                ),
+                contribution_ids=tuple(item["contribution_ids"]),
                 sampled_failure=item["sampled_failure"],
                 sampled_enclosure_violation=item["sampled_enclosure_violation"],
                 energy_decrease=item["energy_decrease"],
@@ -3638,13 +3837,11 @@ def analyze_adapt(plan, data, *, settings):
     # The main pencil uses the main-stage chunk behind each of its moments.
     # Before a completed main analysis, as after a stop inside a stage, the
     # Result reports the last pencil that the growth solved, so it uses the
-    # whole selection trajectory: the chunks whose `stage` is -1, or every
-    # chunk without PencilSampling, which binds no `stage`. Pilot chunks only
-    # choose the main shots, and main-stage chunks enter the Result only
-    # through a completed main analysis.
+    # growth data that the saved rounds used, which chose the basis and stopped
+    # its growth. Pilot chunks only choose the main shots, and main-stage
+    # chunks enter the Result only through a completed main analysis.
     if main is None:
-        used = {chunk.content_id for chunk in chunks
-                if {item.parameter: item.value for item in chunk.bindings}.get("stage", -1) == -1}
+        used = {item for row in history for item in row.contribution_ids}
     else:
         used = {moment.contribution_id for moment in moments}
     return ADAPTResult(
@@ -3680,5 +3877,6 @@ def analyze_adapt(plan, data, *, settings):
         origin=capture_analysis_origin(
             analyzer=METHOD, method_id=plan.method.content_id, dependencies=("numpy", "scipy")
         ),
-        facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+        facts=exact_readout_sampling(plan, data.observations, available=value is not None,
+                                     random_draws=False),
     )._attach(plan, data)

@@ -180,15 +180,9 @@ def test_sampled_pair_rows_are_one_range_axis_counted_without_enumeration(monkey
     assert not built
 
 
-def test_sampled_pair_row_points_resolve_and_forecast_one_by_one(monkeypatch):
-    """Each row is one static point ``pairs[row=i]``, resolved with its row and forecast as a planned execution.
-
-    `Plan._point_realization`, which analysis uses without building the point's Program, equals
-    `Plan.resolve` of the same point. The profile forecast resolves every row point of this static Plan, and
-    lists the axis as unpredicted instead when the Method declares its experiments query templates.
-    """
+def test_sampled_pair_row_points_resolve_one_by_one():
+    """Each static row matches the point that analysis uses without building the Program."""
     from nwqlib import NormSquared
-    from nwqlib.backends.assessment import _profile_points
     from nwqlib.ir import Binding
     from nwqlib.operators import ingest_pauli
 
@@ -201,15 +195,9 @@ def test_sampled_pair_row_points_resolve_and_forecast_one_by_one(monkeypatch):
     for point in points:
         resolved = chosen.resolve("pairs", bindings=point.bindings)
         assert chosen._point_realization("pairs", point.bindings) == resolved
-    forecast, unpredicted = _profile_points(chosen)
-    assert [item.bindings for item in forecast] == [point.bindings for point in points] and not unpredicted
     # The row axis takes every row, so the Program cannot fix one.
     with pytest.raises(ValueError, match="Program bindings conflict with range axes"):
         chosen.construction.program.bind(row=2)
-    monkeypatch.setattr(LCHS, "query_catalog_reason", lambda self: "each row is a query")
-    forecast, unpredicted = _profile_points(chosen)
-    assert forecast == () and unpredicted == ("pairs: range-axis points of a query template are not expanded "
-                                              "for forecasting",)
 
 
 def test_sampled_input_preparations_are_shared_and_rebuilt_after_archive(tmp_path, monkeypatch):
@@ -666,41 +654,34 @@ def test_sampled_pair_rows_measured_directly_reach_the_reopened_result(tmp_path,
     assert result.value == pytest.approx(a/(a+b), abs=1e-14)
 
 
-def test_a_collected_repeat_of_a_measured_row_stops_the_run_before_the_missing_row(tmp_path, monkeypatch):
-    """LCHS analyzes one measurement per row, so a collected repeat of a measured row stops continuation before new work.
+def test_sampled_pair_rows_refuse_a_fixed_sampler_stream_that_another_row_used():
+    """Sampled-pair rows with explicit shots are independent row means, so a row on a used fixed seed is refused.
 
-    The Run measures row 0 and stops before row 1. A repeat of row 0, collected at its submission, would make
-    the analysis refuse after row 1 was paid for, so the reopened Run refuses at once and measures nothing. Both
-    measurements of row 0 stay readable by their attempts.
+    For A = 0.3 I + 0.2i Z and u(0) = |0>, Z|0> = |0> keeps u(t) a multiple of |0>, and X|0> = |1> makes the
+    quadratic form <u|X|u> exactly zero. Rows on one fixed sampler stream repeat one outcome, so their mean
+    would sit at one sign of the score magnitude while the Hoeffding radius assumes independent rows. The
+    refused row leaves no attempt. A row prepared with another seed is measured, and the Result keeps its radius.
     """
-    import nwqlib
-    from nwqlib import _prepared_execution as acquisition
+    from nwqlib.core.planning import RuntimeOptions
     from nwqlib.execution import Run, prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
 
-    replies = iter([{"00": 4}, {"00": 2, "10": 2}])
-    run_plan = _two_rows(monkeypatch, replies)
-    original, calls = acquisition.submit_experiment, []
-
-    def first_only(*args, **kwargs):
-        if calls:
-            raise RuntimeError("stop before row 1")
-        calls.append(1)
-        return original(*args, **kwargs)
-    with Run(run_plan, directory=tmp_path / "run") as run:
-        with monkeypatch.context() as patch:
-            patch.setattr(acquisition, "submit_experiment", first_only)
-            with pytest.raises(RuntimeError, match="before row 1"):
-                run.resume()
-        (owned,) = run.observations.chunks
-        repeat = submit_experiment(prepare_experiment(_row(run_plan, 0), run=run), run=run, collect=True)
-    with nwqlib.load_run(tmp_path / "run") as run:
-        for call in (run.resume, run.wait):
-            with pytest.raises(RuntimeError, match=rf"setting 'pairs\[row=0\]' has the collected measurement "
-                               rf"{repeat.attempt} besides its own measurement {owned.attempt}, and LCHS analyzes "
-                               "one measurement per setting"):
-                call()
-        assert next(replies, None) is None and run.trace.jobs == 2
-        assert [run.completed_observation(chunk.attempt) for chunk in (owned, repeat)] == [owned, repeat]
+    problem = LinearDynamics(A=ingest_pauli([("I", .3), ("Z", .2j)], num_qubits=1), initial_state=[1., 0.], time=.7)
+    run_plan = plan(problem, method=LCHS(estimator=SampledPairs(repeats=1), ham_evo="trotter_error_budgeted"),
+                    output=QuadraticForm(observable=ingest_pauli([("X", 1.)], num_qubits=1)), shots=4, seed=7)
+    with Run(run_plan, progress=False) as run:
+        def measure(row, seed):
+            handle = prepare_experiment(_row(run_plan, row), run=run, runtime=RuntimeOptions(seed=seed))
+            return submit_experiment(handle, run=run, collect=True)
+        measure(0, 7)
+        with pytest.raises(ValueError, match="sampler stream of seed 7 has already been used"):
+            measure(1, 7)
+        assert len(run.trace.events) == 1
+        measure(1, 11)
+        result = run.wait()
+        assert len(run.trace.events) == 4
+        assert len({receipt.counts_sampling.seed for receipt in result.data.receipts}) == 4
+        assert result.pair_estimate.sampling_radius_q > 0
 
 
 def _counts_problem():
@@ -1486,6 +1467,38 @@ def test_sampled_pair_run_reports_raw_partial_sums_and_continues_only_missing_ro
         return m.rows.array.tolist(), m.sum_q, m.sum_n, m.sum_qq, m.sum_nn, m.sum_qn, m.cluster_q, m.cluster_n
     assert numbers(result.pair_moments) == numbers(single.pair_moments)
     assert result.pair_estimate.model_dump(exclude={"parent_id"}) == single.pair_estimate.model_dump(exclude={"parent_id"})
+
+
+def test_progress_keeps_a_rows_only_direct_measurement_when_another_row_is_chosen(tmp_path):
+    """Both rows of a two-row Plan are measured directly with their 2 shots and collected, 4 shots in 2 jobs.
+
+    Choosing row 1's measurement with primary=True records that row, while row 0's measurement is still the only one
+    of its row, which the Run would take for it. Progress therefore stays complete with 4 shots before and after
+    reopening, and wait uses both rows without a new job.
+    """
+    import nwqlib
+    from nwqlib.algorithms.lchs import sampled_pair_progress
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+    from nwqlib.ir import Binding
+    from nwqlib.operators import ingest_pauli
+
+    chosen = plan(LinearDynamics(A=ingest_pauli([("I", .3), ("Z", .2j)], num_qubits=1), initial_state=[1., 0.],
+                                 time=.7), method=LCHS(estimator=SampledPairs(repeats=2), ham_evo="trotter_error_budgeted"),
+                  output=QuadraticForm(observable=ingest_pauli([("X", 1.)], num_qubits=1)), shots=4, seed=7)
+
+    def shown(run):
+        progress = sampled_pair_progress(run)
+        return run.trace.jobs, progress.status, progress.completed_rows.array.tolist(), progress.returned_shots
+
+    with Run(chosen, directory=tmp_path / "run", progress=False) as run:
+        rows = [submit_experiment(prepare_experiment(chosen.resolve("pairs", bindings=(Binding(parameter="row", value=row),)),
+                                                     run=run), run=run, collect=True) for row in (0, 1)]
+        assert shown(run) == (2, "complete", [0, 1], 4)
+        run.collect(rows[1], primary=True)
+        assert shown(run) == (2, "complete", [0, 1], 4)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert shown(run) == (2, "complete", [0, 1], 4)
+        assert run.wait().data.observations.chunks == tuple(rows) and run.trace.jobs == 2
 
 
 def _sampled_rotation(label, angle):

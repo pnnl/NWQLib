@@ -184,6 +184,8 @@ class Method(_ConstructorDisplay, Record):
     - `query_catalog_reason`: why the Plan's experiments are templates of
       queries whose parameter values the iteration chooses. The resource
       estimate of a whole Plan asks for it.
+    - `measurements`: the shots and measurement visits of one complete run
+      of a Plan, read by `Plan.measurements`.
     - `error_model`: the known and unavailable error sources of a Plan.
     - `verify` and `recover_analysis`: explicit extra operations, unavailable by
       default.
@@ -211,11 +213,36 @@ class Method(_ConstructorDisplay, Record):
     """
 
     descriptor: ClassVar[AlgorithmDescriptor]
-    # Internal: True when `analyze` accepts at most one collected acquisition
-    # per point of a static Plan. `execute_static` then stops before new work
-    # once a point has a collected acquisition other than its own attempt
-    # (`_adopt_manual_attempts`), because no Result could be formed.
-    _one_acquisition_per_point: ClassVar[bool] = False
+    # Internal: True when `analyze` can combine a further counts table of a
+    # measured point with that point's own table, weighting each by the shots
+    # it returned. In a Plan with pilot and main stages this holds for a
+    # main-stage point only. Only such a Method accepts an additional
+    # measurement for an explicit analysis beside its original Result.
+    _additional_counts: ClassVar[bool] = False
+    # Internal: True when the points of a static Plan are independent
+    # measurements whose shots may share an IBM job in any grouping. Under a
+    # with_batching limit, equal-shot counts of one window then form one job
+    # (`_submit_window`). Otherwise only rows of one template share a job.
+    _independent_points: ClassVar[bool] = False
+
+    @classmethod
+    def options(cls, name=None):
+        """Print the constructor options, required inputs and defaults for this Method.
+
+        Use `ADAPT.options()` to see the top-level arguments before constructing
+        an ADAPT instance. Use `ADAPT.options("sampling")` to see the arguments
+        of `PencilSampling` as well.
+
+        Args:
+            name (str | None): One constructor argument to expand, or `None`
+                for the overview.
+
+        Raises:
+            ValueError: If the named argument does not exist.
+        """
+        from nwqlib.cli import _options_table
+
+        print(_options_table(cls, option=name, expand=name is not None))
 
     def plan(self, problem, *, output, execution, shots, rng, accuracy=None):
         """Choose the circuits and readout for a problem and return the bound Plan.
@@ -334,7 +361,9 @@ class Method(_ConstructorDisplay, Record):
 
         - IBM Runtime sends every grouped point that has not run yet in one
           Sampler job, which uses one shot count, so on IBM Runtime all
-          groups of a Plan need the same shots. A Method whose points use
+          groups of a Plan need the same shots. A job size from
+          `IBMRuntimeBackend.with_batching`, or IBM's output-bit limit for
+          one job, splits them into several jobs in their order. A Method whose points use
           different shot counts keeps the default on IBM Runtime.
         - Aer asks only about the points with counts readouts and runs each
           grouped point as its own attempt with its own seed, so the groups'
@@ -380,9 +409,7 @@ class Method(_ConstructorDisplay, Record):
 
         The resource estimate of a whole Plan then passes the reason to
         [`nwqlib.resources.estimate`][nwqlib.resources.fold.estimate] as
-        `catalog`. This holds for the estimate from `nwqlib.estimate(plan)`,
-        with or without a device profile, and for `compare` and `scan`. That
-        estimate:
+        `catalog`. Both `nwqlib.estimate(plan)` and `compare` use this estimate, which
 
         - reports a count as zero only when no query can contribute to it
         - leaves the other counts unavailable with the reason, except
@@ -391,13 +418,53 @@ class Method(_ConstructorDisplay, Record):
           root of the Program, which keep their values
         - labels each width and byte peak as a footprint of the templates
 
-        The forecast of one point with every parameter value bound estimates
-        that point's construction without the reason.
+        The default `measurements` leaves the totals unavailable with
+        the reason, so such a Method overrides `measurements` with the
+        counts that its iteration fixes, such as a shot budget.
 
         Returns:
             reason (str | None): The reason, or `None`.
         """
         return None
+
+    def measurements(self, plan):
+        """Return the shots and measurement visits that one complete run of `plan` requests.
+
+        [`Plan.measurements`][nwqlib.core.planning.Plan.measurements] calls it once per
+        Plan and keeps the answer. Both `print(plan)` and `nwqlib.estimate(plan)`
+        show these counts. The hook must read only the Plan and its
+        records, and never plan, prepare, compile, run or draw random
+        numbers.
+
+        The default suits a Method whose every experiment point runs once,
+        as the default `execute` runs them. Each point of each quantum
+        experiment is one visit, and the requested shots add up the shots
+        that the readout of each point fixes: the repetitions of a counts
+        measurement batch, the shots of a direct counts readout and zero for
+        exact readout. A count that the Plan does not fix is unavailable
+        with the reason, as when `query_catalog_reason` returns one, when a
+        provider-managed estimator chooses its shots, when a batch's shots
+        depend on the point, or when the Method overrides
+        `specialize_experiment` and the Plan has a direct experiment.
+
+        A Method that chooses its measurements while it runs overrides it to
+        state what is known, for example a budget that a pilot and a main
+        stage always spend in full. Build the counts with
+        `nwqlib.resources.records.measurement_count`, which labels a count
+        exact, conditional with its premises, or unavailable with its
+        reason, and names what it covers: the whole run, a stage
+        (`stage=`) or each visit (`per_visit=True`). Return a
+        [`PlanMeasurements`][nwqlib.resources.records.PlanMeasurements].
+
+        Args:
+            plan (Plan): The Plan.
+
+        Returns:
+            measurements (PlanMeasurements): The counts of one complete run.
+        """
+        from nwqlib.core.planning import _point_measurements
+
+        return _point_measurements(plan)
 
     def execute(self, plan, *, run):
         """Advance the Run's work and return the Result when it is complete, or None while it is pending.

@@ -32,7 +32,7 @@ Replace `A` and `initial_state` to treat your own operator. The eigenvalue noteb
 
 By default the moments come from a quantum circuit built from a coefficient preparation (PREP), a signed SELECT of the Pauli terms, a reflection and parity readout. `shots=N` means N shots per elementary setting.
 
-Without `shots`, the method uses exact readout on a compatible backend, in which the simulator computes the outcome probabilities without shot sampling, subject to numerical rounding. An exact marginal on $q$ measured qubits returns $2^q$ probabilities. These count against the `max_data_bytes` limit of the [Run](../glossary.md#run) (the execution that records the observations and can be saved and reopened) before its circuit is prepared. The simulated state counts against the simulator's memory allowance.
+Omitting both `shots` and [`sampling`](#allocate-shots-by-sensitivity) selects exact readout for quantum execution on a compatible backend. The simulator computes the outcome probabilities without shot sampling, subject to numerical rounding. An exact marginal on $q$ measured qubits returns $2^q$ probabilities. These count against the `max_data_bytes` limit of the [Run](../glossary.md#run) (the execution that records the observations and can be saved and reopened) before its circuit is prepared. The simulated state counts against the simulator's memory allowance.
 
 With exact probabilities on a backend that can read several points of one simulated circuit (a trajectory readout), Lanczos prepares the initial walk state once and records the requested moments while it advances the walk, so all degrees through $2m-1$ take $m-1$ walk steps ([Proposition 58](../mathematics.md#r58)). A readout view is a basis change applied to save the probabilities of one moment and undone before the walk continues. In ideal unitary arithmetic, applying and undoing the view preserves the state from which the walk continues. Because the basis-change matrices have binary64 entries, the forward-and-adjoint pair can add the restoration error described under [Compare trajectory and separately prepared moments](#comparing-trajectory-and-separately-prepared-moments).
 
@@ -97,7 +97,7 @@ Both values approximate the lowest eigenvalue $-\sqrt{1.04}$.
 | `cutoff`, `cutoff_source` | The overlap-eigenvalue cutoff and the rule that produced it, for example `deterministic_default` for exact moments, `empirical_gram_rms` for the default sampled policy or `hoeffding_gram_bound` for the confidence policy. |
 | `gram_sampling_bound` | Conditional Hoeffding bound on the Gram perturbation, independent of the cutoff policy ([Gram noise and the confidence cutoff](#gram-noise-and-the-confidence-cutoff)). |
 | `empirical_gram_noise_frobenius_rms` | Sample-variance estimate of the Gram noise scale, without a coverage claim. |
-| `projected_backward_error` | Dimensionless backward error of the normalized pencil that the solve uses, or `None` when the denominator or the quotient is not a finite positive binary64 number. |
+| `projected_backward_error` | Dimensionless backward error of the normalized pencil that the solve uses. A zero computed residual gives zero. For a nonzero residual the value is `None` if the denominator or quotient is outside the positive finite binary64 range. |
 | `moments`, `moment_variances` | The moments $\mu_0,\ldots,\mu_{2m-1}$ used by the analysis, `None` where missing, and their empirical sample-mean variances. |
 | `failure`, `missing` | The reason no Ritz value is available, and the moment degrees without data. |
 | `target_identification` | The statement that the value is a projected estimate, not an identified ground state. |
@@ -121,7 +121,7 @@ result.save("lanczos-result")
 
 `result.save` writes the [Result](../glossary.md#result) with its moments and observations. `nwqlib.load_result("lanczos-result")` reopens it for further reanalysis without new measurements.
 
-Reanalysis can change `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and `overlap_fail_prob`, using the same moments and observations. It refuses a keyword argument of any other name with a message that lists these four.
+Reanalysis can change `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and `overlap_fail_prob`, using the same moments and observations. It refuses a keyword argument of any other name with a message that lists these four. `overlap_cutoff` takes a finite positive Python or NumPy real number, or `None` for the cutoff that `cutoff_policy` chooses, and a boolean is refused before any data is read. An operator that is a multiple of the identity needs no cutoff (`cutoff_source="scalar_operator"`), and missing moments leave it unevaluated (`"not_evaluated"`), whatever the settings. Otherwise a finite `overlap_cutoff`, set on the Method or passed to `analyze`, is used as given (`"user_fixed"`). Without one, `cutoff_policy` decides only for sampled moments, and exact moments, such as those of the `result` above, keep the numerical floor under either policy (`"deterministic_default"`). To apply the confidence policy to a Result of sampled moments whose Method fixes `overlap_cutoff`, clear it with `analyze(overlap_cutoff=None, cutoff_policy="confidence")`.
 
 Exact moments use the numerical floor `1e-12`. Sampled moments use the default regularization `max(1e-12, noise_multiplier*RMS)`, where RMS is the empirical estimate of the Gram Frobenius noise. The multiplier 1 is a tunable exploratory choice. It has no sampling-coverage or Ritz-energy guarantee. Zero empirical variance does not prove zero noise. The Result reports this policy and the independent conditional sampling bound separately.
 
@@ -129,15 +129,15 @@ Even with exact readout, the moments and the projected solve are evaluated in fi
 
 ## If the energy looks wrong
 
-Each row points to one possible source of error. A comparison isolates that source only when the compared solves use the same trial state, the same affine frame (the shift `center` and scale `alpha` that map $H$ to $K$) and the same backend assumptions. Pass `initial_state` explicitly to every solve you compare, because an omitted state is drawn from the planning random generator. Compare `center` and `alpha` in `result.plan.reconstruction`, because classical and quantum planning can select different frames.
+Each row points to one possible source of error. A comparison isolates that source only when the compared solves use the same trial state, the same affine frame (the shift `center` and scale `alpha` that map $H$ to $K$) and the same backend assumptions. Pass `initial_state` explicitly to every solve you compare, because an omitted state is drawn from the planning random generator. Compare `center` and `alpha` in `result.plan.reconstruction`, because classical and quantum planning can select different frames. A Method with `sampling` measures `sampling.total_shots` even when `shots` is omitted and conflicts with `execution="classical"`, so the first two checks solve with `method.revise(sampling=None)`, which keeps every other field of the Method.
 
 | Check | What a difference shows |
 | --- | --- |
-| Solve again without `shots` on the default backend | Exact readout has zero sampling error ([sampling error by method](../verification.md#sampling-error-by-method)). A change from the sampled value comes from sampling and from the sampled cutoff, which can keep fewer directions ([Reanalyze with another cutoff](#continue-from-the-same-observations)). If the sampled run used a noisy simulator or hardware, the difference also contains that backend's error. |
-| Solve with `execution="classical"` | The classical recurrence computes ideal Chebyshev moments without a circuit, in the frame that classical planning selects ([Execution and readout](#execution-and-readout)). When `center` and `alpha` match those of the circuit run, a difference from the exact-readout circuit value comes from the circuit construction or from roundoff, not from sampling. |
+| Solve again with `method.revise(sampling=None)` and without `shots`, on the default backend | Exact readout has zero sampling error ([sampling error by method](../verification.md#sampling-error-by-method)). A change from the sampled value comes from sampling and from the sampled cutoff, which can keep fewer directions ([Reanalyze with another cutoff](#continue-from-the-same-observations)). If the sampled run used a noisy simulator or hardware, the difference also contains that backend's error. |
+| Solve with `method.revise(sampling=None)` and `execution="classical"`, without `shots` | The classical recurrence computes ideal Chebyshev moments without a circuit, in the frame that classical planning selects ([Execution and readout](#execution-and-readout)). When `center` and `alpha` match those of the circuit run, a difference from the exact-readout circuit value comes from the circuit construction or from roundoff, not from sampling. |
 | For a small input, compare the classical value with the smallest eigenvalue from `numpy.linalg.eigvalsh` | The value is a projected estimate. A difference larger than floating-point roundoff means the trial space of `initial_state` and `krylov_dimension` does not reach the ground state, or the Gram cutoff removed directions. |
 | Read `kept_rank`, `overlap_spectrum`, `cutoff` and `cutoff_source` | A `kept_rank` below `krylov_dimension` means the cutoff removed trial directions. `result.analyze` can apply another cutoff to the same moments without new measurements. |
-| Compare `gram_sampling_bound` with `overlap_spectrum` | The confidence policy keeps a direction only when its Gram eigenvalue exceeds `max(1e-12, 2*m*e)`, at least twice the bound, where $m$ is `krylov_dimension` and $e$ is the per-moment error bound in [Gram noise and the confidence cutoff](#gram-noise-and-the-confidence-cutoff). `result.analyze(cutoff_policy="confidence")` applies it without new measurements. |
+| Compare `gram_sampling_bound` with `overlap_spectrum` | The confidence policy keeps a direction only when its Gram eigenvalue exceeds `max(1e-12, 2*m*e)`, at least twice the bound, where $m$ is `krylov_dimension` and $e$ is the per-moment error bound in [Gram noise and the confidence cutoff](#gram-noise-and-the-confidence-cutoff). For a Result of sampled moments, `analyze(cutoff_policy="confidence")` applies it without new measurements, with `overlap_cutoff=None` added when the Method sets `overlap_cutoff`. |
 | Raise `krylov_dimension` or change `initial_state` | This changes the trial space. A larger dimension can also raise the reported energy, because thresholded trial spaces need not be nested. |
 
 The `gram_sampling_bound` covers Gram sampling noise only and excludes circuit bias, lost subspace information and Ritz-energy error ([Gram noise and the confidence cutoff](#gram-noise-and-the-confidence-cutoff)).
@@ -152,7 +152,7 @@ The RMS estimates the square root of
 
 where $\Delta S$ is the sampled Gram matrix minus its population counterpart. The estimate uses the sample-mean variances $\sigma_k^2$ of independent moment estimates, each a per-shot variance divided by its shot count. Collecting entries by degree gives $\mathrm{RMS}^2=\sum_{k<2m-1}w_k\sigma_k^2$, with the weights $w_k$ of [Proposition 12](../mathematics.md#r12).
 
-For $r$ sampled moments entering the Gram matrix, with independent shots in $[-1,1]$ and tail allocation $\delta$ (`overlap_fail_prob`), the simultaneous per-moment error bound is
+For $r$ sampled moments entering the Gram matrix, assume independent, unbiased shots in $[-1,1]$. Conditional on the pilot, if any, the choice of tables and the shot counts must be independent of the outcomes used to estimate the moments. With tail allocation $\delta$ (`overlap_fail_prob`), the simultaneous per-moment error bound is
 
 ```math
 e=\sqrt{2\log(2r/\delta)/n_{\min}}
@@ -168,19 +168,48 @@ By [Proposition 12](../mathematics.md#r12), the identity $S_{ij}=(\mu_{i+j}+\mu_
 
 where $m$ is `krylov_dimension`. NWQLib evaluates this bound and the empirical RMS in $O(m)$ scalar work from the returned shots, without constructing a matrix to validate them. Reading the bound as a bound on the ideal Gram matrix also requires unbiased measurements. The bound is evaluated in binary64 and excludes circuit bias, lost subspace information and Ritz-energy error.
 
-The explicit `cutoff_policy="confidence"` uses `max(1e-12, 2*m*e)`. Weyl's inequality then places the corresponding eigenvalue of the noise-free Gram matrix above $me$ for each kept direction. `result.analyze(cutoff_policy="confidence", overlap_fail_prob=.01)` makes this choice explicitly, without measurement.
+The explicit `cutoff_policy="confidence"` uses `max(1e-12, 2*m*e)`. Weyl's inequality then places the corresponding eigenvalue of the noise-free Gram matrix above $me$ for each kept direction. For a Result of sampled moments, `analyze(cutoff_policy="confidence", overlap_fail_prob=.01)` makes this choice explicitly, without measurement, and `overlap_cutoff=None` clears a cutoff that the Method fixes. Without the shot counts of the sampled moments the confidence cutoff is unavailable (`"unavailable_sampling_population"`).
 
-The confidence cutoff can remove useful trial directions at modest shot budgets. Keeping a Gram eigenvalue $\lambda$ requires $n_{\min}>8m^2\log(2r/\delta)/\lambda^2$. At $m=8$, $r=14$ and $\delta=0.05$, this requirement is about $3240/\lambda^2$ shots per setting. The Result prints the kept rank and reports an unavailable estimate if every direction is removed. The default exploratory policy supports smaller budgets, such as the one in [Allocate shots by sensitivity](#allocate-shots-by-sensitivity). Neither policy establishes the additional hypotheses of the energy-error theorems of [Kirby et al. (2023)](https://arxiv.org/abs/2208.00567v4) or [Epperly et al. (2022)](https://arxiv.org/abs/2110.07492v2).
+The confidence cutoff can remove useful trial directions at modest shot budgets. Keeping a Gram eigenvalue $\lambda$ requires $n_{\min}>8m^2\log(2r/\delta)/\lambda^2$. At $m=8$, $r=14$ and $\delta=0.05$, this requirement is about $3240/\lambda^2$ shots per setting. The printed Result shows the cutoff and the kept rank of a completed solve, and reports an unavailable estimate if every direction is removed. The default exploratory policy supports smaller budgets, such as the one in [Allocate shots by sensitivity](#allocate-shots-by-sensitivity). Neither policy establishes the additional hypotheses of the energy-error theorems of [Kirby et al. (2023)](https://arxiv.org/abs/2208.00567v4) or [Epperly et al. (2022)](https://arxiv.org/abs/2110.07492v2).
 
 For example, in a noise-free illustration, take 32 eigenvalues $\lambda_j=-.95+1.9j/31$ with uniform weights $p_j=1/32$, define $\mu_k=\sum_jp_jT_k(\lambda_j)$ and form $S_{ij}=(\mu_{i+j}+\mu_{|i-j|})/2$ for $m=8$. With the identity moment known, $r=14$ and $\delta=.05$, an assumed 1000 shots per setting gives cutoff `1.79997` and removes every direction. An assumed 10,000 shots per setting gives cutoff `.569202` and keeps four directions. These ranks come from the exact noiseless Gram matrix subjected to hypothetical shot cutoffs. They are not results of sampled measurements or coverage measurements.
 
 ## Allocate shots by sensitivity
 
-A pilot stage followed by a main stage is selected explicitly with `Lanczos(sampling=SensitivitySampling(total_shots=1400, pilot_fraction=.2))`. Both fields are required, and a scalar `shots` or `execution="classical"` conflicts with this choice. Every setting needs at least two shots per stage.
+A pilot stage followed by a main stage is selected explicitly with `Lanczos(sampling=SensitivitySampling(total_shots=1400, pilot_fraction=.2))`. Both fields are required, and a scalar `shots` or `execution="classical"` conflicts with this choice. Every setting needs at least two shots per stage, so `plan` refuses a `total_shots` below $4k$ for $k$ measured moment settings and names that minimum. The pilot pencil needs every moment of degree 0 to $2m-1$, known or measured, so a `degrees` choice that leaves one of them unmeasured gives a Plan without requested shots. Running that Plan raises an error that lists the missing degrees. One setting can request at most $2^{63}-1$ shots, the most that a counts readout holds, so a stage of $k$ settings above $k(2^{63}-1)$ shots is refused before the pilot, and each main setting is checked once its shots are decided.
 
 The energy derivative includes the rotation of the kept Gram subspace ([Proposition 10](../mathematics.md#r10)). If an assumption of the allocation fails, the method falls back to uniform allocation without another pilot.
 
-For `SensitivitySampling`, `nwqlib.estimate(plan)` counts the settings declared in the Plan, without accounting for their use in both the pilot and main stages. The setting and shot counts of the estimate must therefore not be read as totals for the two-stage run, even when a count is labeled `exact`. The requested shot budget is `SensitivitySampling.total_shots`, while the Run records the work actually performed.
+With `SensitivitySampling`, every setting is measured in the pilot stage and again in the main stage, so the counts of the planned circuit description in `nwqlib.estimate(plan)`, such as its settings, shots, CX gates and depth, are unavailable with the reason that `plan.method.query_catalog_reason()` returns. Only counts that are exactly zero and the qubit and register widths keep a value. The [requested shots](../resources.md#requested-shots-of-a-plan) of a complete run, which `print(plan)` shows, are `total_shots` over $2k$ measurement visits for $k$ measured moment settings. The pilot stage takes `int(total_shots*pilot_fraction)` shots, the floating-point product truncated, raised to at least $2k$ and lowered to at most `total_shots` $-2k$, so `total_shots=100` and `pilot_fraction=0.3` give a pilot of 30 for three settings. The Run records the work actually performed.
+
+To count one setting without preparing it, bind its stage, 0 for the pilot and 1 for the main stage, and its shots. Each measured moment of degree $d$ is the setting `moment_d`. With `total_shots=1400` and `pilot_fraction=0.2`, the pilot stage of three settings takes 280 shots, split 94, 93 and 93, as the pilot stage line of `print(plan)` says:
+
+```python
+import nwqlib
+from nwqlib import Eigenproblem, plan
+from nwqlib.algorithms import Lanczos
+from nwqlib.algorithms.lanczos import SensitivitySampling
+from nwqlib.ir import Binding
+from nwqlib.operators import ingest_pauli
+
+problem = Eigenproblem(A=ingest_pauli([("Z", 1.0), ("X", 0.1)], num_qubits=1))
+method = Lanczos(initial_state=[2**-.5, 2**-.5], krylov_dimension=2,
+                 sampling=SensitivitySampling(total_shots=1400, pilot_fraction=0.2))
+two_stage = plan(problem, method=method, seed=7)
+print([experiment.name for experiment in two_stage.experiments])
+pilot = two_stage.resolve("moment_1", bindings=(Binding(parameter="stage", value=0),
+                                                 Binding(parameter="shots", value=94)))
+setting = nwqlib.resources.estimate(pilot.selected_construction(two_stage))
+print(setting.quantity("settings").fact.value.numerator,
+      setting.quantity("shots").fact.value.numerator)
+```
+
+```text
+['moment_1', 'moment_2', 'moment_3']
+1 94
+```
+
+The same call with `value=1` for the stage counts a main-stage setting at the shots that the pilot gives it. Gate counts without a counting formula stay unavailable, as for any construction ([Estimate resources](../resources.md)).
 
 ### Allocation rule and its limits
 
@@ -192,21 +221,29 @@ For independent moment estimates with per-shot variances $v_k$, local energy der
 
 with equality when $n_k$ is proportional to $\lvert g_k\rvert\sqrt{v_k}$ ([Proposition 11](../mathematics.md#r11), by Cauchy–Schwarz). NWQLib uses pilot estimates of these weights. [Oumarou et al. (2026)](https://arxiv.org/abs/2603.15552v1), Eqs. (59)–(60), instead allocate by $\lvert g_k\rvert$. The variance-weighted rule solves the continuous local allocation problem. Estimated derivatives, integer allocations, pilot floors and nonlinear energy error prevent a claim of optimal final accuracy or optimal circuit-time cost.
 
-Only main-stage moments enter the final estimate. Given the pilot, the main-stage sample counts are fixed, so fresh independent main observations support the usual fixed-sample moment analysis. Combining the pilot with the data-dependent main observations would require a statistical treatment of those adaptive weights. The pilot stays available with its allocation record. This separation does not make the nonlinear Ritz estimate unbiased or provide a physical-error bound.
+The main stage starts from the shares that the weights give its budget M. Each of the k settings has a floor, its pilot return r, at least 2, capped at $C=2+\lfloor (U-2)/2\rfloor$, where U is the setting's share of the uniform split of M. A setting whose weighted share falls below its floor receives the floor, and the shots left follow the other settings' shares above their floors. The cap is the largest floor that leaves the weights at least as much of the uniform share as the floor adds above two shots, so the floors leave at least $\lceil (M-2k)/2\rceil$ of the M shots to the weights. For `total_shots=1200` and `pilot_fraction=0.5` with three settings that return all 200 pilot shots, U is 200 and the floor 101, so weights on the first setting alone give the main stage (398, 101, 101) and weights on the second alone (101, 398, 101). For `total_shots=1200` and `pilot_fraction=0.2`, U is 320 and the floor is the pilot return of 80, so weights on the first setting give (800, 80, 80). A short pilot return lowers that setting's floor. The floor keeps a setting whose pilot weight is near zero, perhaps from sampling noise alone, from being left with almost no main-stage shots, and it is not a variance optimum.
+
+`result.shot_allocation` gives the shots that `SensitivitySampling` requested and received for each degree in each stage. It also gives the floors, the number of floors that changed the weighted shares (`binding`) and the pilot weights or the reason for a uniform main stage. Reanalysis at another cutoff, `load_result` and a reopened Run use the saved decision.
+
+To [add shots](../run_archives.md#additional-measurements) for one degree, choose its main-stage measurement from `result.data.observations.chunks` after `result = run.wait()`. With that measurement as `source`, `extra = run.measure_extra(source, shots=100)` requests 100 more shots. They count against the Run limits in addition to `total_shots`. `combined = run.analyze(additional=[extra])` pools the main-stage tables and lists the extra totals in `combined.shot_allocation.additional` as `("main", degree, requested, returned)` for each degree with extra measurements. The original Result, the pilot and the allocation stay unchanged.
+
+For example, if degree 1 receives 100 allocated shots and 100 extra shots, both its mean and its second moment use the 200 observations. A partial return of 80 extra shots gives the two tables weights $100/180$ and $80/180$. The Run rejects reuse of a known fixed sampling stream before submission, because a sampler that restarts at the same seed can repeat its draws even for settings with different histograms.
+
+Only main-stage moments enter the final estimate. The pilot determines the requested shots for each main setting. For fixed-sample moment analysis, draw fresh independent main observations and decide which tables and how many shots to include before looking at the main outcomes. Selecting an extra table because of the values observed can bias the mean and invalidate the Gram bound. If fewer shots arrive than requested, that analysis also requires that the shortfall be independent of the measured outcomes. Combining the pilot with the data-dependent main observations would require a statistical treatment of those adaptive weights. The pilot stays available with its allocation record. This separation does not make the nonlinear Ritz estimate unbiased or provide a physical-error bound.
 
 When comparing sampling strategies, match total shots including the pilot, and inspect the pilot and main allocation, the fallback status and the resulting Gram rank. A pilot can reduce the main-stage budget enough to change the trial-space rank, so improved allocation at fixed main shots does not establish improved eigenvalue accuracy at fixed total shots. Report such a comparison for its workload, and distinguish its projected eigenvalue from independently established ground-state evidence.
 
 ### Saved state and resume
 
-The pilot and main observations and the analysis attempts are saved with the Run's iteration state. `run.resume(reanalyze=True)` explicitly retries an interrupted analysis and never resubmits measurements. For completed results, use `result.analyze(...)`.
+The pilot and main observations and the analysis attempts are saved with the Run's iteration state. After an interrupted allocation, `run.resume(reanalyze=True)` uses the pilot data to decide the allocation and submits any missing main measurements. After an interrupted final analysis, the same call measures nothing. The retry reads only the saved measurements of the interrupted stage, so a measurement you submitted separately whose outcome is uncertain does not stop it and stays among the Run's costs. For completed results, use `result.analyze(...)`.
 
 ## Check a result
 
 To check the projected quantities saved with the Result, pass `ProjectedVerificationOptions` to `result.verify(checks=...)`. These checks do not identify the full-space ground state.
 
-`EnergyShiftOptions.for_result` checks that two results differ by a constant energy shift. The check verifies the complete complex relation `A_target-A_baseline=shift*I`, including implicit diagonal zeros, before comparing physical Ritz values. Different affine normalizations do not change this relation between the original inputs.
+Use `EnergyShiftOptions.for_result` to select the baseline for the [energy-shift check](../verification.md#two-result-energy-shift). With a table comparison, `verify_energy_shift` verifies the complete complex relation `A_target-A_baseline=shift*I`, including implicit diagonal zeros, before comparing physical Ritz values. Different affine normalizations do not change this relation between the original inputs. Compare `cutoff` and `kept_rank` as well, since the two solves can use different subspaces.
 
-From the existing input, `EnergyShiftOptions.for_result` chooses an exact relation, either between Pauli tables or between original matrix entries. For dense, CSR and CSC inputs it records only the nonzero entries, only when explicitly requested and within the method byte limit. Ordinary solves and reanalysis neither create nor cache this table of nonzero entries. Relations across Pauli and matrix formats are not proven automatically, and an explicitly asserted relation remains an unresolved assumption.
+From the input you gave, `EnergyShiftOptions.for_result` chooses an exact relation, either between Pauli tables or between original matrix entries. The check compares a matrix's own entries in its own dimension also under quantum execution, whose circuits measure a Pauli form of the matrix padded to a power-of-two dimension. For a dense input the check records every entry when at least half of them are nonzero and otherwise the nonzero entries, and for CSR and CSC inputs the stored nonzero entries. It records them only when explicitly requested and within the method byte limit, and ordinary solves and reanalysis neither create nor cache this table. Relations across Pauli and matrix formats are not proven automatically, and an explicitly asserted relation remains an unresolved assumption.
 
 ### Compare trajectory and separately prepared moments {#comparing-trajectory-and-separately-prepared-moments}
 
@@ -338,7 +375,7 @@ The NWQLib rows differ from the papers as follows.
     - Vectorized decoding uses the same first and second moments and the returned shot counts.
     - Exact probability reduction preserves the total of the supplied probabilities without renormalization.
 - [Oumarou et al. (2026)](https://arxiv.org/abs/2603.15552v1) allocate by $\lvert g_k\rvert$ alone. Their simulation evaluates $g_k$ by automatic differentiation at noiseless moments. For hardware they suggest spending part of the shot budget on preliminary moment estimates (Sec. 3.3.2, p. 29, after Eq. 60). In NWQLib, $g_k$ is the analytic derivative at measured pilot moments. The continuous allocation proof and its limits are given in [Allocation rule and its limits](#allocation-rule-and-its-limits). Their rule coincides with the variance-weighted rule when every per-shot variance is equal.
-- Only main-stage moments enter the estimate. The pilot outcomes chose the main sample sizes, so leaving them out keeps each main-stage sample a fixed-size sample given the allocation chosen from the pilot.
+- Only main-stage moments enter the estimate. The pilot chooses the main-stage requests. The [conditions for fixed-sample analysis](#allocate-shots-by-sensitivity) also apply to extra measurements and incomplete returns.
 - The separately reported Gram sampling bound controls sampling perturbations under the stated bounded-shot model. The default empirical cutoff is exploratory. It does not establish the additional conditions for energy error of [Epperly et al. (2022)](https://arxiv.org/abs/2110.07492v2), Theorem 2.7, or [Kirby et al. (2023)](https://arxiv.org/abs/2208.00567v4), Theorem 1. Those also concern the projected Hamiltonian, trial-space overlap and spectral structure. No default reference solve is performed to test them.
 
 ## References

@@ -65,7 +65,7 @@ Scores in a row table are in a binary scale. Each is the physical score divided 
 
 ### Rows, variance and confidence {#sampled-confidence}
 
-A row holds every random choice that stays fixed during its shots, including the observable term and, for the QSP phase bank, the polynomial members. Write $K$ for the number of independent rows and $m$ for `SampledPairs.repeats`, the number of conditionally independent shots of each row. The [accuracy request](lchs.md#accuracy-requests) writes this row count as $B$. With $V_b=\operatorname{Var}(\mathbb E[Z\mid\text{row}])$ and $V_w=\mathbb E\operatorname{Var}(Z\mid\text{row})$, the law of total variance gives
+A row holds every random choice that stays fixed during its shots, including the observable term and, for the QSP phase bank, the polynomial members. If there are several measurements of a row, assume that the choice of which measurement to use is independent of the observed outcomes. Otherwise the chosen scores can have a different mean from the one in the sampling model. Write $K$ for the number of independent rows and $m$ for `SampledPairs.repeats`, the number of conditionally independent shots of each row. The [accuracy request](lchs.md#accuracy-requests) writes this row count as $B$. With $V_b=\operatorname{Var}(\mathbb E[Z\mid\text{row}])$ and $V_w=\mathbb E\operatorname{Var}(Z\mid\text{row})$, the law of total variance gives
 
 ```math
 \operatorname{Var}(\widehat Z)=\frac{V_b}{K}+\frac{V_w}{Km}.

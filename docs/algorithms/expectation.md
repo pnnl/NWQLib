@@ -47,9 +47,9 @@ Let $s=\lVert\psi\rVert^2$. The quadratic form multiplies the normalized point a
 
 The default `ExpectationMethod()` uses exact readout. It prepares the normalized state direction once, and the simulator computes every requested nonidentity Pauli expectation from that one prepared state. Identity coefficients are added algebraically. The weighted sum gives the normalized expectation, and $s$ gives the quadratic form.
 
-A positive `shots` requests measured counts. Without readout mitigation, the method measures qubit-wise commuting groups of Pauli labels. Each group uses one measurement basis and its own fresh shots, and the parities of its labels are decoded from those shots. The weighted uncertainties include the covariance between labels of the same group. With [binary readout mitigation](#binary-readout-calibration), each nonidentity term has its own parity circuit, and calibration circuits are added. `shots` counts the shots of each group or parity circuit. An identity-only observable needs no preparation, measurement or calibration, even when shot options are given.
+A positive `shots` requests that many measurements per qubit-wise commuting group. One measurement basis serves the whole group. Each shot gives the parity of every label in the group, so the empirical variance includes the covariance between those parities. An identity-only observable needs no measurement.
 
-`ExpectationMethod(estimate_precision=...)` instead asks a provider's Estimator for the whole weighted Pauli sum ([provider estimates](#provider-estimates)). `execution="classical"` computes the value by matrix-vector products, and it cannot be combined with shots, binary inference, mitigation or a provider precision.
+`ExpectationMethod(estimate_precision=...)` instead asks a provider's Estimator for the whole weighted Pauli sum ([provider estimates](#provider-estimates)). `execution="classical"` computes the value by matrix-vector products, and it cannot be combined with shots, binary inference or a provider precision.
 
 ### How measurement groups are formed {#measurement-groups}
 
@@ -59,36 +59,33 @@ A group's circuit prepares the state on one register that holds every qubit of t
 
 The circuit then measures the whole register into one outcome with one bit per qubit, bit i holding qubit i. The parity of label $j$ is `(-1)**popcount(outcome & support_j)`, where `support_j` marks the qubits on which the label is not I. Measuring the qubits outside the group's support adds measurements but no basis rotation or CX gate. Summing over the outcomes of those qubits gives the distribution that measuring only the support would give.
 
-With mitigation, each nonidentity term has its own parity circuit. After the same single-qubit rotations, a CX network computes the parity of all qubits on which the term acts and leaves it on the highest-index of these qubits, called the pivot. The measured pivot bit is 0 for the +1 eigenvalue of the Pauli term and 1 for the -1 eigenvalue.
-
 ## Read the result {#reading-the-result}
 
-Values are in the units of the requested output unless the table says otherwise. The requested output is $v^\dagger Ov$ for `NormalizedExpectation` and $s\,v^\dagger Ov$ for `QuadraticForm`, where $v$ is the normalized direction of $\psi$. A [setting](../glossary.md#setting) is one experiment of a [Plan](../glossary.md#plan). Per-setting quantities are in the units of one parity mean, before the coefficients and $s$ are applied. Raw means, `BinaryEstimate` points and per-setting intervals lie in $[-1,1]$, while a corrected point and the image of its interval under the correction can lie outside.
+Values are in the units of the requested output unless the table says otherwise. The requested output is $v^\dagger Ov$ for `NormalizedExpectation` and $s\,v^\dagger Ov$ for `QuadraticForm`, where $v$ is the normalized direction of $\psi$. A [setting](../glossary.md#setting) is one experiment of a [Plan](../glossary.md#plan). Per-setting quantities are in the units of one parity mean, before the coefficients and $s$ are applied. Raw means, `BinaryEstimate` points and per-setting intervals lie in $[-1,1]$.
 
-The table and its notes use $n_0$, $n_1$, $n$, $z$, $p$, $\alpha$ and $\delta$ as defined under [What the statistical fields mean](#what-the-statistical-fields-mean), and $a$, $b$, $\mu$, $z_0$ and $z_1$ as defined under [Readout calibration](#binary-readout-calibration).
+The table and its notes use $n_0$, $n_1$, $n$, $z$, $p$, $\alpha$ and $\delta$ as defined under [What the statistical fields mean](#what-the-statistical-fields-mean).
 
 | Field | Meaning |
 | --- | --- |
-| `value` | $c_0+\sum_j c_j\,\mathrm{estimate}_j$, times $s$ for a quadratic form, where $\mathrm{estimate}_j$ is the Pauli mean from exact readout, the point estimate of the chosen inference, or the corrected point with mitigation. See the note below the table. |
+| `value` | $c_0+\sum_j c_j\,\mathrm{estimate}_j$, times $s$ for a quadratic form, where $\mathrm{estimate}_j$ is the Pauli mean from exact readout or the point estimate of the chosen inference. See the note below the table. |
 | `missing` | Nonidentity labels without data. |
 | `unavailable` | The reason for an unavailable value. `value` is None exactly when `missing` is nonempty or `unavailable` is set. |
 | `physical_scale` | $\lVert\psi\rVert$ as a mantissa and binary exponent, the source of $s$. |
-| `statistics.populations` | Without mitigation, one `BinaryEstimate` per nonzero nonidentity label. With mitigation, one `BinaryEstimate` per science and calibration setting. See the note below the table. |
-| `statistics.corrections` | With mitigation, one `BinaryCorrection` per science term. See the note below the table. |
-| `statistics.raw_value` | The same weighted sum over the uncorrected raw means. |
+| `statistics.populations` | One `BinaryEstimate` per nonzero nonidentity label. See the note below the table. |
+| `statistics.raw_value` | The same weighted sum over the empirical means. |
 | `statistics.variance` | A `VarianceAssessment` of the estimator variance in squared output units, computed by `linear_variance`. See the note below the table. |
-| `variance_kind` | `empirical` for sample-mean variances, `delta_method` for the linearized correction, or `posterior` for Beta variances. |
-| `statistics.interval` | Linear image, through the signed coefficients, of the simultaneous per-term intervals (the corrected ones with mitigation). None for point inference. See the note below the table. |
+| `statistics.variance_kind` | `empirical` for sample-mean variances or `posterior` for Beta variances. |
+| `statistics.interval` | Linear image, through the signed coefficients, of the simultaneous per-term intervals. None for point inference. See the note below the table. |
 | `statistics.fixed_time` | Whether the data are one complete original measurement per setting. |
-| `applicability_reason` | Why missing preparation records leave the target, compiler and layout unverified. |
-| `independence_reason` | Why a shared fixed sampling stream leaves independence across settings unverified. A fixed sampling stream is a simulator sampler that is reset to its recorded seed on every call (`CountsSampling(kind="fixed_seed")`). |
+| `statistics.applicability_reason` | Why missing preparation records leave the target, compiler and layout unverified. |
+| `statistics.independence_reason` | Why a shared fixed sampling stream leaves independence across settings unverified. A fixed sampling stream is a simulator sampler that is reset to its recorded seed on every call (`CountsSampling(kind="fixed_seed")`). |
 | `estimates` | Provider path only. The original `EstimateValue` records in the normalized units. |
 | `provider_output_estimates` | Provider path only. The values and standard errors of those records in the units of the requested output. |
 | `facts` | The evaluated sampling radius with its own failure probability, described under [Choose shots for a target accuracy](#selecting-absolute-sampling-accuracy). See the note below the table. |
 
-**`value`.** The provider path uses the mean of the provider estimates of the whole weighted sum, and classical execution the matrix-vector value. `value` is None when a label has no data, when a per-term point is unavailable, or when the value is not representable. A per-term point is unavailable for a Beta posterior whose assumptions fail. It is also unavailable for a correction whose absolute contrast is below `minimum_contrast` or that lacks [preparation records](../glossary.md#preparation-record) or calibration counts. Preparation records are the saved records of how each circuit was built, with its target and compiler.
+**`value`.** The provider path uses the mean of the provider estimates of the whole weighted sum, and classical execution the matrix-vector value. `value` is None when a label has no data, when a per-term point is unavailable, or when the value is not representable. A per-term point is unavailable for a Beta posterior whose assumptions fail.
 
-**`statistics.populations`.** Without mitigation, each `BinaryEstimate` is named `<group setting>:<label>`, in group and member order. Its counts are the label's marginal parities in its group's histogram. The labels of one group share that group's source, observation and preparation-record identifiers, which count as one measurement. With mitigation, the entries follow `plan.reconstruction.settings` order. Each `BinaryEstimate` has these fields:
+**`statistics.populations`.** Each `BinaryEstimate` is named `<group setting>:<label>`, in group and member order. Its counts are the label's marginal parities in its group's histogram. The labels of one group share that group's source, observation and preparation-record identifiers, which count as one measurement. Each `BinaryEstimate` has these fields:
 
 - `population` holds the counts `zeros` ($n_0$) and `ones` ($n_1$), summed over the distinct sources of counts, each counted once, with their identifiers.
 - `raw_mean` is $z$.
@@ -97,15 +94,7 @@ The table and its notes use $n_0$, $n_1$, $n$, $z$, $p$, $\alpha$ and $\delta$ a
 - `posterior_variance` is the Beta posterior variance of $2p-1$.
 - `interval` is the per-setting interval evaluated at $\alpha$ (None for point inference). Its `probability` records the family level $1-\delta$.
 
-**`statistics.corrections`.** Each `BinaryCorrection` has these fields:
-
-- `contrast` is $a$, and `offset` is $b$.
-- `point` is the corrected $\mu$.
-- `derivatives` is the Jacobian in $(z,z_0,z_1)$.
-- `interval_image` is the corner image before intersection with $[-1,1]$. The corner image is the range of $\mu$ over the eight corners of the joint interval rectangle of $(z,z_0,z_1)$.
-- `interval` is that intersection.
-
-**`statistics.variance`.** Without mitigation, the assessment has one contribution per group, the empirical variance of the group's weighted score mean, which includes the covariance of labels in the group. With mitigation, it propagates the per-setting variances through the output coefficients times the calibration Jacobian, adding the derivatives of terms that share calibration data before squaring. The assessed value is unknown in these cases:
+**`statistics.variance`.** The empirical variance has one contribution per group, the empirical variance of the group's weighted score mean, which includes the covariance of labels in the group. The assessed value is unknown in these cases:
 
 - A needed variance is missing ($n\le1$, or no posterior).
 - Several groups or settings enter, and `independent_populations=True` has not declared their covariances zero.
@@ -114,14 +103,13 @@ The table and its notes use $n_0$, $n_1$, $n$, $z$, $p$, $\alpha$ and $\delta$ a
 
 - Preparation records are missing.
 - A recorded reason concerning a setting's shots or sampling stream applies.
-- A coefficient, fitted point or Jacobian is unavailable.
+- A coefficient in the requested units is unavailable.
 - Beta inference meets a group of several labels.
 
-**`statistics.interval`.** For inferences other than point inference, its `status` is `conditional`, `unavailable` or `empty`. A conditional Hoeffding interval has coverage at least $1-\delta$ under the sampling model and, with mitigation, the calibration channel model. For Beta inference, the probability describes posterior credibility under the selected model. When several labels share a group's shots, NWQLib can report each eligible marginal Beta interval. The combined Beta interval is unavailable without a joint posterior model.
+**`statistics.interval`.** For inferences other than point inference, its `status` is `conditional`, `unavailable` or `empty`. A conditional Hoeffding interval has coverage at least $1-\delta$ under the sampling model. For Beta inference, the probability describes posterior credibility under the selected model. When several labels share a group's shots, NWQLib can report each eligible marginal Beta interval. The combined Beta interval is unavailable without a joint posterior model.
 
 **`facts`.** It is empty in these cases:
 
-- with mitigation
 - with Beta inference
 - when `value` is None
 - when a `hoeffding` or `anytime_hoeffding` interval is not conditional
@@ -129,15 +117,12 @@ The table and its notes use $n_0$, $n_1$, $n$, $z$, $p$, $\alpha$ and $\delta$ a
 
 ## Choose the inference for measured counts {#selecting-measured-inference}
 
-Set the inference and the optional readout mitigation on the method, and the shot count on `plan` or `solve`:
+Set `inference` on the method and `shots` on `plan` or `solve`.
 
 ```python
 from nwqlib import Expectation, plan
 from nwqlib.algorithms import ExpectationMethod
-from nwqlib.evidence.binary import (
-    BinaryInferenceOptions,
-    BinaryReadoutMitigation,
-)
+from nwqlib.evidence.binary import BinaryInferenceOptions
 
 problem = Expectation(state=[2., 2.], observable=[[2., 0.], [0., 0.]])
 method = ExpectationMethod(
@@ -148,26 +133,18 @@ method = ExpectationMethod(
         sampling_model="iid_bernoulli",
         independent_populations=True,
     ),
-    mitigation=BinaryReadoutMitigation(
-        calibration_shots=512,    # shots of each zero or one calibration
-        minimum_contrast=0.05,
-    ),
 )
 selected = plan(problem, method=method, shots=256)
 print([experiment.name for experiment in selected.experiments])
 ```
 
 ```text
-['science_0', 'zero_0', 'one_0']
+['group_0']
 ```
 
-`plan(problem, method=method, shots=256)` returns a [`Plan`](../glossary.md#plan), the construction and its costs computed before any circuit exists. Its `experiments` list the science and calibration experiments, and nothing is measured. Here $O=I+Z$ has one nonidentity term and one pivot, so mitigation plans one science experiment and two calibration experiments. `mitigation=None` adds no calibration work.
+The [Plan](../glossary.md#plan) lists the experiments before measurement. Here $O=I+Z$, so the $Z$ term needs one group with 256 shots. In general $G$ groups use $G$ preparations and `G*shots` shots. `solve` checks this workload against `ExecutionLimits` before the first preparation. Failed and repeated attempts still count.
 
-The default method uses exact readout, with `shots=None`, the default point-only inference options and no mitigation. Statistical inference or mitigation without positive shots is rejected during planning.
-
-Without mitigation, $G$ qubit-wise commuting groups use $G$ preparations and measurements and `G*shots` shots. With mitigation, for K nonidentity terms and P distinct parity pivots, one completed workload uses K+2P preparations and measurements and `K*shots + 2*P*calibration_shots` shots.
-
-The science and calibration experiments belong to one circuit description, and the resource estimate counts their preparation, basis-change, parity and measurement operations. `solve` checks the whole workload against `ExecutionLimits` before the first preparation. The cost of failed and repeated attempts is counted as well. For this scalar output, the [Run](../glossary.md#run) (one execution of the `Plan`) saves counts and inference records but no statevector.
+The [Run](../glossary.md#run) saves the counts and inference records. With the default `shots=None`, the simulator computes the Pauli means directly. Choose a positive shot count for statistical inference.
 
 ## Choose shots for a target accuracy {#selecting-absolute-sampling-accuracy}
 
@@ -228,7 +205,7 @@ After measurement, the method evaluates the fixed-time radius of the normalized 
 
 when every setting returned one complete set of fresh shots. Multiply it by $s$ for a quadratic form. Partial returns, data-dependent stopping and reused measurements follow the eligibility rules of the chosen inference ([fixed-time and anytime intervals](#fixed-time-and-anytime-intervals)). The anytime rule, which must be chosen explicitly, has its own time-uniform radius. A group's measurement counts once even though several labels use it.
 
-`Plan.selection_accuracy` records the criterion that chose the shots, and `Result.facts` records an eligible evaluated radius with its own failure probability. Accuracy-chosen shots are supported for raw counts. Mitigation, Beta posterior inference, provider estimates and a competing explicit shot count are rejected with them.
+`Plan.selection_accuracy` records the criterion that chose the shots, and `Result.facts` records an eligible evaluated radius with its own failure probability. Accuracy-chosen shots are supported for raw counts. Beta posterior inference, provider estimates and a competing explicit shot count are rejected with them.
 
 The radius is a numerical estimate under the declared sampling assumption. Its binary64 evaluation is not a proven numerical enclosure. Choosing `iid_bernoulli` does not prove that assumption for measured data. Preparation, simulation and physical-model errors have separate [error evidence](../glossary.md#error-evidence).
 
@@ -242,7 +219,7 @@ For an identity-only observable there are no measurement settings. `plan.shots` 
 
 ## What the statistical fields mean
 
-For $n_0$ zero outcomes and $n_1$ one outcomes, $n=n_0+n_1$, the empirical mean is $z=(n_0-n_1)/n$. Outcome 0 of a pivot bit, or even parity of a label's support bits in a group outcome, is the +1 eigenvalue, so under ideal readout $z$ estimates $\langle P_j\rangle$. For $n>1$, the empirical sample-mean variance is $4n_0n_1/[n^2(n-1)]$, under a model of independent identically distributed shots within a setting. A zero empirical variance after identical outcomes does not establish a known physical mean.
+For $n_0$ even and $n_1$ odd parities of a label's support bits, $n=n_0+n_1$. Even parity corresponds to eigenvalue $+1$, so the empirical mean $z=(n_0-n_1)/n$ estimates $\langle P_j\rangle$ under ideal readout. For $n>1$, the empirical sample-mean variance is $4n_0n_1/[n^2(n-1)]$ under independent identically distributed shots within a setting. A zero empirical variance after identical outcomes does not establish a known physical mean.
 
 For a qubit-wise commuting group $g$ with the weighted score $Y_g=\sum_{j\in g}c_jX_j$, where $X_j$ is the decoded $\pm1$ parity of label $j$, the empirical variance of its mean over $n_g>1$ shots is
 
@@ -256,24 +233,24 @@ For example, for the Bell-state labels ZI and IZ with coefficients one, the weig
 
 The output variance adds one such contribution per group, so the variance sum assumes independent shots across groups.
 
-`result.statistics` records the chosen inference. Each entry keeps its original counts, source and observation identifiers, empirical mean and variance, and any posterior or interval. `result.value` is the requested sum of the estimates, and `statistics.raw_value` separately keeps the uncorrected empirical sum.
+`result.statistics` records the chosen inference. Each entry keeps its original counts, source and observation identifiers, empirical mean and variance, and any posterior or interval. `result.value` is the requested sum of the estimates, and `statistics.raw_value` separately keeps the empirical sum.
 
-In the table, $\delta$ is `failure_probability` and $\alpha=\delta/F$ is its share for each of the $F$ predeclared family members. The family members are the $L$ nonzero nonidentity labels without mitigation or the science and calibration settings with mitigation.
+In the table, $\delta$ is `failure_probability` and $\alpha=\delta/F$ is its share for each of the $F$ predeclared family members. The family members are the $L$ nonzero nonidentity labels.
 
 | `inference.method` | Returned statement |
 | --- | --- |
 | `point` | Empirical point and available empirical variance, no interval. |
 | `hoeffding` | Conditional fixed-time interval with radius $\sqrt{2\log(2/\alpha)/n}$ for a binary mean. |
 | `anytime_hoeffding` | Conditional time-uniform interval using $\alpha_n=\alpha/[n(n+1)]$, with radius $\sqrt{2\log(2n(n+1)/\alpha)/n}$. |
-| `beta` | Positive-prior Beta posterior for $p=P(\text{bit}=0)$, with shapes `prior_alpha` $+\,n_0$ and `prior_beta` $+\,n_1$. Posterior mean, variance and equal-tail interval are mapped to $2p-1$. |
+| `beta` | Positive-prior Beta posterior for $p=P(\text{even parity})$, with shapes `prior_alpha` $+\,n_0$ and `prior_beta` $+\,n_1$. Posterior mean, variance and equal-tail interval are mapped to $2p-1$. |
 
 **`beta`.** Credibility is not frequentist coverage. When the shape total exceeds $5\times10^{11}$, the interval is unavailable and the mean and variance remain, because SciPy's quantile endpoints were validated to $10^{-3}$ posterior standard deviations only up to that total (`MAX_BETA_SHAPE_TOTAL` in [Engineering constants](../ENGINEERING_CONSTANTS.md#binary-inference-representation)).
 
 The inferences rest on these model assumptions, which no option, seed or successful execution establishes:
 
-- The family is the `Plan`'s predeclared labels, or with mitigation its science and calibration settings. The failure probability is divided across that family before the intervals are evaluated.
+- The family is the `Plan`'s predeclared labels. The failure probability is divided across that family before the intervals are evaluated.
 - Frequentist linear (rectangle) propagation does not require independence across labels or settings, including labels that share a group's shots.
-- A joint Beta family of several labels requires the product-prior model and the independence of its binary populations, which are the individual nonzero nonidentity Pauli labels, because Beta inference is available only without mitigation. `independent_populations=True` supplies that independence assumption. Independence between measurement groups alone does not establish independence of labels that share shots.
+- A joint Beta family of several labels requires the product-prior model and the independence of its binary populations, which are the individual nonzero nonidentity Pauli labels. `independent_populations=True` supplies that independence assumption. Independence between measurement groups alone does not establish independence of labels that share shots.
 - The joint posterior of parities that share a group's shots is unspecified. The weighted sum of their marginal Beta means gives a point estimate. Their joint posterior variance also needs the covariance between parities.
 - For an identified cloud job item whose provider does not disclose its sampling stream, the preparation record keeps its original sampling kind. Select a sampling model explicitly to obtain the corresponding conditional uncertainty. With an iid Bernoulli model, each measured parity has a marginal Beta posterior and credible interval. Parities measured together lack a specified joint posterior, so their aggregate Beta variance and credible interval remain unavailable.
 - With `sampling_model="unknown"`, raw empirical values remain useful and the corresponding interval is unavailable. Bayesian posterior output requires its likelihood model.
@@ -284,11 +261,11 @@ Fixed-time coverage also requires one complete original measurement for every se
 
 The anytime option uses the stated union bound at every $n$ under a fixed-target, constant-conditional-mean model. It does not claim a sharper confidence-sequence rate or coverage of the winner across several `Plan`s.
 
-### Accumulated and imported data {#accumulated-and-imported-data}
+### Additional measurements {#accumulated-and-imported-data}
 
-Accumulated statistical inference requires, for each setting, a chronological prefix of complete sets of fresh shots. Omitting an earlier set, using an incomplete or uncertain set, or selecting a favorable subset cannot support the interval or posterior. Raw empirical points remain available, and a fitted empirical correction still depends on whether its channel applies. The anytime model, when chosen explicitly, supports a stop after a complete prefix, and unused attempts after that prefix do not change the data of the prefix.
+Accumulated statistical inference requires, for each setting, a chronological prefix of complete sets of fresh shots. Omitting an earlier set, using an incomplete or uncertain set, or selecting a favorable subset cannot support the interval or posterior. Raw empirical points remain available. The anytime model, when chosen explicitly, supports a stop after a complete prefix, and unused attempts after that prefix do not change the data of the prefix.
 
-Fixed-seed shots imported from another run have no validated fresh history in the current run. Reusing them keeps the raw data and the execution cost, but they cannot supply an anytime interval or Beta posterior from the execution trace of the current run alone. A fresh hardware measurement of an imported circuit uses the current job's history.
+For a sampled setting, take its measurement from `result.data.observations.chunks` after `result = run.wait()`. Request another measurement with `extra = run.measure_extra(source)`, where `source` is that measurement. To include it in a new Result, call `run.analyze(additional=[extra])`. The original Result keeps its own data. The new analysis checks the selected measurements against the full Run history. For example, selecting the first and third of three fresh measurements of a setting omits the second, so the anytime interval is unavailable.
 
 Preparation records include `CountsSampling`, which states whether the shots came from a fixed seed, a fresh measurement or an unknown source. Counts from these sources combine under the following rules:
 
@@ -301,25 +278,9 @@ Preparation records include `CountsSampling`, which states whether the shots cam
 - Equal histograms alone are never a reason to merge two sources.
 - Unknown cross-covariance remains unknown. `independent_populations=True` is a disclosed assumption for the covariance sum, not a deduction from different identifiers.
 
-## Readout calibration {#binary-readout-calibration}
-
-Each science pivot has two separate calibration experiments, which prepare computational zero and one on that pivot and measure it in the same logical layout. Analysis requires matching backend configuration, target, compiler and readout context, and the same physical mapping of that parity pivot. Matching metadata alone does not establish that the physical channel is stationary. Missing preparation records keep the raw values but cannot establish that the fitted correction or the interval applies.
-
-The model is a stationary single-bit readout channel ([Proposition 2](../mathematics.md#r2)). It maps the true parity mean $\mu$ to the observed pivot mean $z=a\mu+b$, with one contrast $a$ and offset $b$ shared by a pivot's science and calibration settings. Preparing zero ($\mu=+1$) and one ($\mu=-1$) gives the calibration means $z_0=a+b$ and $z_1=b-a$, so $a=(z_0-z_1)/2$, $b=(z_0+z_1)/2$, and the corrected point is $\mu=(z-b)/a$.
-
-Negative nonzero contrast is allowed. If $\lvert a\rvert$ is below `minimum_contrast`, the correction and therefore `value` are unavailable, and the uncorrected sum stays in `statistics.raw_value`. Finite-sample corrected points may lie outside $[-1,1]$ and remain signed in records and JSON.
-
-The optional variance is a first-order delta-method estimate. With $d=z_0-z_1$, its derivatives in $(z,z_0,z_1)$ are $(2/d,\,-(1+\mu)/d,\,(\mu-1)/d)$. Terms that share calibration use the same data, so their coefficient-weighted derivatives add before squaring. `linear_variance` performs that covariance composition, and missing joint evidence is not filled with zeros.
-
-The joint confidence rectangle propagates only when its denominator interval excludes zero. Its image is kept before a justified intersection with the physical mean domain $[-1,1]$. An empty intersection, an unavailable interval and a signed out-of-range point remain distinct.
-
-Beta inference with fitted readout mitigation is rejected before measurement, because the affine readout correction defines no posterior model for Beta inference. The correction of each term (`correct_binary`) also requires matching inference options, interval kinds, probabilities and family declarations. It cannot relabel fixed-time intervals as time-uniform or mix posterior credibility with coverage.
-
-Calibration preparation, channel stationarity, transfer to spectator qubits and fit bias remain unverified unless supplied independently. Aer can use an explicit noise model for counts. Calibration alone does not demonstrate noise reduction. Nonidentity correction is tested separately with supplied or injected affine-channel data, and no provider or hardware effectiveness claim follows from those checks.
-
 ## Provider estimates
 
-`ExpectationMethod(estimate_precision=0.1)` explicitly asks for an estimate of the entire physical weighted Pauli sum. It excludes positive `shots`, binary inference and binary calibration. The precision has the units of the original coefficients. Identity-only problems remain exact scalar reductions without a job, even when this option is set.
+`ExpectationMethod(estimate_precision=0.1)` explicitly asks for an estimate of the entire physical weighted Pauli sum. It excludes positive `shots` and binary inference. The precision has the units of the original coefficients. Identity-only problems remain exact scalar reductions without a job, even when this option is set.
 
 `IBMRuntimeBackend` compiles the original state preparation to the device's instruction set (ISA) and applies the resulting qubit layout to the complete observable, including identity coefficients. It removes only exactly zero terms, so the observable that it passes to IBM's Estimator keeps every nonzero coefficient. It builds no dense operator. The client-side Estimator then converts the observable with Qiskit's default coercion, which removes terms whose coefficients are at most $10^{-8}$ in absolute value. NWQLib's error budget does not include that removal ([Dependency issues](../dependency_issues.md#client-side-primitives)).
 
@@ -346,10 +307,9 @@ These calls save, reopen, reanalyze and assess a result:
 
 - The quantum path needs a power-of-two dimension, and automatic dense conversion stops at dimension 16 ([Inputs](#inputs)).
 - Exact readout on a simulator does not establish hardware accuracy.
-- Statistical intervals are conditional numerical evaluations, not proven floating-point enclosures or total physical accuracy. The common `ErrorModel` keeps unresolved preparation, simulation, physical-model, sampling and reconstruction errors, plus calibration-transfer error when it applies. A useful statistical interval does not make that physical claim PASS.
+- Statistical intervals are conditional numerical evaluations, not proven floating-point enclosures or total physical accuracy. The common `ErrorModel` keeps unresolved preparation, simulation, physical-model, sampling and reconstruction errors. A useful statistical interval does not make that physical claim PASS.
 - Sampling intervals hold under the declared sampling model, which execution does not establish ([Choose shots for a target accuracy](#selecting-absolute-sampling-accuracy)).
 - A joint Beta posterior for labels that share a group's shots is unspecified ([What the statistical fields mean](#what-the-statistical-fields-mean)).
-- Readout calibration assumes a stationary channel and gives no hardware effectiveness claim ([Readout calibration](#binary-readout-calibration)).
 - Provider defaults and billing stay unknown unless the provider returns them ([Provider estimates](#provider-estimates)).
 
 [Limitations and open work](../ROADMAP.md) lists the library-wide limits.
@@ -375,7 +335,7 @@ Analysis combines $e$ with the norm scale before converting the requested value 
 
 Counts are exact integers. One measurement of a setting returns at most $2^{63}-1$ shots, and the counts of distinct measurements of a setting add exactly, so the count of a setting can be larger. A saved record holds integers below $10^{4300}$. The point estimate and the Hoeffding intervals are available for every count.
 
-Positive Beta priors, posterior shapes and tail probabilities must remain representable in binary64 before the scalar SciPy routine is called. A posterior, variance or correction quantity that is not representable remains unavailable with its reason, and the raw empirical data are kept. The inference uses finite limits on scalars and records, while `ExecutionLimits.max_data_bytes` limits the data a Run saves. These do not bound all CPU time, memory or opaque vendor workspace.
+Positive Beta priors, posterior shapes and tail probabilities must remain representable in binary64 before the scalar SciPy routine is called. A posterior or variance that is not representable remains unavailable with its reason, and the raw empirical data are kept. The inference uses finite limits on scalars and records, while `ExecutionLimits.max_data_bytes` limits the data a Run saves. These do not bound all CPU time, memory or opaque vendor workspace.
 
 ## Source and code map
 
@@ -397,16 +357,12 @@ The implementation is in `src/nwqlib/algorithms/expectation.py`, count inference
 | Sample-mean variance $4n_0n_1/[n^2(n-1)]$ | Unbiased sample variance divided by $n$ | `evidence/binary.py::infer_binary` |
 | Family split $\alpha=\delta/F$ and linear image of the joint rectangle | Union bound over the predeclared family | `evidence/binary.py::infer_binary`, `algorithms/expectation.py::_combined_interval` |
 | Checks on measured counts: one joint histogram per group or one set of shots per setting, each fixed-seed or provider source counted once, chronological prefix and fixed-time eligibility | NWQLib design, stated under [What the statistical fields mean](#what-the-statistical-fields-mean) | `algorithms/expectation.py::_binary_data` with `_parity_counts`, `_ReceiptChecks`, `_note_source_limits`, `_count_observation`, `_accumulated_populations`, `_prefix_reasons` and `_fixed_time`. Source identifiers come from `_counts.py::CountsSources`. |
-| Affine correction, its Jacobian and corner image | Standard single-bit affine readout model, derived under [Readout calibration](#binary-readout-calibration) ([Proposition 2](../mathematics.md#r2)) | `evidence/binary.py::correct_binary` |
-| Output variance with shared calibration data | Variance of a linear combination | `evidence/statistics.py::linear_variance`, `algorithms/expectation.py::_binary_variance` |
 | Sampling radius in `facts`, from the returned counts | Hoeffding's inequality ([Hoeffding (1963)](https://doi.org/10.1080/01621459.1963.10500830)), evaluated at the returned sizes | `algorithms/expectation.py::_sampling_facts` |
-| One experiment per qubit-wise commuting group without mitigation, first fit in term order, with one whole-register basis block and measurement. With mitigation, one parity experiment per nonidentity term and calibration per pivot | NWQLib design | `algorithms/expectation.py::_measured_program`, `operators/_pauli.py::PauliTerms.group`, `blocks/selection.py::select_pauli_group_basis` (groups), `blocks/selection.py::select_pauli_parity` (mitigation) |
+| One experiment per qubit-wise commuting group, first fit in term order, with one whole-register basis block and measurement | NWQLib design | `algorithms/expectation.py::_measured_program`, `operators/_pauli.py::PauliTerms.group`, `blocks/selection.py::select_pauli_group_basis` |
 | Group score variance $\bigl(\operatorname{mean}(Y_g^2)-\operatorname{mean}(Y_g)^2\bigr)/(n_g-1)$ | Sample variance of the group's weighted score, divided by $n_g$ | `algorithms/expectation.py::_group_variance` |
 | Provider estimate of the whole weighted sum, averaged over measurements | Provider Estimator output, see [Provider estimates](#provider-estimates) | `algorithms/expectation.py::_analyze_estimated`, `algorithms/expectation.py::_provider_mean` |
 | Classical matrix-vector product with $O\cdot2^{-e}$ and exact recovery of $2^e$ | NWQLib design | `algorithms/expectation.py::ExpectationMethod._host_blocks`, `algorithms/expectation.py::_classical_value` |
-| Saved Result checked against its `Plan` without new inference | NWQLib design | `algorithms/expectation.py::ExpectationAnalysis.validate_plan` with `_validate_measured_family`, `_validate_interval_meaning` and `_validate_corrections_and_value` |
-
-With mitigation, each measured term has its own parity experiment, so its single measured bit is exactly the $\pm1$ sample that binary inference and pivot calibration use. Without mitigation, each label's marginal parity comes from its group's histogram, and the labels of one group refer to that one measurement. The derivations above assume the stated sampling model and calibration channel. They do not establish those assumptions for measured data.
+| Saved Result checked against its `Plan` without new inference | NWQLib design | `algorithms/expectation.py::ExpectationAnalysis.validate_plan` with `_validate_measured_family`, `_validate_interval_meaning` and `_validate_measured_value` |
 
 ## References
 

@@ -7,17 +7,14 @@ from nwqlib import Expectation, NormalizedExpectation, QuadraticForm, solve
 from nwqlib.algorithms import ExpectationMethod
 from nwqlib.algorithms.expectation import ExpectationAnalysis
 from nwqlib.algorithms.expectation import ExpectationStatistics
-from nwqlib.evidence.binary import (
-    BinaryInferenceOptions,
-    BinaryReadoutMitigation,
-)
+from nwqlib.evidence.binary import BinaryInferenceOptions
 ```
 
-`BinaryEstimate`, `BinaryCorrection`, `BinaryInterval` and `BinaryPopulation` are defined in `nwqlib.evidence.binary`, and `EstimateValue` is defined in `nwqlib.execution`.
+`BinaryEstimate`, `BinaryInterval` and `BinaryPopulation` are defined in `nwqlib.evidence.binary`, and `EstimateValue` is defined in `nwqlib.execution`.
 
 The shot count for an absolute sampling tolerance follows [Hoeffding (1963)](https://doi.org/10.1080/01621459.1963.10500830), Theorem 2, with a union bound over the measured terms, and [Proposition 1](../../mathematics.md#r1) derives it. The fixed-time interval of `BinaryInferenceOptions(method="hoeffding")` follows Theorem 1, Eq. (2.3), p. 15, of the same paper.
 
-The [Expectation guide](../../algorithms/expectation.md) states the assumptions of each inference and of the readout calibration model, and its [source and code map](../../algorithms/expectation.md#source-and-code-map) links each step to its source and implementing function.
+The [Expectation guide](../../algorithms/expectation.md) states the assumptions of each inference, and its [source and code map](../../algorithms/expectation.md#source-and-code-map) links each step to its source and implementing function.
 
 ## Configure the method
 
@@ -27,11 +24,6 @@ The [Expectation guide](../../algorithms/expectation.md) states the assumptions 
       members: false
 
 ::: nwqlib.evidence.binary.BinaryInferenceOptions
-    options:
-      heading_level: 3
-      show_bases: false
-
-::: nwqlib.evidence.binary.BinaryReadoutMitigation
     options:
       heading_level: 3
       show_bases: false
@@ -59,11 +51,6 @@ The [Expectation guide](../../algorithms/expectation.md) states the assumptions 
       members: false
 
 ::: nwqlib.evidence.binary.BinaryPopulation
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.evidence.binary.BinaryCorrection
     options:
       heading_level: 3
       members: false

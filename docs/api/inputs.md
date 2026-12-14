@@ -297,7 +297,6 @@ Problem and record fields use these types. A field typed `OperatorData` or `Stat
 | `Complex128` | A scalar record of a complex pair of finite binary64 values |
 | `Rational` | A scalar record of an exact integer ratio in lowest terms |
 | `Symbol` | A named mathematical symbol |
-| `Limit` | A limit on one resource in one workflow stage |
 
 None of these types accepts a `bool` where a number is expected.
 
@@ -370,10 +369,6 @@ None of these types accepts a `bool` where a number is expected.
       heading_level: 3
 
 ::: nwqlib.core.records.Symbol
-    options:
-      heading_level: 3
-
-::: nwqlib.core.records.Limit
     options:
       heading_level: 3
 

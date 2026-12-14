@@ -12,35 +12,40 @@ counts readout and repetitions expression the Plan declares
 a loop of the same kind in ``lanczos.workflow``, with its own split,
 allocation rules and checkpoint.
 
-The Run checkpoint records each decision before its side effect: a pending
-point and its seed before its preparation, and the frozen ``ShotAllocation``
-with the move to the main stage before the first main preparation. A
-reopened Run therefore finds the original attempt or preparation, never
-measures a pilot setting again and never chooses other main shots. Before
+Each stage measures its settings through the Run's shared stage execution
+(``_prepared_execution.measure_stage``), whose rows keep each point, seed,
+preparation and attempt. The checkpoint records the frozen
+``ShotAllocation`` with the move to the main stage before the first main
+preparation. A reopened Run therefore finds the original attempt or
+preparation, never measures a pilot setting again and never chooses other
+main shots. Before
 the first pilot preparation, the Run's limits must allow 2m preparations, 2m
-circuits and the whole budget for m settings. An interrupted allocation or
-final analysis is repeated only after ``run.resume(reanalyze=True)``, and
-nothing is measured or submitted again for it.
+circuits and the whole budget for m settings. The start of the final
+analysis is checkpointed before it runs, and the Run publishes its Result.
+An interrupted allocation or final analysis is repeated only after
+``run.resume(reanalyze=True)``, and nothing is measured or submitted again
+for it.
 
 ``advance_stages`` drives the stages on a caller's state dictionary through
 three functions: ``resolve(stage, index, shots)`` returns the point of one
 setting, ``decide()`` the ``ShotAllocation`` from the collected pilot data,
 and ``save(*fields)`` checkpoints the state, naming the fields that
-changed. ``prepare_stages``, ``execute_stages`` and ``recover_stages`` are
+changed. ``workflow`` names the rows of its stages, such as
+``"pencil_sampling"``. ``prepare_stages``, ``execute_stages`` and ``recover_stages`` are
 the FixedGCIM and QFD hooks, whose iteration state is the whole checkpoint.
 """
 
 import json
 from math import isfinite
 
-from nwqlib._prepared_execution import prepare_experiment, restore_prepared, submit_experiment
-from nwqlib.algorithms._eigen_support import matched_chunks
-from nwqlib.core.planning import Realization, RuntimeOptions
+from nwqlib._prepared_execution import measure_stage, prepare_stage
+from nwqlib._validation import MAX_COUNT
+from nwqlib.algorithms._eigen_support import STAGE_SETTING_ESTIMATE, finish_two_stage_analysis, matched_chunks
 from nwqlib.core.records import Rational
-from nwqlib.execution import ObservationChunk, PendingPreparation
 from nwqlib.ir import Binding
 from .fixed_basis import (
     ShotAllocation,
+    admit_grouped_work,
     pooled_statistics,
     processed_pauli_enclosure,
     read_groups,
@@ -57,23 +62,24 @@ from .pencil_sampling import (
     uniform_allocation,
 )
 
-KIND = "gcim.pencil_sampling/1"
-# How to estimate one prepared point: the one sentence that ends the
-# catalog reasons and prepare refusals of FixedGCIM, QFD and ADAPT, so that
-# the three Methods name one estimate.
+KIND = "gcim.pencil_sampling/3"
+WORKFLOW = "pencil_sampling"
+# How to estimate one prepared query: the sentence that ends the catalog reasons
+# and prepare refusals of ADAPT, whose queries take parameter values from earlier
+# outcomes.
 ONE_QUERY_ESTIMATE = ("nwqlib.resources.estimate(record.realization.selected_construction(plan)) "
                       "estimates one prepared query from its preparation record in run.data.receipts")
 CATALOG_REASON = (
     "PencilSampling measures every setting in a pilot stage and again in a main stage whose shots the allocation "
     "chooses from the pilot observations, so the counts of the Plan's construction are not the totals of a Run. "
-    "PencilSampling.total_shots is the shot budget of both stages, and " + ONE_QUERY_ESTIMATE)
+    "PencilSampling.total_shots is the shot budget of both stages, and " + STAGE_SETTING_ESTIMATE)
 
 
 def prepare_all_refusal(owner):
     """Return why a PencilSampling Plan of ``owner`` cannot prepare every setting in advance."""
     return (f"{owner} with PencilSampling cannot prepare every setting in advance, because the main stage takes "
             "the shots of each setting from the pilot-stage observations. prepare(plan) with the default "
-            "settings='first' prepares the setting that the stages submit next, and " + ONE_QUERY_ESTIMATE)
+            "settings='first' prepares the setting that the stages submit next, and " + STAGE_SETTING_ESTIMATE)
 
 
 def stage_chunks(chunks, stage):
@@ -92,8 +98,8 @@ def new_state(sampling, active):
     ``ShotAllocation`` at once.
     """
     pilot, _ = pilot_split(sampling.total_shots, sampling.pilot_fraction, active)
-    state = dict(stage=0, index=0, pilot_counts=list(uniform_allocation(pilot, active)), decision=None,
-                 pending=None, allocation_in_progress=False, analysis_in_progress=False, analysis_attempts=0)
+    state = dict(stage=0, pilot_counts=list(uniform_allocation(pilot, active)), decision=None,
+                 allocation_in_progress=False, analysis_started=False, analysis_attempts=0)
     if not active:
         decision = ShotAllocation(
             sampling=sampling, pilot_shots=0, main_shots=0, effective_fraction="not_applicable", pilot_counts=(),
@@ -125,7 +131,8 @@ def pilot_decision(sampling, settings, moments, *, basis_size, identity_shift, e
     Raises:
         ValueError: If a pilot setting has no count data. A missing pilot
             measurement is an acquisition failure, never a reason for the
-            uniform main stage.
+            uniform main stage. Also if the main counts give one setting
+            more than 2**63 - 1 shots, before any main-stage work.
     """
     pools = {}
     _, missing, pairs, _ = pooled_statistics(settings, moments, identity_shift, pools=pools)
@@ -139,6 +146,12 @@ def pilot_decision(sampling, settings, moments, *, basis_size, identity_shift, e
     reason = pilot_fallback_reason(pilot.failure_reason, centered, pilot.coefficients, variances)
     pilot_shots, main_shots = pilot_split(sampling.total_shots, sampling.pilot_fraction, len(settings))
     counts = uniform_allocation(main_shots, len(settings)) if reason else floored_allocation(main_shots, variances)
+    # pilot_split keeps each stage within m settings of L = 2**63 - 1 shots,
+    # but the allocation can still give one setting more than L.
+    if max(counts) > MAX_COUNT:
+        raise ValueError(f"the main-stage allocation gives one setting {max(counts)} shots, more than {MAX_COUNT}, the "
+                         "most one setting can request. Nothing of the main stage was prepared or sent, and the "
+                         "pilot's results stay saved. A new Plan with a lower total_shots measures both stages again")
     return ShotAllocation(
         sampling=sampling, pilot_shots=pilot_shots, main_shots=main_shots,
         effective_fraction=Rational(numerator=pilot_shots, denominator=sampling.total_shots),
@@ -148,100 +161,96 @@ def pilot_decision(sampling, settings, moments, *, basis_size, identity_shift, e
         gap=centered[1] - centered[0] if len(centered) == 2 else None, pilot=pilot)
 
 
-def _prepared(run, state, *, save, resolve, counts):
-    """Prepare or reopen the pending point of the current stage and setting with its checkpointed seed.
+def scheduled_observations(run, workflow, stage, count):
+    """Return ``{realization id: chunk}`` of the measurements that the rows of one stage scheduled, in setting order.
 
-    The pending point and seed are checkpointed before the preparation, so a
-    restart finds the same attempt or preparation instead of drawing a new
-    seed. An interrupted local preparation raises rather than repeating it.
+    ``stage`` is 0 for the pilot and 1 for the main stage of ``workflow``,
+    whose ``count`` rows ``measure_stage`` created. Each row's own attempt
+    supplies its chunk (``Run.completed_observation``), so a direct
+    measurement of the same point, which has an attempt of its own, never
+    stands in for it, in whatever order the two were collected. A row
+    without a completed attempt is left out.
     """
-    if state["pending"] is None:
-        point = resolve(state["stage"], state["index"], counts[state["index"]])
-        state["pending"] = dict(point=point.model_dump(mode="json", exclude_computed_fields=True),
-                                seed=run.rng.next_seed(), sequence=run.checkpoint_sequence + 1, prepared_id=None)
-        save("pending")
-    pending = state["pending"]
-    event = run.attempt_for_checkpoint(pending["sequence"])
-    if event is not None:
-        return event
-    prepared_id = pending["prepared_id"]
-    if prepared_id is None:
-        preparation_id = run.preparation_for_checkpoint(pending["sequence"])
-        if preparation_id is not None:
-            prepared_id = run._state["preparation_charges"][preparation_id].prepared_id
-            if prepared_id is None:
-                if preparation_id not in run._state["remote_preparations"]:
-                    raise RuntimeError("the original PencilSampling preparation was interrupted; it was not repeated")
-                from nwqlib._remote_preparation import refresh_preparation
-
-                return refresh_preparation(preparation_id, run=run)
-    if prepared_id is not None:
-        return run._state["handles"].get(prepared_id) or restore_prepared(prepared_id, run=run, for_submission=True)
-    prepared = prepare_experiment(Realization.model_validate(pending["point"]), run=run,
-                                  runtime=RuntimeOptions(seed=pending["seed"]))
-    if not isinstance(prepared, PendingPreparation):
-        pending["prepared_id"] = prepared.record.content_id
-        save("pending")
-    return prepared
+    items, observations = run._state["workflow_items"], {}
+    for index in range(count):
+        item = items.get(f"{workflow}:{('pilot', 'main')[stage]}:{index}")
+        if item is None or item.attempt is None:
+            continue
+        try:
+            chunk = run.completed_observation(item.attempt)
+        except ValueError:
+            continue
+        observations[chunk.realization_id] = chunk
+    return observations
 
 
-def advance_stages(run, state, *, save, resolve, decide):
+def stage_rows(state, workflow, resolve):
+    """The ``measure_stage`` arguments of the current stage: its row name, requested shots of each setting and point resolver."""
+    stage = state["stage"]
+    counts = state["pilot_counts"] if stage == 0 else state["decision"]["main_counts"]
+    return dict(stage=f"{workflow}:{('pilot', 'main')[stage]}", shots=counts,
+                resolve=lambda index: resolve(stage, index, counts[index]))
+
+
+def advance_stages(run, state, *, save, resolve, decide, workflow, request, rec, basis_size=None):
     """Measure the remaining settings of both stages, with the main shots decided once in between.
 
     ``state`` holds the fields of ``new_state``. Each stage measures its
-    settings one at a time in setting order. After the last pilot setting,
-    ``decide()`` returns the ``ShotAllocation``, which is checkpointed with
-    the move to the main stage before any main preparation. Returns True
-    once both stages are complete, and False while a preparation or
-    submission is pending, after an attempt that did not complete, or after
-    a cancellation request.
+    settings with ``measure_stage``, in setting order, one per job unless a
+    ``with_batching`` limit groups a stage's settings of equal shots.
+    ``request`` is the ``Run.check_capacity`` request of a complete run of
+    both stages, which ``measure_stage`` checks less the work already
+    reserved before it adds any. After
+    the last pilot setting, ``decide()`` returns the ``ShotAllocation``,
+    which is checkpointed with the move to the main stage before any main
+    preparation. Returns True once both stages are complete, and False
+    while a preparation or submission is pending, after an attempt that did
+    not complete, or after a cancellation request.
 
     Raises:
         RuntimeError: If an earlier allocation was interrupted, until
             ``run.resume(reanalyze=True)`` clears its marker.
     """
+    from nwqlib._limits import ResourceLimitError
+
     while state["stage"] < 2:
-        if run.cancel_requested is not None:
+        rows = stage_rows(state, workflow, resolve)
+        if run.cancel_requested is not None or not measure_stage(
+                run, request=request, **rows, before_work=lambda: admit_grouped_work(
+                    run, rec, stage=rows["stage"], basis_size=basis_size)):
             return False
-        counts = state["pilot_counts"] if state["stage"] == 0 else state["decision"]["main_counts"]
-        if state["index"] == len(counts):
-            if state["stage"] == 0:
-                if state["allocation_in_progress"]:
-                    raise RuntimeError("the PencilSampling allocation was interrupted; explicit reanalysis is "
-                                       "required")
-                state["allocation_in_progress"] = True
-                state["analysis_attempts"] += 1
-                save("allocation_in_progress", "analysis_attempts")
+        # Include the last job before marking either analysis as started.
+        # A budget refusal leaves the measurements ready for inspection.
+        admit_grouped_work(run, rec, stage=rows["stage"], basis_size=basis_size, minimum=False)
+        if state["stage"] == 0:
+            if state["allocation_in_progress"]:
+                raise RuntimeError("the PencilSampling allocation was interrupted; explicit reanalysis is "
+                                   "required")
+            state["allocation_in_progress"] = True
+            state["analysis_attempts"] += 1
+            save("allocation_in_progress", "analysis_attempts")
+            try:
                 state["decision"] = decide().model_dump(mode="json", exclude_computed_fields=True)
-                state.update(stage=1, index=0, allocation_in_progress=False)
-                save("decision", "stage", "index", "allocation_in_progress")
-            else:
-                state.update(stage=2, index=0)
-                save("stage", "index")
-            continue
-        prepared = _prepared(run, state, save=save, resolve=resolve, counts=counts)
-        pending = state["pending"]
-        event = run.attempt_for_checkpoint(pending["sequence"])
-        if event is not None:
-            if event.status != "completed":
-                return False
-            chunk = run.completed_observation(event.attempt)
-        elif isinstance(prepared, PendingPreparation):
-            return False
+            except ResourceLimitError:
+                state["allocation_in_progress"] = False
+                save("allocation_in_progress")
+                raise
+            state.update(stage=1, allocation_in_progress=False)
+            save("decision", "stage", "allocation_in_progress")
         else:
-            chunk = submit_experiment(prepared, run=run, checkpoint_sequence=pending["sequence"])
-            if not isinstance(chunk, ObservationChunk):
-                return False
-        if chunk.realization_id != Realization.model_validate(pending["point"]).content_id:
-            raise ValueError("a PencilSampling completion differs from its pending point")
-        run.collect(chunk)
-        state.update(index=state["index"] + 1, pending=None)
-        save("index", "pending")
+            state.update(stage=2)
+            save("stage")
     return True
 
 
 def _state(plan, run):
-    """Return the iteration state of a FixedGCIM or QFD PencilSampling Run, creating it on the first call."""
+    """Return the iteration state of a FixedGCIM or QFD PencilSampling Run, creating it on the first call.
+
+    Saving the state adds no work. The stage rows check the 2m visits and B
+    shots of a complete run against the Run's limits before their first new
+    work (``measure_stage``), so a Run cancelled before then ends as a
+    cancelled Run, with nothing measured.
+    """
     if run.plan is not plan or plan.method.sampling is None:
         raise ValueError("PencilSampling requires the same Plan and Run")
     state = run.checkpoint_state
@@ -249,9 +258,8 @@ def _state(plan, run):
         if state.get("kind") != KIND or state.get("plan_id") != plan.content_id:
             raise ValueError("the PencilSampling checkpoint belongs to another iteration or Plan")
         return state
-    m, sampling = len(plan.experiments), plan.method.sampling
-    run.check_capacity(preparations=2 * m, circuits=2 * m, shots=sampling.total_shots if m else 0)
-    state = dict(kind=KIND, plan_id=plan.content_id, **new_state(sampling, m))
+    fields = new_state(plan.method.sampling, len(plan.experiments))
+    state = dict(kind=KIND, plan_id=plan.content_id, **fields)
     run.checkpoint(state)
     return state
 
@@ -271,8 +279,7 @@ def _drivers(plan, run, state, rec, label):
         moments = read_groups(
             stage_chunks((chunk for chunk, _ in matched_chunks(plan, run.data)), 0), settings,
             members=[group.indices for group in rec.groups], rows=rec.nonidentity_terms,
-            num_qubits=rec.num_qubits, basis_size=rec.basis_size, max_bytes=plan.method.max_bytes,
-            max_analysis_work=plan.method.max_analysis_work, label=label)
+            num_qubits=rec.num_qubits, basis_size=rec.basis_size, method=plan.method, label=label)
         return pilot_decision(plan.method.sampling, settings, moments, basis_size=rec.basis_size,
                               identity_shift=rec.identity_shift, enclosure=processed_pauli_enclosure(rec),
                               cutoff=plan.method.overlap_cutoff)
@@ -284,19 +291,18 @@ def prepare_stages(plan, *, run, rec, label):
     """Prepare the setting that the stages submit next, if one remains before the allocation or the end."""
     state = _state(plan, run)
     if state["stage"] < 2:
-        counts = state["pilot_counts"] if state["stage"] == 0 else state["decision"]["main_counts"]
-        if state["index"] < len(counts):
-            save, resolve, _ = _drivers(plan, run, state, rec, label)
-            _prepared(run, state, save=save, resolve=resolve, counts=counts)
+        _, resolve, _ = _drivers(plan, run, state, rec, label)
+        prepare_stage(run, request=plan.measurements._run_request(), **stage_rows(state, WORKFLOW, resolve))
 
 
-def execute_stages(plan, *, run, rec, label):
+def execute_stages(plan, *, run, rec, label, execute):
     """Measure both stages of a FixedGCIM or QFD Plan and analyze the main stage once they are complete.
 
     ``rec`` is the Plan's ``FixedGCIMReconstruction`` and ``label`` starts
     the messages of the pilot pass. The final analysis is the Method's
     ``analyze`` on the Run's data, which reads the main-stage chunks and the
-    frozen decision. It is marked in progress before it runs. Returns the
+    frozen decision. The Run publishes the answer of the selected Method,
+    which can override the built-in ``execute`` to revise it. Returns the
     Result, or None while work is pending.
 
     Raises:
@@ -305,38 +311,30 @@ def execute_stages(plan, *, run, rec, label):
     """
     state = _state(plan, run)
     save, resolve, decide = _drivers(plan, run, state, rec, label)
-    if not advance_stages(run, state, save=save, resolve=resolve, decide=decide):
+    if not advance_stages(run, state, save=save, resolve=resolve, decide=decide, workflow=WORKFLOW, rec=rec,
+                          request=plan.measurements._run_request()):
         return None
-    if state["analysis_in_progress"]:
-        raise RuntimeError("the PencilSampling final analysis was interrupted; explicit reanalysis is required")
-    state["analysis_in_progress"] = True
-    state["analysis_attempts"] += 1
-    save("analysis_in_progress", "analysis_attempts")
-    result = plan.method.analyze(plan, run.data, settings={})
-    state["analysis_in_progress"] = False
-    save("analysis_in_progress")
-    # Attach a copy to the data after the last checkpoint, whose iteration state shows the analysis complete.
-    return type(result).model_validate(result.model_dump(mode="json", exclude_computed_fields=True))._attach(
-        plan, run.data)
+    return finish_two_stage_analysis(plan, run, state, execute)
 
 
 def recover_stages(plan, *, run):
     """Clear an interrupted allocation or final-analysis marker on explicit request.
 
-    It requires this Plan's iteration state with no pending measurement,
-    only completed attempts and a count table of every setting in the
-    interrupted stage. The retry is checkpointed before the marker is
-    cleared, so the state keeps every analysis attempt. Nothing is measured
-    or submitted again.
+    The Run calls it only while it has no published Result, so a saved start
+    of the final analysis means that the analysis was interrupted. It
+    requires this Plan's iteration state and a count table of every setting
+    in the interrupted stage, which is all that the analysis reads. The
+    marker is set only once the stage's own measurements have returned, so
+    the state of other attempts of the Run, such as a separately submitted
+    measurement whose outcome is uncertain, does not affect it. The retry is
+    checkpointed before the marker is cleared, so the state keeps every
+    analysis attempt. Nothing is measured or submitted again.
     """
     state = run.checkpoint_state
     if (run.plan is not plan or plan.method.sampling is None or not isinstance(state, dict)
             or state.get("kind") != KIND or state.get("plan_id") != plan.content_id
-            or state.get("pending") is not None
-            or not (state.get("allocation_in_progress") or state.get("analysis_in_progress"))):
+            or not (state.get("allocation_in_progress") or state.get("analysis_started"))):
         raise ValueError("reanalyze requires an interrupted analysis of this PencilSampling iteration")
-    if any(event.status != "completed" for event in run.trace.events):
-        raise ValueError("analysis recovery cannot resolve an uncertain acquisition")
     stage = 0 if state["allocation_in_progress"] else 1
     if {chunk.experiment for chunk in stage_chunks(run.observations.chunks, stage)} != {
             experiment.name for experiment in plan.experiments}:
@@ -344,8 +342,8 @@ def recover_stages(plan, *, run):
     retry = dict(stage=stage, previous_attempts=state["analysis_attempts"], sequence=run.checkpoint_sequence + 1)
     state["analysis_retries"] = [*state.get("analysis_retries", ()), retry]
     run.checkpoint(state, changed=("analysis_retries",))  # Save the retry while the marker is still set.
-    state.update(allocation_in_progress=False, analysis_in_progress=False)
-    run.checkpoint(state, changed=("allocation_in_progress", "analysis_in_progress"))
+    state.update(allocation_in_progress=False, analysis_started=False)
+    run.checkpoint(state, changed=("allocation_in_progress", "analysis_started"))
 
 
 def frozen_allocation(plan, data):

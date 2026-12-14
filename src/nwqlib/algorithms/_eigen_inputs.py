@@ -65,8 +65,7 @@ def conversion_requirements(operator, *, input_conversion, max_bytes):
     if input_conversion == "auto" and (representation != "dense" or d > AUTO_DENSE_PAULI_DIMENSION):
         raise ApplicabilityError(
             f"automatic Pauli conversion requires explicit dense dimension <={AUTO_DENSE_PAULI_DIMENSION}; "
-            "choose input_conversion='dense_pauli', "
-            "or classical execution for original matvec access"
+            "choose input_conversion='dense_pauli' to expand the operator in dense memory, or supply Pauli terms"
         )
     width = max(1, (d - 1).bit_length())
     dimension = 1 << width

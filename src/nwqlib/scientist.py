@@ -11,11 +11,10 @@ from nwqlib.core.planning import Plan, RandomStreams, planning_call
 class ComparisonRow:
     """One Method of a comparison, with its Plan and resource estimate.
 
-    [`compare`][nwqlib.scientist.compare] and [`scan`][nwqlib.search.scan]
-    build the rows, and `Comparison.select(index)` returns one. Pass a row to
+    [`compare`][nwqlib.scientist.compare] builds the rows, and
+    `Comparison.select(index)` returns one. Pass a row to
     [`solve`][nwqlib.scientist.solve] or [`prepare`][nwqlib.scientist.prepare]
-    to run its Plan, together with its device forecast and Allocation when it
-    has them.
+    to run its Plan.
 
     A row has no Plan in two cases:
 
@@ -25,8 +24,7 @@ class ComparisonRow:
       gives a row with a `reason`, no Plan and `resource_limited=True`.
       Running that row raises `ResourceLimitError`, a `ValueError`.
 
-    Reading a row evaluates no model and builds no circuit. The fields below
-    are read-only.
+    Reading a row builds no circuit. The fields below are read-only.
 
     Attributes:
         method: The configured Method. The row's Plan was made by this Method.
@@ -34,23 +32,7 @@ class ComparisonRow:
             Problem or its planning exceeded a limit.
         reason: Why the row has no Plan, or `None` for a row with a Plan. For
             a limit, it states what the planning step needs.
-        estimate: The resource estimate of this Plan, or `None` for a row
-            without a Plan. Its type depends on the device arguments given:
-
-            - a `WorkloadEstimate` when neither a device profile nor an
-              Allocation was given
-            - a `PlanEstimate` when a device profile or Allocation was given,
-              with device predictions when a profile was given
-        allocation: The Allocation given to `compare` or `scan`, kept with
-            the forecast, or `None`.
-        facts: Error evidence (`FramedFact` records) supplied for this row.
-            Each keeps the quantity, unit and scope it was stated for and its
-            parameter values, and is not applied to another row.
-        reference: The supplied target reference (`TargetReference`), or
-            `None`. No reference value is computed.
-        prior_work: Records (`Fact`) of work done earlier, as supplied in
-            `Candidate.prior_work` to `scan`, or `()` for a row from
-            `compare`. They are kept apart from the work of a later run.
+        estimate: The `WorkloadEstimate` for this Plan, or `None` for a row without a Plan.
         resource_limited: `True` when planning stopped at a memory or work
             limit, so this Method may plan the Problem under a higher limit.
             It is `False`, the default, for a row with a Plan and for a Method
@@ -61,20 +43,10 @@ class ComparisonRow:
     plan: Plan | None
     reason: str | None = None
     estimate: object = None
-    allocation: object = None
-    facts: tuple = ()
-    reference: object = None
-    prior_work: tuple = ()
     resource_limited: bool = False
 
     def __post_init__(self):
-        """Check that the row holds its Method's own Plan, estimate, Allocation and
-        evidence, or the reason why it has no Plan.
-        """
-        from nwqlib.backends.assessment import PlanEstimate
-        from nwqlib.backends.profiles import Allocation
-        from nwqlib.evidence import Fact
-        from nwqlib.evidence.error_model import FramedFact, TargetReference
+        """Check the Method, Plan and estimate or the reason why planning stopped."""
         from nwqlib.resources import WorkloadEstimate
 
         if not isinstance(self.method, Method):
@@ -93,39 +65,27 @@ class ComparisonRow:
             or self.resource_limited
         ):
             raise ValueError("comparison row must preserve its selected Method/Plan association")
-        if self.allocation is not None and not isinstance(self.allocation, Allocation):
-            raise TypeError("comparison row requires a supplied Allocation")
-        if isinstance(self.estimate, PlanEstimate):
-            if (
-                self.estimate.plan_id != self.plan.content_id
-                or self.estimate.allocation != self.allocation
-                or self.estimate.resources.construction_id != self.plan._construction_id
-            ):
-                raise ValueError("comparison forecast differs from its Plan or Allocation")
-        elif isinstance(self.estimate, WorkloadEstimate):
+        if isinstance(self.estimate, WorkloadEstimate):
             if self.estimate.construction_id != self.plan._construction_id:
                 raise ValueError("comparison resources differ from the selected construction")
+            # A Program estimate may serve every Plan of its construction, but
+            # measurements kept with it belong to one Plan.
+            if self.estimate.plan_id is not None and (
+                self.estimate.plan_id != self.plan.content_id
+                or self.estimate.measurements != self.plan.measurements
+            ):
+                raise ValueError("comparison resources keep the measurements of another Plan")
         elif self.estimate is not None:
             raise TypeError("comparison estimate requires actual selected resource evidence")
-        if type(self.facts) is not tuple or any(not isinstance(f, FramedFact) for f in self.facts):
-            raise TypeError("comparison facts must be immutable framed evidence")
-        if self.reference is not None and not isinstance(self.reference, TargetReference):
-            raise TypeError("comparison reference must be a framed TargetReference")
-        if type(self.prior_work) is not tuple or any(
-            not isinstance(f, Fact) for f in self.prior_work
-        ):
-            raise TypeError("comparison prior work must preserve immutable supplied occurrences")
 
     def __str__(self):
-        """Summarize the row in one line: the Method type, then `planned`, or why it has no Plan.
-
-        A row whose planning stopped at a memory or work limit says
-        `resource limited` before its reason. The fields hold the Plan,
-        estimate and evidence in full.
-        """
+        """Show why the Plan cannot run, or its execution mode and measurement counts."""
         name = type(self.method).__name__
         if self.plan is not None:
-            return f"{name}: planned"
+            if self.plan.requirements:
+                return f"{name}: " + " ".join(self.plan.requirements)
+            counts = "classical" if self.plan.execution == "classical" else self.plan.measurements._head()
+            return " ".join((f"{name}: planned ({counts})", *self.plan._method_summary_lines()))
         return f"{name}: {'resource limited' if self.resource_limited else 'not planned'}: {self.reason}"
 
     def __repr__(self):
@@ -142,16 +102,13 @@ class Comparison:
     [`compare`][nwqlib.scientist.compare] returns it, with one row per Method
     in the order the Methods were given. `select(index)` returns a row to pass
     to [`solve`][nwqlib.scientist.solve] or
-    [`prepare`][nwqlib.scientist.prepare]. A Comparison ranks nothing and
-    names no best Method. [`scan`][nwqlib.search.scan] ranks rows by stated
-    objectives. The fields below are read-only.
+    [`prepare`][nwqlib.scientist.prepare]. The fields below are read-only.
 
     Attributes:
         problem: The Problem shared by every row.
         rows: The [`ComparisonRow`][nwqlib.scientist.ComparisonRow] records,
             in the order the Methods were given. Selecting a row returns it
-            unchanged, with its Plan, estimate and evidence, and does not
-            rank, plan or run anything.
+            unchanged, with its Plan and resource estimate.
     """
 
     problem: object
@@ -182,7 +139,28 @@ class Comparison:
         hold the Problem and every row in full.
         """
         lines = [f"Comparison for {type(self.problem).__name__}:"]
-        lines.extend(f"  [{index}] {row}" for index, row in enumerate(self.rows))
+        # Compare scalar choices only. Expanding states, operators and
+        # circuit lists can be more work than inspecting the Plan.
+        from nwqlib.core.records import _NOT_DISPLAYED
+
+        variants = {}
+        for row in self.rows:
+            cls = type(row.method)
+            fields = variants.setdefault(cls, {})
+            for key in cls.model_fields:
+                if key in _NOT_DISPLAYED:
+                    continue
+                value = getattr(row.method, key)
+                values = fields.setdefault(key, set())
+                if value is None or type(value) in (bool, int, float, str):
+                    values.add(repr(value))
+                else:
+                    values.add(None)
+        for index, row in enumerate(self.rows):
+            fields = variants[type(row.method)]
+            choices = ", ".join(f"{key}={getattr(row.method, key)!r}" for key, values in fields.items()
+                                if None not in values and len(values) > 1)
+            lines.append(f"  [{index}] {row}" + (f" ({choices})" if choices else ""))
         return "\n".join(lines)
 
     def __repr__(self):
@@ -219,13 +197,32 @@ class Comparison:
 
 
 def _check_shots(shots):
-    """Require a positive count for a sampled readout."""
-    if shots is not None and shots < 1:
-        raise ValueError(f"shots must be a positive int or None for exact readout, got {shots!r}")
+    """Require a positive count, or None, which leaves the readout to the Method."""
+    from nwqlib._validation import integer
+
+    return None if shots is None else integer(shots, "shots", 1)
+
+
+def _declared_methods(problem):
+    """Name the built-in Methods that declare the type of ``problem``, as ``methods(problem)`` lists them.
+
+    For a ``ConstrainedOptimization``, which no Method declares, the text
+    names the solver entry instead.
+    """
+    from nwqlib.problems.records import _CONSTRAINED_ENTRY, ConstrainedOptimization
+
+    name = type(problem).__name__
+    names = [entry.factory.partition(":")[2] for entry in methods(problem)]
+    if names:
+        return f"built-in Methods that declare {name}: {', '.join(names)}"
+    text = f"no built-in Method declares {name}"
+    if isinstance(problem, ConstrainedOptimization):
+        text += "; " + _CONSTRAINED_ENTRY
+    return text
 
 
 def plan(
-    problem, *, method, output=None, accuracy=None, execution="quantum", shots=None, seed=None
+    problem, *, method=None, output=None, accuracy=None, execution="quantum", shots=None, seed=None
 ):
     """Plan how a Method computes the requested output of a Problem, without running it.
 
@@ -251,11 +248,14 @@ def plan(
             achieved.
         execution (str): `"quantum"` (the default) or `"classical"`, which
             evaluates the Method's numerical model on this computer.
-        shots (int | None): Positive number of shots for sampled readout, or
-            `None` (the default) for exact readout, that is, without shot
-            sampling, subject to numerical rounding. Automatic QSCI requires
-            at least four shots in total across its guided circuits.
-            `QSCI.from_preparations` requires a positive count per supplied preparation.
+        shots (int | None): Positive shot count, or `None` (the default) to
+            leave the readout to the Method. Many Methods then use exact
+            readout without shot sampling, subject to numerical rounding.
+            Others choose shots, for example `Lanczos(sampling=...)`.
+            Guided QSCI requires at least four shots in total across its
+            circuits. `QSCI.from_preparations` requires a positive count
+            per supplied preparation. See [Exact and sampled
+            execution](../scientist.md#exact-and-sampled-execution).
         seed (int | None): Nonnegative seed of the random streams. When it is
             omitted, NumPy draws fresh entropy, and the Plan records that
             entropy in `randomness`.
@@ -265,7 +265,9 @@ def plan(
             Result computed from it names it in `plan_id`.
 
     Raises:
-        TypeError: If `method` is not a Method.
+        TypeError: If `method` is omitted or is not a Method. Without
+            `method`, the message names the built-in Methods that declare the
+            Problem's type, as `methods(problem)` lists them.
         ValueError: If `execution` is neither `"quantum"` nor `"classical"`,
             if a supplied `shots` count is below 1, if `seed` is
             negative or not an integer, or if `output` has a unit whose
@@ -273,7 +275,9 @@ def plan(
             defines.
         ApplicabilityError: If the Method cannot compute this output of this
             Problem, or if `accuracy` is given to a Method without
-            `sampling_shots`.
+            `sampling_shots`. When the Method does not declare the Problem's
+            type, the message also names the built-in Methods that do,
+            unless it already names one of them.
 
     Examples:
         The eigenvalues of `[[2, 1], [1, 2]]` are 1 and 3:
@@ -288,16 +292,29 @@ def plan(
         >>> print(round(solve(selected).eigenvalue, 10))
         1.0
     """
+    if method is None:
+        raise TypeError("plan requires method=; " + _declared_methods(problem))
     if not isinstance(method, Method):
         raise TypeError("method must be an immutable configured Method")
     if execution not in {"quantum", "classical"}:
         raise ValueError("execution must be 'quantum' or 'classical'")
-    _check_shots(shots)
+    shots = _check_shots(shots)
     if output is None:
         output = problem.default_output()
-    return _plan_with_streams(
-        problem, method, output, execution, shots, RandomStreams(seed), accuracy=accuracy
-    )
+    try:
+        return _plan_with_streams(
+            problem, method, output, execution, shots, RandomStreams(seed), accuracy=accuracy
+        )
+    except ApplicabilityError as error:
+        # A Method that does not declare the Problem's type names what it
+        # needs. The Methods that declare it are added unless the message
+        # already names one, as a more specific remedy does.
+        names = [entry.factory.partition(":")[2] for entry in methods(problem)]
+        if (getattr(problem, "kind", None) not in method.descriptor.problem_families and names
+                and error.args and isinstance(error.args[0], str)
+                and not any(name in error.args[0] for name in names)):
+            error.args = (f"{error.args[0]}; {_declared_methods(problem)}", *error.args[1:])
+        raise
 
 
 def _plan_with_streams(problem, method, output, execution, shots, streams, *, accuracy=None):
@@ -322,9 +339,9 @@ def _plan_with_streams(problem, method, output, execution, shots, streams, *, ac
                     "sampling_shots(self, problem, *, output, accuracy, execution, shots); "
                     "see docs/algorithm_protocol.md"
                 )
-            shots = connector(
+            shots = _check_shots(connector(
                 problem, output=output, accuracy=accuracy, execution=execution, shots=shots
-            )
+            ))
         # An output unit that conflicts with the Problem's unit would relabel an
         # unconverted value. Reject it before the Method selects anything. The
         # check belongs to the library's OutputRecord kinds. An output record that
@@ -394,15 +411,14 @@ def prepare(plan, *, backend=None, limits=None, progress=None, directory=None, s
     ([Preparing every setting on remote
     backends](../ROADMAP.md#preparing-every-setting-on-remote-backends)).
 
-    A Method whose later settings depend on earlier outcomes (RWPE, Lanczos
-    with `SensitivitySampling`, ADAPT) rejects `settings="all"` with a
-    `ValueError` before a Run exists, and its message says what it can
-    prepare instead.
+    A Method whose later settings or shot counts depend on earlier
+    outcomes rejects `settings="all"` with a `ValueError` before a Run
+    exists. This applies to RWPE, ADAPT, Lanczos with `SensitivitySampling`
+    and `FixedGCIM` or QFD with `PencilSampling`. Use the default
+    `settings="first"` to prepare the next setting.
 
     Args:
-        plan (Plan | ComparisonRow): A Plan, or a row from `compare` or
-            `scan`. A row's device forecast and Allocation stay with the Run
-            and its Result.
+        plan (Plan | ComparisonRow): A Plan or a row from `compare`.
         backend (object | None): Backend to run on. When it is omitted,
             local Aer runs quantum execution, and this computer runs
             classical execution.
@@ -441,8 +457,6 @@ def prepare(plan, *, backend=None, limits=None, progress=None, directory=None, s
     Examples:
         See [`submit`][nwqlib.scientist.submit].
     """
-    from nwqlib.backends.assessment import PlanEstimate
-
     if settings not in ("first", "all"):
         raise ValueError("settings must be 'first' or 'all'")
     if settings == "all" and backend is not None:
@@ -459,56 +473,21 @@ def prepare(plan, *, backend=None, limits=None, progress=None, directory=None, s
                 "circuit that fits the local simulator memory for inspection or "
                 "compilation. Only the backend's own compilation differs"
             )
-    forecast = allocation = None
     if isinstance(plan, ComparisonRow):
         # ComparisonRow construction already bound its Method, Plan and estimate.
         row = plan
         if row.plan is None:
             raise (ResourceLimitError if row.resource_limited else ApplicabilityError)(row.reason)
-        plan, allocation = row.plan, row.allocation
-        forecast = row.estimate if isinstance(row.estimate, PlanEstimate) else None
-    return _prepare_plan(
-        plan,
-        backend=backend,
-        limits=limits,
-        progress=progress,
-        directory=directory,
-        forecast=forecast,
-        allocation=allocation,
-        settings=settings,
-    )
-
-
-def _prepare_plan(
-    plan, *, backend, limits, progress, directory=None, forecast=None, allocation=None,
-    settings="first",
-):
-    """Create a Run for ``plan``, let its Method prepare the requested settings, and return ``Prepared``.
-
-    ``prepare`` and a repeated ``submit`` both use it.
-
-    A repeated ``submit`` prepares the first setting of its new Run, and
-    ``execute`` prepares the rest as it reaches them.
-    """
+        plan = row.plan
     from nwqlib._prepared_execution import Prepared, Run
 
     if not isinstance(plan, Plan):
         raise TypeError("prepare requires an already selected Plan")
-    if plan.requirements:
-        raise ApplicabilityError("; ".join(plan.requirements))
     # A refusal of "all" comes before the Run, so it leaves no Run folder.
     refusal = plan.method.prepare_all_refusal() if settings == "all" else None
     if refusal is not None:
         raise ValueError(refusal)
-    run = Run(
-        plan,
-        backend=backend,
-        limits=limits,
-        progress=progress,
-        directory=directory,
-        forecast=forecast,
-        allocation=allocation,
-    )
+    run = Run(plan, backend=backend, limits=limits, progress=progress, directory=directory)
     try:
         run.progress("input", 1, 1)
         plan.method.prepare(plan, run=run, settings=settings)
@@ -523,8 +502,8 @@ def _prepare_plan(
 def submit(prepared):
     """Start running prepared circuits and return their Run.
 
-    The first call starts the Run of `prepared` and returns it when the run
-    is complete or the Method has to wait for results from the backend.
+    `submit` starts the Run of `prepared` and returns it when the run is
+    complete or the Method has to wait for results from the backend.
     `run.result` holds the Result once the run is complete, and
     [`Run.wait`][nwqlib._prepared_execution.Run.wait] waits for it.
 
@@ -532,11 +511,14 @@ def submit(prepared):
     closed. The caller keeps the Run through `prepared.run`, also when
     `submit` raises.
 
-    A second call on the same `prepared` starts a new Run with the same
-    backend, the current limits and the Plan's original random state,
-    because the work counted against a started Run cannot be reset. The new
-    Run draws the same seeds, so its new `run_id` does not establish that
-    its samples are independent of the first Run's.
+    A `Prepared` starts its Run once. A second call raises `RuntimeError`
+    before any work, also when the first call raised, and leaves the Run as
+    it was. `prepared.run.wait()` or `prepared.run.resume()` continues the
+    Run while it is open, and [`load_run`][nwqlib.scientist.load_run]
+    reopens a Run with a folder after it is closed. To run the Plan again,
+    call `prepare` for a new Run. Its seed draws start where the first
+    Run's started, so a sampler that takes the seed, such as Aer's, can
+    repeat the first Run's random draws.
 
     Args:
         prepared (Prepared): The return value of
@@ -547,6 +529,8 @@ def submit(prepared):
 
     Raises:
         TypeError: If `prepared` is not the return value of `prepare`.
+        RuntimeError: If `submit` was already called with `prepared`.
+            Nothing is prepared, submitted or counted.
         ValueError: If a circuit that `Run.release_native` released would
             exceed the Method's memory limit when read back. Nothing is
             counted against any limit.
@@ -575,28 +559,18 @@ def submit(prepared):
     if not isinstance(prepared, Prepared):
         raise TypeError("submit requires the opaque object returned by prepare")
     run = prepared.run
-    internal_owner = run._state["started"]
-    if internal_owner:
-        prepared = _prepare_plan(
-            run.plan,
-            backend=run.backend,
-            limits=run.limits,
-            progress=run._state["progress"],
-            forecast=run.forecast,
-            allocation=run.allocation,
-        )
-        run = prepared.run
+    # A second submit of the same Prepared must neither repeat paid work nor
+    # return a Run that a caller would analyze as a second, independent execution.
+    if run._state["started"]:
+        reopen = ("" if run.directory is None
+                  else f", and nwqlib.load_run reopens its folder {run.directory} after it is closed")
+        raise RuntimeError(
+            "submit(prepared) starts the Run of a Prepared once, and this Run has started, so nothing was "
+            f"submitted. prepared.run.wait() or prepared.run.resume() continues it while it is open{reopen}. "
+            "A new Run from nwqlib.prepare(plan) starts its seed draws where this Run started, so a sampler that "
+            "takes the seed, such as Aer's, can repeat this Run's random draws")
     run._state["started"] = True
-    try:
-        return run.resume()
-    except BaseException as error:
-        # A repeated submit created a new owner that the caller never received.
-        # The original Prepared.run remains the caller's. Do not close or cancel it.
-        if internal_owner:
-            if run.directory is not None:
-                error.add_note(f"Original execution data is saved at {run.directory}")
-            run.close()
-        raise
+    return run.resume()
 
 
 def solve(
@@ -644,14 +618,14 @@ def solve(
             local default for the execution mode is used.
         execution (str | None): `"quantum"` (the default for a Problem) or
             `"classical"`, which evaluates that Method's numerical model.
-        shots (int | None): Positive number of shots for sampled readout, or
-            `None` for exact readout, in which a simulator computes
-            probabilities, Pauli expectation values or amplitudes without
-            shot sampling. Numerical rounding remains. A Method setting can
-            choose the measurement instead, for example
-            `Lanczos(sampling=...)`. Automatic QSCI requires at least four
-            shots in total across its guided circuits. `QSCI.from_preparations`
-            requires a positive count per supplied preparation.
+        shots (int | None): With a Problem, a positive shot count or
+            `None` (the default) for the Method's choice of readout. Many
+            Methods then use exact readout without shot sampling, subject
+            to numerical rounding. Others choose shots, for example
+            `Lanczos(sampling=...)`. Guided QSCI requires at least four shots
+            in total across its circuits. `QSCI.from_preparations` requires
+            a positive count per supplied preparation. See [Exact and
+            sampled execution](../scientist.md#exact-and-sampled-execution).
         seed (int | None): Nonnegative seed of the random streams that
             planning and measurement of a Problem use. A seed does not
             establish statistical independence.
@@ -714,17 +688,7 @@ def solve(
         selected = problem_or_plan
     else:
         if method is None:
-            from nwqlib.problems.records import _CONSTRAINED_ENTRY, ConstrainedOptimization
-
-            name = type(problem_or_plan).__name__
-            names = [entry.factory.partition(":")[2] for entry in methods(problem_or_plan)]
-            if names:
-                candidates = f"built-in Methods that declare {name}: {', '.join(names)}"
-            else:
-                candidates = f"no built-in Method declares {name}"
-                if isinstance(problem_or_plan, ConstrainedOptimization):
-                    candidates += "; " + _CONSTRAINED_ENTRY
-            raise TypeError("solve requires method= when given a raw Problem; " + candidates)
+            raise TypeError("solve requires method= when given a raw Problem; " + _declared_methods(problem_or_plan))
         selected = plan(
             problem_or_plan,
             method=method,
@@ -746,25 +710,21 @@ def solve(
             raise
 
 
-def estimate(plan, *, context=None, profile=None, allocation=None, assessed_at=None,
-             facts=(), reference=None):
-    """Estimate the resources of a Plan, and optionally its run time on a device, without running it.
+def estimate(plan, *, context=None):
+    """Count the resources of a Plan without compiling or executing its circuits.
 
-    What `estimate` computes depends on the device arguments:
+    The `WorkloadEstimate` gives qubit, gate and memory counts from the
+    Plan's construction. A count without a formula is unavailable.
+    For a dense complex128 simulation, read the [memory lower bound](../resources.md#state-vector-memory)
+    with `workload.quantity("statevector_bytes", location="logical_device")`.
 
-    - Without a device profile or Allocation, `estimate` adds up the
-      counting formulas of the Plan's construction (qubits, operations,
-      shots and the other metrics) and returns a `WorkloadEstimate`. A
-      metric without a formula is reported as unavailable, never as zero.
-    - With a profile, it also evaluates the profile's device models at each
-      planned execution whose parameters are already fixed, and returns a
-      `PlanEstimate`.
-    - With an Allocation and no profile, the `PlanEstimate` keeps the
-      Allocation and makes no device prediction.
+    `workload.measurements` gives the requested shots, measurement visits
+    and shots per visit of one complete run, as [`plan.measurements`](../resources.md#requested-shots-of-a-plan)
+    gives them. These counts appear first when you print the estimate. They
+    can differ from the counts of the construction, for example when a
+    Method measures each setting in a pilot and a main stage.
 
-    Nothing is executed or compiled. The [Estimate resources](../resources.md)
-    and [Check device fit and run time](../profiles.md) guides explain how to
-    read both.
+    See [Estimate resources](../resources.md) for the units and conditions of each count.
 
     When the Method returns a reason from
     [`Method.query_catalog_reason`][nwqlib.algorithms.protocol.Method.query_catalog_reason],
@@ -785,32 +745,11 @@ def estimate(plan, *, context=None, profile=None, allocation=None, assessed_at=N
             basis (`ResourceContext(basis="cx")`) and the schedule of
             independent executions. When it is omitted, `ResourceContext()`
             applies.
-        profile (DeviceProfile | None): Device models to evaluate. It needs
-            an `allocation`.
-        allocation (Allocation | None): The devices granted to the run. When
-            it is given without a profile, it is kept with the estimate, and
-            no device prediction is made.
-        assessed_at (datetime | None): Time-zone-aware time at which the
-            device models are evaluated. When it is omitted, the current time
-            is used. It needs a profile or Allocation.
-        facts (tuple[FramedFact, ...]): Error evidence to assess with the
-            forecast. It needs a profile, an error model in the Plan and an
-            accuracy request in the Plan (`plan(..., accuracy=...)`).
-        reference (TargetReference | None): Target reference to assess with
-            the forecast, with the same requirements as `facts`.
-
     Returns:
-        estimate (WorkloadEstimate | PlanEstimate): `WorkloadEstimate`
-            without a profile or Allocation, `PlanEstimate` with one. Read a
-            count of a `WorkloadEstimate` with `estimate.quantity(metric)`.
+        estimate (WorkloadEstimate): Read one count with `estimate.quantity(metric)`.
 
     Raises:
-        TypeError: If `plan` is not a Plan or `facts` is not a tuple.
-        ValueError: If `assessed_at`, `facts` or `reference` is given without
-            a profile or Allocation, if `facts` or `reference` is given
-            without the profile, error model and accuracy request it needs,
-            if a profile is given without an Allocation, or if `assessed_at`
-            has no time zone.
+        TypeError: If `plan` is not a Plan.
 
     Examples:
         The Plan requests 64 shots of a one-qubit circuit:
@@ -831,18 +770,9 @@ def estimate(plan, *, context=None, profile=None, allocation=None, assessed_at=N
     """
     if not isinstance(plan, Plan):
         raise TypeError("estimate requires a selected Plan")
-    if type(facts) is not tuple:
-        raise TypeError("forecast facts must be an immutable tuple")
-    if profile is None and allocation is None:
-        if facts or reference is not None or assessed_at is not None:
-            raise ValueError("assessment time/evidence require a profile or allocation; logical folding has no assessment")
-        from nwqlib.resources import estimate as fold
+    from nwqlib.resources import estimate as fold
 
-        return fold(plan.construction, context=context, catalog=plan.method.query_catalog_reason())
-    from nwqlib.backends.assessment import estimate_plan
-
-    return estimate_plan(plan, context=context, profile=profile, allocation=allocation,
-                         assessed_at=assessed_at, facts=facts, reference=reference)
+    return fold(plan.construction, context=context, catalog=plan.method.query_catalog_reason())._for_plan(plan)
 
 
 def compare(
@@ -854,22 +784,16 @@ def compare(
     execution="quantum",
     shots=None,
     seed=None,
-    profile=None,
-    allocation=None,
     context=None,
-    assessed_at=None,
-    facts=(),
-    reference=None,
 ):
     """Plan one Problem with several Methods and estimate the resources of each Plan.
 
     `compare` returns a [`Comparison`][nwqlib.scientist.Comparison] with one
     row per Method, in the order given. Each row holds the Method's Plan and
     its resource estimate, as [`estimate`][nwqlib.scientist.estimate] gives
-    it. Nothing is measured, no reference value is computed and the rows are
-    not ranked. Pass a row to [`solve`][nwqlib.scientist.solve] or
-    [`prepare`][nwqlib.scientist.prepare] to run it, or rank the rows with
-    [`scan`][nwqlib.search.scan].
+    it. The comparison takes no measurements and computes no reference
+    value. Pass a row to [`solve`][nwqlib.scientist.solve] or
+    [`prepare`][nwqlib.scientist.prepare] to run it.
 
     A row has no Plan in two cases:
 
@@ -906,35 +830,23 @@ def compare(
             [`plan`][nwqlib.scientist.plan]. A Method without
             `sampling_shots` then gives a row with a reason.
         execution (str): `"quantum"` (the default) or `"classical"`.
-        shots (int | None): Positive number of shots for sampled readout, or
-            `None` (the default) for exact readout, that is, without shot
-            sampling, subject to numerical rounding.
+        shots (int | None): Positive count passed to each Method, or
+            `None` (the default) for each Method's choice of readout.
+            A common count can give different totals. For example,
+            `shots=8` requests eight shots in total for guided QSCI and
+            eight per preparation for `QSCI.from_preparations`.
+            See [Exact and sampled execution](../scientist.md#exact-and-sampled-execution).
         seed (int | None): Nonnegative seed shared by the rows, as described
             above. When it is omitted, NumPy draws fresh entropy.
-        profile (DeviceProfile | None): Device models to evaluate for every
-            row, as for `estimate`. It needs an `allocation`.
-        allocation (Allocation | None): The devices granted to a run, kept
-            with every row.
         context (ResourceContext | None): Counting options for the resource
             estimates. When it is omitted, `ResourceContext()` applies.
-        assessed_at (datetime | None): Time-zone-aware time of the device
-            forecasts. When it is omitted, the current time is read once and
-            used for every row. It needs a profile or Allocation.
-        facts (tuple[FramedFact, ...]): Error evidence assessed with the
-            forecast of every row and kept with it. It needs a profile and
-            `accuracy`, and each Plan needs an error model.
-        reference (TargetReference | None): Target reference, with the same
-            use and requirements as `facts`.
 
     Returns:
         comparison (Comparison): One row per Method, in the order given.
 
     Raises:
-        TypeError: If `methods` is not a nonempty list or tuple, or `facts`
-            is not a tuple.
-        ValueError: If `facts`, `reference` or `assessed_at` is given without
-            what it needs, if a profile is given without an Allocation, or if
-            `shots` or `seed` is invalid.
+        TypeError: If `methods` is not a nonempty list or tuple.
+        ValueError: If `shots` or `seed` is invalid.
 
     Examples:
         For `Z + I`, Lanczos from the state `|+>` with one Krylov vector
@@ -962,29 +874,9 @@ def compare(
     """
     if not isinstance(methods, (tuple, list)) or not methods:
         raise TypeError("methods must be a nonempty finite list or tuple")
-    if type(facts) is not tuple:
-        raise TypeError("forecast facts must be an immutable tuple")
-    if profile is None and (facts or reference is not None):
-        raise ValueError("supplied accuracy evidence requires a profile assessment")
-    if profile is None and allocation is None and assessed_at is not None:
-        raise ValueError("assessment time requires a profile or allocation")
-    if profile is not None or allocation is not None:
-        from nwqlib.backends.profiles import Allocation, DeviceProfile
-
-        if profile is not None and (
-            not isinstance(profile, DeviceProfile) or not isinstance(allocation, Allocation)
-        ):
-            raise ValueError(
-                "device predictions require a supplied DeviceProfile and explicit Allocation"
-            )
-        if allocation is not None and not isinstance(allocation, Allocation):
-            raise TypeError("allocation must be a supplied Allocation")
-        from nwqlib.backends.assessment import _assessment_time
-
-        at = _assessment_time(assessed_at)
     import numpy as np
 
-    _check_shots(shots)
+    shots = _check_shots(shots)
     if seed is not None:
         from nwqlib._validation import integer
         seed = integer(seed, "seed", 0)
@@ -1002,45 +894,11 @@ def compare(
                 accuracy=accuracy,
             )
         except ApplicabilityError as error:
-            rows.append(ComparisonRow(method, None, str(error), allocation=allocation))
+            rows.append(ComparisonRow(method, None, str(error)))
         except ResourceLimitError as error:
-            rows.append(ComparisonRow(method, None, str(error), allocation=allocation, resource_limited=True))
+            rows.append(ComparisonRow(method, None, str(error), resource_limited=True))
         else:
-            rows.append(ComparisonRow(method, selected, allocation=allocation,
-                                      facts=facts, reference=reference))
-    if profile is not None or allocation is not None:
-        from dataclasses import replace
-        from nwqlib.backends.assessment import _profile_points, estimate_plan
-
-        # Each row's points are enumerated once and passed to estimate_plan.
-        evaluated = [None if profile is None or row.plan is None
-                     else _profile_points(row.plan) for row in rows]
-        rows = [
-            row
-            if row.plan is None
-            else replace(
-                row,
-                estimate=estimate_plan(
-                    row.plan,
-                    context=context,
-                    profile=profile,
-                    allocation=allocation,
-                    assessed_at=at,
-                    accuracy=accuracy,
-                    facts=row.facts,
-                    reference=row.reference,
-                    profile_points=pair,
-                ),
-            )
-            for row, pair in zip(rows, evaluated, strict=True)
-        ]
-    else:
-        from dataclasses import replace
-
-        rows = [
-            row if row.plan is None else replace(row, estimate=estimate(row.plan, context=context))
-            for row in rows
-        ]
+            rows.append(ComparisonRow(method, selected, estimate=estimate(selected, context=context)))
     return Comparison(problem, tuple(rows))
 
 
@@ -1182,7 +1040,7 @@ def methods(problem=None):
     Examples:
         >>> from nwqlib import LinearSystem, methods
         >>> print([entry.source.name for entry in methods()])
-        ['adapt_gcim', 'chebyshev_lanczos', 'finite_pauli_expectation', 'fixed_gcim', 'lchs', 'qcels', 'qfd', 'qhd', 'qls', 'rfe', 'rwpe', 'spe']
+        ['adapt_gcim', 'chebyshev_lanczos', 'finite_pauli_expectation', 'fixed_gcim', 'lchs', 'qcels', 'qfd', 'qhd', 'qls', 'qsci', 'rfe', 'rwpe', 'spe']
         >>> problem = LinearSystem(A=[[2.0, 1.0], [1.0, 3.0]], b=[1.0, 0.0])
         >>> print([entry.factory for entry in methods(problem)])
         ['nwqlib.algorithms.qls.method:QLS']

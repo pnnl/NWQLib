@@ -59,8 +59,13 @@ The built-in Methods accept these setting names in `analyze`:
 | Linear combination of Hamiltonian simulation (LCHS) | none |
 | Quantum linear system solver (QLS) | none |
 | Quantum Hamiltonian descent (QHD) | none |
+| Quantum-selected configuration interaction (QSCI) | none. To use another candidate rule or solver on the same counts, pass `result.acquisition` to [`analyze_counts`](algorithms/qsci.md#analyze-counts-measured-elsewhere) of that `QSCI` |
 | Randomized Fourier estimation (RFE) | none |
 | Random-walk phase estimation (RWPE) | none |
+
+For `FixedGCIM` and QFD with shots, the overlap cutoff enters only the final solve of the matrices that the saved group moments give. `analyze(overlap_cutoff=...)` therefore solves those moments again without decoding the count tables, for the Result that `nwqlib.solve`, `run.wait()` or `load_result` returns, for `run.result` of a Run that `load_run` reopens and for the Result of such a reanalysis. The new Result has the same scientific outputs as a full analysis of the same data at that cutoff. Call `analyze` on one of these Results, which carry their Plan and data. A copy made with `result.revise(...)` carries neither, so `analyze` refuses it.
+
+A Method that subclasses `FixedGCIM` or QFD can return moments of its own, and a Run folder can hold them. The first reanalysis of its Result therefore reduces the moments again from the counts, after loading or reopening, and also in the same process when the subclass changed them. When the subclass overrides `analyze`, for example to apply another default cutoff, every reanalysis calls it, so its settings apply each time and the moments are reduced again from the counts. `result.save(...)` checks that the group moments of the Result are the reduction of its counts and refuses moments that differ. `run.save(...)` saves the Run's data without this check.
 
 ## Read a saved result without loading it
 
@@ -108,7 +113,7 @@ If saving fails, the new folder is removed.
 
 Keep the folder available while you use a loaded Result. Saved arrays are loaded on first access as read-only memory maps, so opening a large saved Result reads its metadata and array headers, not all of its data. Backend input arrays, Method caches and QPY circuit files (Qiskit's binary circuit format) are also used as saved ([circuit files](run_archives.md#qiskit-ucgate-compatibility)). NWQLib imports the code it needs explicitly, and a saved `Source` never determines which code is imported.
 
-The execution trace keeps the cumulative limits and the history of limit increases as they were when the Result was created. Later increases on the Run do not change it, including after the Result or the completed Run is saved and reopened ([raise a limit during a run](prepared_execution.md#raise-a-limit-during-a-run)).
+The execution trace keeps the cumulative limits and the history of limit increases as they were when the Result was created. Later increases on the Run do not change it, including after the Result or the completed Run is saved and reopened ([raise a limit during a run](prepared_execution.md#raise-a-limit-during-a-run)). To [measure a setting again](run_archives.md#additional-measurements), keep the Run folder. You can save each combined Result independently. Its data include the extra counts you chose and the Run's history at the time of that analysis.
 
 A Method saves extra data with a Result only when a later action uses them. For example, quantum phase estimation (QPE) verification may reuse the eigensystem and spectrum references it has already computed. Saving never computes additional references for possible future use. The full iteration state of an adaptive Run stays in the Run folder ([Continue an interrupted run](run_archives.md)).
 

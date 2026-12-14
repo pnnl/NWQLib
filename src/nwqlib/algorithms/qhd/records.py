@@ -888,6 +888,9 @@ class QHDAnalysis(Result):
     applications: tuple[KernelApplication, ...] = ()
     artifact: ArtifactManifest | None = None
 
+    def _has_estimate(self):
+        return self.value is not None
+
     def _summary_lines(self):
         """Return the display lines from the record's fields.
 

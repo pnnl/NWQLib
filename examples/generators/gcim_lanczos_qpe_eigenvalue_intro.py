@@ -5,12 +5,12 @@
 #
 # Install with `python -m pip install "nwqlib[aer,notebook,chemistry]"`. To work on NWQLib itself, run `python -m pip install -e ".[aer,notebook,chemistry]"` in a clone of the repository instead.
 #
-# The notebook simulates circuits of at most 9 qubits and runs in about 15 s on an Apple M3 Max with 36 GiB of memory (Python 3.12.14, Qiskit 2.6.2, Aer 0.18.2).
+# The notebook simulates circuits of at most 9 qubits. A timed run took about 15 s on an Apple M3 Max with 36 GiB of memory (Python 3.12.14, Qiskit 2.6.2, Aer 0.18.2). The saved outputs use Python 3.14.10, Qiskit 2.6.2 and Aer 0.18.4.
 #
 # > **How to read this notebook.** The next cells compute the energy and show it with its cost.
 # >
 # > - Sections 1 to 5: will it run, what it costs, how accurate, how large, what it assumes
-# > - Section 6: another molecule, or your own Hamiltonian as a Pauli sum
+# > - Section 6: your own Hamiltonian and how to repeat one measurement on H₂
 # > - Section 7 and Go deeper A to D: what NWQLib adds, the method in detail
 # > - Appendix A and B: the circuit counts and a saved result
 
@@ -490,7 +490,7 @@ show_table([
 import numpy as np
 from qiskit.quantum_info import SparsePauliOp
 
-from nwqlib import Eigenproblem, solve
+from nwqlib import Eigenproblem, plan, solve
 from nwqlib.algorithms import ADAPT, Lanczos
 from nwqlib.problems import ingest_occupation
 
@@ -520,6 +520,53 @@ print(f"exact diagonalization {my_exact:.6f} Ha, error of Lanczos {my_lanczos_er
       f"of ADAPT-GCiM {my_adapt_error:.1e} Ha")
 
 # %% [markdown]
+# ### Repeat one measurement and compare the two analyses
+#
+# The H₂ calculation above used exact matrix elements. To see what another measurement buys, run Lanczos on Aer with a budget of 1,200 shots. The first 300 shots guide the allocation of the other 900 among three moments. The final count table measures the third moment. Use it to request 100 more shots for that moment alone.
+
+# %%
+from nwqlib.algorithms.lanczos import SensitivitySampling
+from nwqlib.execution import Run
+
+sampling = SensitivitySampling(total_shots=1200, pilot_fraction=0.25)
+sampled_method = Lanczos(initial_state=my_initial_state, krylov_dimension=2, sampling=sampling)
+with Run(plan(my_problem, method=sampled_method, seed=7), progress=False) as moment_run:
+    original = moment_run.wait()
+    source = original.data.observations.chunks[-1]
+    extra = moment_run.measure_extra(source, shots=100)
+    combined = moment_run.analyze(additional=[extra])
+
+print(f"{source.experiment} on Aer: {source.returned_shots} main shots + {extra.returned_shots} extra")
+print(f"Original energy {original.eigenvalue:.6f} Ha, combined energy {combined.eigenvalue:.6f} Ha")
+print(f"Exact diagonalization {my_exact:.6f} Ha")
+
+# %% [markdown]
+# The estimated energy can fall below the exact ground energy because shot noise changes the measured moments. The Rayleigh–Ritz upper bound assumes exact projected matrices.
+#
+# To compare several selections of completed measurements, call `analyze` again inside the `with` block, while the Run is open. Only `measure_extra` buys more shots. The [original result and shot allocation](../docs/run_archives.md#additional-measurements) stay available. A decision to continue based on the measured values can invalidate a fixed-sample bound.
+#
+# **Which measurements can you repeat in Fourier phase estimation?** Randomized Fourier estimation (RFE) and statistical phase estimation (SPE) draw powers of the evolution operator. Each query measures a real or imaginary part for one power. When a power occurs $m$ times, its query requests $64m$ shots here. Calling `measure_extra(source)` repeats that request. It increases the number of shots for that query and leaves the number of draws of the power unchanged. For SPE, `overlap_lower_bound=0.4` assumes the initial state has at least 40% probability in the ground state. Check that assumption when changing the input.
+
+# %%
+from nwqlib.algorithms import RFE, SPE
+
+for fourier in (RFE(initial_state=my_initial_state, num_samples=8, num_frequencies=9),
+                SPE(initial_state=my_initial_state, num_samples=8, fourier_degree=4,
+                    grid_size=64, overlap_lower_bound=0.4)):
+    fourier_plan = plan(my_problem, method=fourier, shots=64, seed=7)
+    with Run(fourier_plan, progress=False) as phase_run:
+        first = phase_run.wait()
+        query = first.data.observations.chunks[-1]
+        more = phase_run.measure_extra(query)
+        updated = phase_run.analyze(additional=[more])
+    counts = next(row for row in updated.exposure if row.experiment == query.experiment)
+    print(f"{type(fourier).__name__} on Aer, {counts.experiment}: {counts.multiplicity} draws, "
+          f"{counts.requested} original shots, {counts.selected_requested} requested for this query, "
+          f"{counts.received} received")
+
+# %% [markdown]
+# These small examples show how shots are counted. The number of powers and the resolution of the energy grid also limit what a phase estimate can resolve.
+#
 # ## 7. What NWQLib adds
 #
 # - **Planning beyond simulation.** `plan` and `estimate` work at sizes no simulator holds ([Planning at scale](resource_estimation_at_scale.ipynb)).
@@ -648,7 +695,7 @@ show_table([
 #
 # With `shots=1000` the matrix elements are measured in the grouped settings of Appendix A, and each gradient screening needs one setting per group of qubit-wise commuting terms of its commutators.
 #
-# On Aer such a run of the chain with `shots=1000` has no default circuit or shot limit. A backend that may charge has the defaults 512 circuits and 1,000,000 shots. There the run reaches the limit of 512 circuits before it ends, and `solve` refuses the circuit that would exceed it with a message that names the limit to raise.
+# On Aer such a run of the chain with `shots=1000` has no default circuit or shot limit. A backend that may charge has defaults of 512 circuits and 1,000,000 shots. The reference needs 69 circuits and the first gradient screening needs 570 more. Their total of 639 exceeds the circuit limit, so the Run stops before preparing a circuit or spending any shots.
 #
 # `limits=ExecutionLimits(max_total_circuits=..., max_total_shots=...)`, with `ExecutionLimits` from `nwqlib.execution`, must then cover the larger totals.
 #
@@ -848,7 +895,7 @@ display(HTML(f"<p>Squared overlap p<sub>0</sub> of the Hartree–Fock state with
 #
 # The plot compares five choices of the longest evolution time. Excited-state components of the Hartree–Fock state also contribute to the fitted signal, so these five points do not establish that increasing the longest time always lowers the error.
 #
-# `QCELS(max_time=...)` sets the circuit depth, and in this example a longer time lowers the error on the whole but not at every step. The Krylov dimension of Lanczos sets the number of measured moments.
+# `QCELS(max_time=...)` limits the evolution time and hence the circuit depth. The Krylov dimension of Lanczos sets the number of measured moments.
 #
 # QFD with three powers lies a few mHa above FCI. Its energy comes from six 9-qubit pair circuits with exact readout. Its basis comes from the time evolution of the Hartree–Fock state, with no generator pool, and more powers or another time step change that basis. The [shallow-circuit notebook](gcim_qfd_shallow_workflows.ipynb) compares three and five powers on this chain.
 
@@ -916,12 +963,6 @@ show_table([
      "Equal to the reanalysis of the original"
      if restored_cutoff == result.analyze(overlap_cutoff=1e-4).eigenvalue else "Differs"),
 ])
-
-## Display only: identifiers of the saved records
-show_table([
-    ("Plan identifier", result.plan_id, "The Hamiltonian, the configured method and the requested output"),
-    ("Result identifier", result.content_id, "This eigenvalue and the observations it used"),
-], details="Identifiers of the saved records")
 
 # %% [markdown]
 # ## References

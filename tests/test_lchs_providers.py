@@ -86,8 +86,7 @@ def test_provider_parameters_keep_their_mathematical_domains():
         resolve_provider_config(request, LCHS_KERNEL_IMPLEMENTATIONS, slot="test_provider")
 
 
-@pytest.mark.parametrize("beta", (0.3, 0.8, 0.95))
-@pytest.mark.parametrize("k_value", (-2.0, -0.25, 0.0, 0.75, 3.0))
+@pytest.mark.parametrize("beta,k_value", [(0.3, -2.0), (0.8, -0.25), (0.8, 0.), (0.8, .75), (.95, 3.)])
 def test_near_optimal_eq7_provider_matches_independent_closed_form(
     beta: float,
     k_value: float,

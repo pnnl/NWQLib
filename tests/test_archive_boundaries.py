@@ -77,36 +77,21 @@ def test_noise_archive_preserves_parameters_channels_and_qubit_associations(tmp_
         assert sum(chunk.returned_shots for chunk in expected_result.data.observations.chunks) == 8
 
 
-def test_a_run_or_result_saved_in_another_shared_format_is_refused_with_its_remedy(tmp_path):
-    """Loading reads the shared format label before it restores a Plan, and refuses another label with a remedy.
+def test_an_unknown_format_is_refused_before_loading_the_plan(tmp_path):
+    """A folder that holds only its format, another one, is refused by that format with both formats named.
 
-    A Run folder and a Result folder are saved by this version, and their
-    labels are then set to the previous shared formats, as a folder written
-    by an earlier version carries them. Each refusal names the folder's
-    label and the one this version reads, and says to plan and run again.
+    A loader that read further would meet the missing selection and Plan
+    files instead of a ValueError.
     """
     import json
 
     import nwqlib as nw
-    from nwqlib.algorithms import ExpectationMethod
-    from nwqlib.operators import ingest_pauli
-    from nwqlib.problems import Expectation
-    from nwqlib.problems.inputs import ingest_occupation
     from nwqlib._run_journal import RUN_FORMAT
     from nwqlib.saved_evidence import RESULT_FORMAT
 
-    plan = nw.plan(Expectation(state=ingest_occupation("1", num_qubits=1),
-                               observable=ingest_pauli((("Z", 1.0),), num_qubits=1)),
-                   method=ExpectationMethod(), shots=8, seed=7)
-    prepared = nw.prepare(plan, directory=tmp_path / "run", progress=False)
-    with prepared.run as run:
-        nw.submit(prepared)
-        run.wait().save(tmp_path / "result")
-    for name, label in (("run/run.json", "nwqlib.run/25"), ("result/result.json", "nwqlib.result/18")):
-        path = tmp_path / name
-        path.write_text(json.dumps(dict(json.loads(path.read_text()), format=label)))
-    with pytest.raises(ValueError, match=f"'nwqlib.run/25' is not '{RUN_FORMAT}'.*run the Plan again"):
-        nw.load_run(tmp_path / "run")
-    with pytest.raises(ValueError, match=f"'nwqlib.result/18'. This NWQLib reads only '{RESULT_FORMAT}'.*"
-                                         "plan and run the problem again"):
-        nw.load_result(tmp_path / "result")
+    for kind, load, expected in (("run", nw.load_run, RUN_FORMAT), ("result", nw.load_result, RESULT_FORMAT)):
+        unknown = f"nwqlib.{kind}/unknown"
+        (tmp_path / f"{kind}.json").write_text(json.dumps({"format": unknown}))
+        with pytest.raises(ValueError) as caught:
+            load(tmp_path)
+        assert unknown in str(caught.value) and expected in str(caught.value)

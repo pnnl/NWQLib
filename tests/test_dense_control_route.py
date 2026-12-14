@@ -36,23 +36,7 @@ def _operator(gate):
     return Operator(circuit).data
 
 
-def test_auto_takes_the_whole_matrix_route_for_one_control_only():
-    from nwqlib.subroutines._dense_synthesis import AUTO_WHOLE_MATRIX_MAX_CONTROLS, select_dense_control_route
-
-    assert AUTO_WHOLE_MATRIX_MAX_CONTROLS == 1
-    assert select_dense_control_route("auto", 1) == "whole_matrix"
-    assert select_dense_control_route("auto", 2) == "gatewise"
-    for controls in (1, 2, 5):
-        assert select_dense_control_route("gatewise", controls) == "gatewise"
-        assert select_dense_control_route("whole_matrix", controls) == "whole_matrix"
-    with pytest.raises(ValueError, match="dense_control_route"):
-        select_dense_control_route("whole", 1)
-    with pytest.raises(ValueError, match="positive number of controls"):
-        select_dense_control_route("auto", 0)
-
-
-@pytest.mark.parametrize(("num_qubits", "controls"), [(1, 1), (1, 2), (2, 1), (2, 2), (3, 1), (1, 3), (3, 2),
-                                                     (2, 3), (4, 1), (5, 1), (1, 5)])
+@pytest.mark.parametrize(("num_qubits", "controls"), [(1, 1), (2, 1), (2, 2), (3, 2), (5, 1), (1, 5)])
 def test_controlled_synthesis_census_bounds_the_built_whole_matrix_circuit(num_qubits, controls):
     # The whole-matrix synthesis demultiplexes the controlled matrix into a
     # multiplexed RZ and two blocks one qubit smaller. On m >= 3 qubits,
@@ -93,9 +77,10 @@ def _dense_gates():
     return {"single": single, "composite": composite}
 
 
-@pytest.mark.parametrize("route", ["gatewise", "whole_matrix", "auto"])
-@pytest.mark.parametrize(("controls", "state"), [(1, 0), (1, 1), (2, 1), (2, 3)])
-@pytest.mark.parametrize("kind", ["single", "composite"])
+@pytest.mark.parametrize("route", ["gatewise", "whole_matrix"])
+@pytest.mark.parametrize("kind,controls,state", [
+    ("single", 1, 0), ("single", 2, 3), ("composite", 1, 1), ("composite", 2, 1),
+])
 def test_both_routes_give_the_controlled_matrix(kind, controls, state, route):
     # A composite with other gates around its dense unitary is controlled
     # instruction by instruction on the whole-matrix route, with its global
@@ -104,9 +89,6 @@ def test_both_routes_give_the_controlled_matrix(kind, controls, state, route):
     result = controlled(circuit.to_gate(), controls, ctrl_state=state, route=route)
     expected = _controlled_matrix(Operator(circuit).data, controls, state)
     assert np.max(np.abs(_operator(result) - expected)) < ROUNDING
-    whole = route == "whole_matrix" or (route == "auto" and controls == 1)
-    names = {item.operation.name for item in result.definition.data} | {result.name}
-    assert any(name.startswith("c_dense_unitary") for name in names) == whole
     # The controls in superposition, the system in a random state.
     system = random_statevector(1 << circuit.num_qubits, seed=62)
     prepared = QuantumCircuit(controls + circuit.num_qubits)

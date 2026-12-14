@@ -13,7 +13,7 @@ The QSCI notebook runs the [guided workflow](algorithms/qsci.md#guided-ground-st
 | A linear system, $A x = b$ | [`examples/qls_linear_system_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qls_linear_system_intro.ipynb): steady heat in a plate | QSVT (quantum singular value transformation) inverse, Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) | 12 qubits | about 12 s | `aer,notebook` |
 | A linear ODE, $du/dt = -A u + b$ | [`examples/lchs_linear_dynamics_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/lchs_linear_dynamics_intro.ipynb): a pulse carried and spread by a flow | LCHS (linear combination of Hamiltonian simulation) kernels, quadratures and state preparation | 12 qubits | about 29 s | `aer,notebook,tensor` |
 | A Hamiltonian | [`examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb): ground-state energy of a stretched H4 chain | ADAPT-GCiM (generator coordinate inspired method), QFD (quantum filter diagonalization), Chebyshev Lanczos, QCELS | 9 qubits | about 15 s | `aer,notebook,chemistry` |
-| An active-space Hamiltonian, supplied circuits or occupation counts | [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb): a guided two-site ground energy, custom circuits and counts, and a selection comparison on six- and eight-site Hubbard chains | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates | 4 and 12 qubits on Aer, plus recorded 16-qubit IBM counts | about 15 s | `aer,notebook` |
+| An active-space Hamiltonian, supplied circuits or occupation counts | [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb): a guided two-site ground energy, custom circuits and counts, and a selection comparison on six- and eight-site Hubbard chains | QSCI (quantum-selected configuration interaction) with measured and spin-string candidates | 4 and 12 qubits on Aer, plus recorded 16-qubit IBM counts | about 15 s | `aer,notebook` |
 | An objective, bounds and optional constraints | [`examples/qhd_optimization_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qhd_optimization_intro.ipynb): a two-valley function of two variables and a quadratic on the unit disk | Quantum Hamiltonian descent (QHD), augmented Lagrangian for constraints | 12 qubits | about 31 s | `aer,notebook` |
 | A molecule, and a limit on circuit depth or measurement cost | [`examples/gcim_qfd_shallow_workflows.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/gcim_qfd_shallow_workflows.ipynb): measurement and basis choices for H2 and a stretched H4 chain, and a planned 26-qubit model | ADAPT-GCiM with default and bounded growth, `FixedGCIM`, QFD | 9 qubits | about 37 s | `aer,notebook,chemistry` |
 | A problem from a paper: heat flow with a boundary penalty | [`examples/lchs_scientific.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/lchs_scientific.ipynb) | LCHS with a constant source | 10 qubits | about 22 s | `aer,notebook` |
@@ -51,13 +51,13 @@ The QSCI notebook and the IBM hardware notebook both read three example files. `
 
 The `tensor` extra of the linear-ODE notebook also needs `scikit_tt`, installed separately as [Install and first result](quickstart.md#install) shows.
 
-Open the notebook in Jupyter and run all cells. Every circuit that the notebooks execute on the simulator has at most 12 qubits. The parameter cell near the top holds the inputs and method settings that the text refers to.
+Open the notebook in Jupyter and run all cells. With the supplied inputs, the introductory and scientific notebooks simulate circuits of at most 12 qubits. The [IBM hardware notebook](#ibm-hardware-workflow) also runs a 16-qubit QSCI simulation on Aer. The parameter cell near the top holds the inputs and method settings that the text refers to.
 
 The notebooks are generated from the percent-format sources in `examples/generators/`. The [maintenance guide](MAINTENANCE.md#notebook-generation) explains how to edit and rebuild them.
 
 ## Introductory notebooks
 
-Each introduction solves one nontrivial problem. Its result card gives the answer, the error against a classical reference, the quantum cost and the classical cost. The quantum cost counts qubits, CX gates and shots. The classical cost gives memory, planning work and seconds on the computer that ran it. Planning work is counted in [work units](glossary.md#work-units), a nominal measure of classical computation.
+The result cards in the QLS, LCHS, GCiM and QHD introductions give the answer, the error against a classical reference, the quantum cost and the classical cost. The quantum cost counts qubits, CX gates and shots. The classical cost gives memory, planning work and seconds on the computer that ran it. Planning work is counted in [work units](glossary.md#work-units), a nominal measure of classical computation.
 
 In the QLS, LCHS, GCiM and QHD introductions, Sections 1 to 5 cover whether a problem will run, its cost and accuracy, its largest practical size and the method's assumptions. Section 1 gives a request that reaches a limit and shows how to change it.
 
@@ -70,7 +70,7 @@ The notebook names start with the algorithms they cover, followed by the mathema
 | [`examples/qls_linear_system_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qls_linear_system_intro.ipynb) | Steady heat in a square plate, a 16-unknown linear system |
 | [`examples/lchs_linear_dynamics_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/lchs_linear_dynamics_intro.ipynb) | A pulse carried and spread by a flow, a non-unitary linear ODE |
 | [`examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/gcim_lanczos_qpe_eigenvalue_intro.ipynb) | Ground-state energy of a stretched H4 chain, 8 qubits. Hamiltonian from a molecular geometry or a Pauli sum. |
-| [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb) | Lowest energy of a six-site Hubbard chain from sampled occupations |
+| [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb) | Ground energy of a two-site Hubbard model and determinant selection on six- and eight-site chains |
 | [`examples/qhd_optimization_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qhd_optimization_intro.ipynb) | A two-valley function of two variables, and a quadratic on the unit disk |
 
 ### Algorithms and choices shown in each introduction
@@ -159,22 +159,28 @@ The main path then asks whether the problem will run, what it costs, how accurat
 
 ## Run QCELS on the Quantinuum H2 emulator
 
-The [Quantinuum Nexus notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/quantinuum_nexus_run.ipynb) estimates an eigenvalue from six circuits. The default cells compare an Aer result with measurements from the Nexus-hosted H2-1LE emulator. To run your own circuits, the notebook shows how to save a login, switch accounts, select or create a project, and reopen a submitted Run.
+The [Quantinuum Nexus notebook](https://github.com/pnnl/NWQLib/blob/main/examples/quantinuum_nexus_run.ipynb) estimates an eigenvalue from six circuits. The default cells compare an Aer result with measurements from the Nexus-hosted H2-1LE emulator. To run your own circuits, the notebook shows how to save a login, switch accounts, select or create a project, and reopen a submitted Run.
 
 ## Measure an energy on IonQ's Forte 1 noise-model simulator
 
-The [IonQ notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ionq_emulator_run.ipynb) measures a two-qubit energy from one circuit of 64 shots. The default cells analyze counts that IonQ's cloud simulator returned with the `forte-1` noise model, which simulates Forte 1 errors classically, and show how the order of the qubits in a count changes the energy. To run it yourself, the notebook shows how to provide or switch your IonQ API key, submit the same Plan to the simulator and reopen the saved Result. It needs the `ionq` and `notebook` extras.
+The [IonQ notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ionq_emulator_run.ipynb) measures a two-qubit energy from one circuit of 64 shots. The default cells analyze counts that IonQ's cloud simulator returned with the `forte-1` noise model, which simulates Forte 1 errors classically, and show how the order of the qubits in a count changes the energy. To run it yourself, the notebook shows how to provide or switch your IonQ API key, submit the same Plan to the simulator and reopen the saved Result. It needs the `ionq` and `notebook` extras.
 
 ## Run a Method on an IBM device {#ibm-hardware-workflow}
 
-[`examples/ibm_hardware_run.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/ibm_hardware_run.ipynb) shows how to run a Plan on an IBM device with your own account, limit its circuits, shots and execution time, and reopen it after an interruption without sending its jobs again.
+[`examples/ibm_hardware_run.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/ibm_hardware_run.ipynb) shows how to run a Plan on an IBM device with your own account, limit its circuits, shots and execution time, and reopen it after an interruption without sending its jobs again.
 
 Its first example analyzes with both candidate rules the counts that QSCI measured on `ibm_boston` for an eight-site Hubbard chain, then rehearses the same Plan on the Aer simulator, including closing and reopening the Run. Its second example puts one particle on two sites, in a state with one angle that the notebook chooses on your computer by minimizing the state's energy. At that angle the energy equals the lowest energy of the two-site model, −√5/2 in units of the hopping amplitude, compared with −1/2 for the particle on the lower-energy site.
 
-Running all cells submits nothing, needs no IBM account and needs the `aer` and `notebook` extras. A live run starts only when you switch it on in the notebook. It sends either the three Sampler jobs of the QSCI example or one Estimator job that estimates the energy at the chosen angle. A live run needs:
+With the default `LIVE = None`, running all cells submits nothing to IBM, needs no IBM account and uses the `aer` and `notebook` extras. To run on a device, choose one Plan per Run folder.
+
+- `LIVE = "sampler"` sends the three QSCI circuits in one [Sampler job](ibm.md), because each requests 2,000 shots. The circuits share the 20-second job limit. The recorded `ibm_boston` measurements used three jobs.
+- `LIVE = "estimator"` sends one Estimator job for the energy at the chosen angle.
+- `LIVE = "my_plan"` sends the Plan you defined in Section 4.
+
+A live run needs all three items below.
 
 - the `ibm` extra
-- an IBM Quantum Platform account that you have saved on your computer under a name of your choice
+- an IBM Quantum Platform account, using a saved profile or a session key as shown in Section 5
 - the full CRN of your instance ([IBM Runtime credentials](ibm.md#credentials))
 
 Each introduction says in one place what its Method measured in its IBM run, listed in [Runs on IBM hardware](ibm.md#runs-on-ibm-hardware), and how that differs from the notebook's own simulation:
@@ -185,11 +191,11 @@ Each introduction says in one place what its Method measured in its IBM run, lis
 | LCHS | Go deeper E | A quadratic form of a one-qubit problem from 1024 one-shot rows sent as one job, instead of the vector $u(T)$ of the pulse |
 | GCiM eigenvalue | Go deeper B | One ADAPT-GCiM iteration on a one-qubit operator, instead of the energy of the H4 chain |
 | QHD | Go deeper B | The probability kept on the best point of a four-point grid, instead of the probability of every grid point |
-| QSCI | Section 4 | Both candidate rules on one set of device counts of an eight-site Hubbard chain on 16 qubits |
+| QSCI | Section 5 | Both candidate rules on one set of device counts of an eight-site Hubbard chain on 16 qubits |
 
 ## Resource estimation at scale
 
-[`examples/resource_estimation_at_scale.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/resource_estimation_at_scale.ipynb) plans one problem per algorithm family at 80, 90 and 100 system qubits, with two problems for QPE (quantum phase estimation) and one fixed GCiM trial basis. The largest of these circuits, LCHS for heat flow at 100 system qubits, has 109 qubits in total. The notebook also estimates the cost of one QHD step for a three-variable quadratic on 8 to 32 grid points per variable, in the one-hot and binary encodings. At 32 points per variable, the one-hot encoding uses 96 logical qubits and the binary encoding 15. The notebook simulates no circuit.
+[`examples/resource_estimation_at_scale.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/resource_estimation_at_scale.ipynb) plans QLS, LCHS, two spin chains for QPE (quantum phase estimation) and one fixed GCiM trial basis at 80, 90 and 100 system qubits. The largest of these circuits, LCHS for heat flow at 100 system qubits, has 109 qubits in total. The notebook also estimates the cost of one QHD step for a three-variable quadratic on 8 to 32 grid points per variable, in the one-hot and binary encodings. At 32 points per variable, the one-hot encoding uses 96 logical qubits and the binary encoding 15. The notebook simulates no circuit.
 
 Its opening cells give the quantum and classical cost of each 100-qubit plan. They compare the CX counts given by the formulas with those of compiled circuits of periodic QLS and periodic LCHS at 4 to 16 system qubits and of QCELS on the Ising and Heisenberg chains at 4 and 8 spins. There are 14 checks in all, and the counts are equal in each. The 80- to 100-qubit counts rest on the same formulas.
 

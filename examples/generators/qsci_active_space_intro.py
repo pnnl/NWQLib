@@ -36,7 +36,7 @@ print(f"{guided.enrichment.added} added determinants, {len(guided.settings):,} s
       f"{guided.pools.returned_shots:,} returned shots in total")
 
 # %% [markdown]
-# The two-site model has exact ground energy $1-\sqrt{5}$ Ha. The guided circuit measurements in the optimized orbitals already give this energy to the precision shown before enrichment. Section 4 uses the same Hamiltonian with different occupations measured in the site orbitals.
+# The two-site model has exact ground energy $1-\sqrt{5}$ Ha. Two distinct gate sequences cover the 1,280 guided allocations. Each produces one histogram on Aer. The energy in the optimized orbitals agrees with the exact value to the precision shown before enrichment. Section 4 uses the same Hamiltonian with different occupations measured in the site orbitals.
 #
 # To substitute your integrals, set the spin-mode indices, electron numbers and occupied reference modes in the same cell. The automatic workflow takes a real one- and two-body Hamiltonian and a paired reference. It prepares the measurement orbitals, divides the shot budget among the guided circuits, then corrects the measured-space state and tests coupled products of spin strings in a final Ritz solve. To use the input orbitals directly, pass `optimize_orbitals=False` to `QSCI`.
 #
@@ -294,10 +294,10 @@ show_card(measured, spin_strings, E_exact, E_reference, len(labels), card_cost)
 #     - Planning also records `plan.reconstruction.workspace_bytes`, a worst-case upper limit on the largest allocation that the analysis checks. This upper limit is computed for `max_dimension`, the largest dimension that the caps and the possible candidates allow. Planning refuses nothing on it, because the counts decide the dimension reached.
 #     - After the shots, the analysis checks `max_bytes` again at the sizes it reaches. When that check fails, `run_counts` returns the counts of the [Run](../docs/glossary.md#run) for `analyze_counts` with smaller caps or a larger `max_bytes`, without new shots.
 #
-# **The minimum guided shot budget.** Hamiltonian-guided QSCI uses four settings per excitation group. Each needs at least one shot, so a total budget of three shots cannot cover the first group.
+# **The minimum guided shot budget.** QSCI allocates at least one shot to each of four preparations per excitation group before it combines identical circuits. Three shots cannot cover the first group.
 
 # %%
-## NWQLib: try planning the four guided settings with only three total shots
+## NWQLib: try planning the four guided allocations with only three total shots
 from nwqlib import plan
 
 try:
@@ -484,16 +484,17 @@ for label, original, repeated in (("Guided", guided, guided_replay), ("Saved cus
 # %% [markdown]
 # ### Run the guided calculation on IBM hardware
 #
-# The function below submits IBM jobs when called. It needs the `ibm` extra, a saved IBM SDK account, a device name and an instance CRN. The circuit limit below covers all 1,280 settings in this Run. IBM Runtime groups the 640 settings at 312 shots and the 640 at 313 shots into two jobs.
+# The function below submits IBM jobs when called. It needs the `ibm` extra, a saved IBM SDK account, a device name and an instance CRN. For the two-site problem, both exchange matchings are empty. In all 320 groups, the three identical preparations receive 312 + 312 + 313 shots per group and the orbital window receives 313. The resulting two circuits request 299,840 and 100,160 shots. IBM Runtime groups circuits by shot count, so these requests use two jobs. Check the device limits first. If a circuit requests too many shots, pass the device limit as `max_guided_shots` to the function below. For example, a limit of 100,000 gives five settings with 100,000, 100,000, 99,840, 100,000 and 160 shots.
 
 # %%
-def solve_on_ibm(problem, reference, *, device, instance, account_name):
+def solve_on_ibm(problem, reference, *, device, instance, account_name, max_guided_shots=None):
     from nwqlib.backends import IBMRuntimeBackend
     from nwqlib.execution import ExecutionLimits
 
     backend = IBMRuntimeBackend(device=device, instance=instance, account_name=account_name)
     return solve(
-        problem, method=QSCI(reference=reference), shots=400_000, seed=7, backend=backend,
+        problem, method=QSCI(reference=reference, max_guided_shots=max_guided_shots),
+        shots=400_000, seed=7, backend=backend,
         limits=ExecutionLimits(max_total_circuits=1_280, max_total_shots=400_000),
     )
 

@@ -8,7 +8,7 @@ Importing the scientific input classes, such as `Eigenproblem`, `LinearDynamics`
 
 | Code | Defines |
 | --- | --- |
-| `nwqlib.core` | Immutable records, exact scalar encodings, units, references and limits |
+| `nwqlib.core` | Immutable records, exact scalar encodings, units and references |
 | `nwqlib.evidence` | Facts, error frames and accuracy assessment |
 | `nwqlib.problems` | Scientific questions (Problems) and their output definitions |
 | The Method that planning chose | Its applicability, numerical choices, execution and analysis |
@@ -74,18 +74,6 @@ Both binary64 encodings turn signed zero into positive zero. A `Rational` is exa
 When NWQLib accepts an operator or state, it keeps a read-only copy of the numerical data. The JSON description of such an input keeps its content hash and preparation metadata but cannot recreate access to the numerical data. To save and reopen Plans, Runs and Results with the data they need, use the existing Method archive hooks through [Save, load and reanalyze results](../saved_evidence.md).
 
 `InputRef` declares a representation and an `identity` without creating data access.
-
-### Limit records
-
-A `Limit` names its stage, metric, unit, kind, scope and a nonnegative finite value. Each metric has one unit and one kind, and the kind fixes how the limit is compared:
-
-| Kind | Metrics | Compared as |
-| --- | --- | --- |
-| `capacity_stock` | Memory and stored bytes | A peak |
-| `consumption` | Transfer and materialization bytes, CPU seconds, the count metrics (evaluations, shots, jobs, [host](../glossary.md#host-kernel) invocations, host work) and currency | A sum over the work |
-| `deadline` | Wall seconds | An elapsed duration |
-
-Byte and count limits require exact integers, including values beyond binary64's exact-integer range. A `Limit` record does not execute, authorize or enforce work. Operation controls and `ExecutionLimits` are enforced by the code that runs the operation.
 
 ## Check the record contracts {#current-validation}
 

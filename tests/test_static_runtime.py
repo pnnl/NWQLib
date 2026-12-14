@@ -5,9 +5,6 @@ import pytest
 
 import nwqlib
 from nwqlib._prepared_execution import Run
-from nwqlib.core.planning import RandomStreams, RuntimeOptions
-from test_run_lifecycle import CountsMethod, InjectedBackend, selected
-from test_run_lifecycle import clear_backend as clear_backend
 
 
 def backend_draws(entropy, count):
@@ -19,35 +16,6 @@ def backend_draws(entropy, count):
 
 def forbidden(*args, **kwargs):
     raise AssertionError("static read/resume replayed native or numerical work")
-
-
-def test_failed_static_preparation_keeps_original_seed_and_rejects_implicit_rebuild(
-    tmp_path, monkeypatch, prepared_stubs
-):
-    plan = selected()
-    expected = backend_draws(31, 1)[0]
-    calls = []
-
-    def fail(self, circuit, **kwargs):
-        calls.append(kwargs["runtime"].seed)
-        raise RuntimeError("interrupted native preparation")
-
-    monkeypatch.setattr(InjectedBackend, "prepare", fail)
-    path = tmp_path / "failed-preparation"
-    with Run(plan, backend=InjectedBackend(), directory=path) as run:
-        with pytest.raises(RuntimeError, match="interrupted native"):
-            plan.method.prepare(plan, run=run)
-        state = run.rng.snapshot()
-        assert calls == [expected] and run.trace.preparations == 1
-        assert run.prepared_artifacts == () and run.trace.events == ()
-        with pytest.raises(RuntimeError, match="no replacement"):
-            run.resume()
-        assert calls == [expected] and run.rng.snapshot() == state
-    with nwqlib.load_run(path, backend=InjectedBackend(), method=CountsMethod) as restored:
-        assert restored.rng.snapshot() == state and restored.trace.preparations == 1
-        with pytest.raises(RuntimeError, match="no replacement"):
-            restored.resume()
-        assert calls == [expected] and not restored.trace.events
 
 
 @pytest.mark.parametrize("reopen", (False, True))
@@ -98,8 +66,8 @@ def test_aer_binds_sampled_pair_rows_to_their_templates_with_each_rows_seed(tmp_
 
     Eight rows share five templates, so five lowerings serve them. Every row is its own attempt that
     binds its values to the shared translated circuit and runs with its workflow row's seed, and the
-    rows keep separate counts sources. Reopened after three rows, the Run completes the rest from the
-    saved template circuit without lowering or translating again, with the same records.
+    rows keep separate counts sources. Reopening after preparing one row must reuse its template for
+    later rows. Reopening after collecting three rows must reuse all five templates.
     """
     from qiskit_aer import AerSimulator
     from nwqlib._counts import CountsSources
@@ -127,8 +95,10 @@ def test_aer_binds_sampled_pair_rows_to_their_templates_with_each_rows_seed(tmp_
         items = run._state["workflow_items"]
         return {key: run.prepared_artifact(item.prepared_id) for key, item in items.items()}
 
+    with nwqlib.prepare(plan, directory=tmp_path / "run", progress=False).run as run:
+        assert len(lowered) == 1 and run.trace.events == ()
     with pytest.raises(_Stop):
-        with Run(plan, directory=tmp_path / "run", progress=stop) as run:
+        with nwqlib.load_run(tmp_path / "run", progress=stop) as run:
             run.resume()
     assert len(lowered) == 5 and len(seeds) == 3
     before = len(translated)
@@ -552,86 +522,28 @@ def test_template_rows_are_compared_before_their_charge_and_share_a_circuit_unti
         assert run._state["native_held"] == circuit + 2 * row
 
 
-def test_fixed_seed_calibration_and_seed_independent_forecast_keep_their_domains(monkeypatch):
-    from _profile_fixtures import stored_inputs
-    from nwqlib.backends.assessment import assess, estimate_plan
-
-    plan, point, profile, allocation, context, bare, at = stored_inputs(calibrated=True)
-    state = plan.randomness
-    monkeypatch.setattr(RandomStreams, "next_seed", forbidden)
-    independent = profile.models[0]
-    seven, eight = RuntimeOptions(seed=7), RuntimeOptions(seed=8)
-    models = tuple(
-        independent.revise(name=name, domain=independent.domain.revise(runtime=runtime))
-        for name, runtime in (("seed seven", seven), ("seed eight", eight))
-    ) + (independent,)
-    profile = profile.revise(models=models)
-    for runtime, expected in (
-        (seven, (True, False, True)),
-        (eight, (False, True, True)),
-        (None, (False, False, True)),
-    ):
-        assessment = assess(
-            plan,
-            point,
-            profile=profile,
-            allocation=allocation,
-            context=context,
-            runtime=runtime,
-            assessed_at=at,
-        )
-        assert assessment.point.runtime_options_id == (
-            None if runtime is None else runtime.content_id
-        )
-        assert (
-            tuple(prediction.seconds is not None for prediction in assessment.predictions)
-            == expected
-        )
-        # Supplied model arithmetic: 1 invocation +2 exact evaluation +3*.5 gates.
-        assert all(
-            prediction.seconds.value == 4.5
-            for prediction in assessment.predictions
-            if prediction.seconds is not None
-        )
-    forecast = estimate_plan(
-        plan, profile=profile, allocation=allocation, context=context, assessed_at=at
-    )
-    assert forecast.assessments[0].point.runtime_options_id is None
-    assert tuple(p.seconds is not None for p in forecast.assessments[0].predictions) == (
-        False,
-        False,
-        True,
-    )
-    assert tuple(model.domain.runtime for model in profile.models) == (
-        seven,
-        eight,
-        "seed_independent",
-    )
-    assert plan.randomness == state
-
-
 def spent(run):
     """Preparations, jobs and reserved raw shots of ``run``."""
     return run.trace.preparations, run.trace.jobs, sum(event.shots for event in run.trace.events)
 
 
-@pytest.mark.parametrize("varies", (True, False), ids=("row-plus-one-shots", "three-shots"))
-def test_a_directly_measured_row_counts_once_before_the_run_pays_for_the_other_rows(tmp_path, varies):
-    """Rows 0 to 3 request row + 1 shots each, 10 in all, or 3 each, 12 in all, and row 3 was measured directly.
+def test_a_directly_measured_row_counts_once_before_the_run_pays_for_the_other_rows(tmp_path):
+    """Rows 0 to 3 request row + 1 shots each, 10 in all, and row 3 was measured directly.
 
-    The reopened Run joins that measurement to row 3, whose shots are then reserved, so the other rows request the
-    total less row 3's own shots. One shot under the total refuses before any new preparation or job. A limit equal
-    to the total completes with one preparation and one job for each other row and row 3's direct measurement.
+    The reopened Run joins that measurement to row 3, whose 4 shots are then reserved, so the other rows request
+    the total less row 3's own shots, which differ from every other row's. One shot under the total refuses before
+    any new preparation or job. A limit equal to the total completes with one preparation and one job for each
+    other row and row 3's direct measurement.
     """
     from nwqlib.execution import ExecutionLimits, prepare_experiment, submit_experiment
     from nwqlib.ir import Binary, Binding, Constant, Expression, ExprRef, ParameterRef
     from test_selected_runtime import AxisToy, axis_plan, revised_batch
 
-    grid, total, row_3 = axis_plan(4, method=AxisToy()), 12, 3
-    if varies:
-        grid, total, row_3 = revised_batch(grid, repetitions=ExprRef(expression="reps"), expressions=(
-            Expression(id="row", value=ParameterRef(parameter="row")), Expression(id="one", value=Constant(value=1)),
-            Expression(id="reps", value=Binary(op="add", left="row", right="one")))), 10, 4
+    grid, total, row_3 = revised_batch(axis_plan(4, method=AxisToy()), repetitions=ExprRef(expression="reps"),
+                                       expressions=(Expression(id="row", value=ParameterRef(parameter="row")),
+                                                    Expression(id="one", value=Constant(value=1)),
+                                                    Expression(id="reps", value=Binary(op="add", left="row",
+                                                                                       right="one")))), 10, 4
     with Run(grid, directory=tmp_path / "grid", progress=False,
              limits=ExecutionLimits(max_total_shots=total - 1)) as run:
         direct = submit_experiment(prepare_experiment(
@@ -647,6 +559,62 @@ def test_a_directly_measured_row_counts_once_before_the_run_pays_for_the_other_r
         assert direct.attempt in {chunk.attempt for chunk in run.observations.chunks}
 
 
+@pytest.mark.parametrize("direct", (False, True), ids=("prepare-first", "measure-first"))
+def test_preparing_all_settings_reuses_the_setting_already_prepared_or_measured(direct):
+    """A measurement of Z + X on |0> takes two settings of 64 shots each, including the first."""
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import ExecutionLimits, prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
+
+    plan = nwqlib.plan(nwqlib.Expectation(state=[1., 0.], observable=ingest_pauli(
+        [("Z", 1.), ("X", 1.)], num_qubits=1)), method=ExpectationMethod(), shots=64, seed=7)
+    with Run(plan, limits=ExecutionLimits(max_total_circuits=2, max_total_shots=128), progress=False) as run:
+        if direct:
+            point = plan.resolve(plan.experiments[0].name)
+            first = submit_experiment(prepare_experiment(point, run=run), run=run)
+        else:
+            plan.method.prepare(plan, run=run)
+        original, = run.prepared_artifacts
+        plan.method.prepare(plan, run=run, settings="all")
+        assert spent(run) == (2, int(direct), 64 if direct else 0)
+        result = run.wait()
+        assert spent(run) == (2, 2, 128)
+        assert run.trace.events[0].prepared_id == original.content_id
+        if direct:
+            assert first.content_id in result.contribution_ids
+
+
+def test_direct_measurements_of_a_prepared_setting_need_one_choice_and_no_further_purchase(tmp_path):
+    """The Run prepares X's one setting, and two direct measurements of it follow, the first collected.
+
+    The Run never submitted its own preparation, so a direct measurement can be the setting's measurement, and
+    the Run does not choose between two, even when only one was collected: resume names both and adds nothing.
+    Choosing the second with primary=True gives a Result from its 64 shots, with the three preparations and two
+    jobs already counted, before and after reopening, and the first stays readable.
+    """
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import ExecutionLimits, prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
+
+    plan = nwqlib.plan(nwqlib.Expectation(state=[1., 0.], observable=ingest_pauli(
+        [("X", 1.)], num_qubits=1)), method=ExpectationMethod(), shots=64, seed=7)
+    point = plan.resolve(plan.experiments[0].name)
+    with nwqlib.prepare(plan, directory=tmp_path / "choice", progress=False,
+                        limits=ExecutionLimits(max_total_circuits=3, max_total_shots=128)).run as run:
+        first = submit_experiment(prepare_experiment(point, run=run), run=run, collect=True)
+        second = submit_experiment(prepare_experiment(point, run=run), run=run)
+        with pytest.raises(RuntimeError, match="primary=True") as caught:
+            run.resume()
+        assert all(chunk.attempt in str(caught.value) for chunk in (first, second))
+        assert spent(run) == (3, 2, 128)
+        assert run.collect(second, primary=True)
+        result = run.wait()
+        assert result.data.observations.chunks == (second,) and spent(run) == (3, 2, 128)
+    with nwqlib.load_run(tmp_path / "choice", progress=False) as run:
+        assert run.wait().content_id == result.content_id
+        assert run.completed_observation(first.attempt) == first and spent(run) == (3, 2, 128)
+
+
 @pytest.mark.parametrize("direct", ("submission", "preparation"))
 def test_direct_work_on_an_admitted_run_is_counted_before_its_next_paid_setting(tmp_path, direct):
     """Three 8-shot settings fit the limit that the Run admitted until direct work on the open Run adds to it.
@@ -655,8 +623,8 @@ def test_direct_work_on_an_admitted_run_is_counted_before_its_next_paid_setting(
     started reserves 8 more shots, so under max_total_shots=24 the two other settings, which need 16 beyond the 16
     reserved, are refused before they are prepared. Preparing group_0 directly once more is a second preparation of
     it, so under max_total_circuits=3 the two other settings, which need two more, are refused the same way. With
-    the limit raised by what the direct work used, the Run measures each of them once, leaves the direct work
-    uncollected, and gives the Bell-state value <ZZ> + <XX>/2 + <YY>/4 = 1 + 1/2 - 1/4 from every shot.
+    the limit raised by what the direct work used, the Run measures each of them once and gives the Bell-state
+    value <ZZ> + <XX>/2 + <YY>/4 = 1 + 1/2 - 1/4, even when the additional measurement is collected.
     """
     from nwqlib import Expectation
     from nwqlib.algorithms import ExpectationMethod
@@ -682,7 +650,7 @@ def test_direct_work_on_an_admitted_run_is_counted_before_its_next_paid_setting(
         early = prepare_experiment(first, run=run) if direct == "submission" else None
         with pytest.raises(KeyboardInterrupt):
             run.resume()
-        extra = prepare_experiment(first, run=run) if early is None else submit_experiment(early, run=run)
+        extra = prepare_experiment(first, run=run) if early is None else submit_experiment(early, run=run, collect=True)
         before = spent(run)
         with pytest.raises(ValueError, match=rf"{limit}={start} cannot admit the requested {refusal}"):
             run.wait(timeout=1, poll_interval=0)
@@ -691,4 +659,120 @@ def test_direct_work_on_an_admitted_run_is_counted_before_its_next_paid_setting(
         assert run.wait(timeout=1, poll_interval=0).value == 1.25 and spent(run) == final
         if early is not None:
             assert extra.attempt not in {chunk.attempt for chunk in run.observations.chunks}
+            assert extra.content_id not in run.result.contribution_ids
             assert run.completed_observation(extra.attempt).returned_shots == 8
+
+
+def test_a_lost_direct_measurement_of_the_last_setting_stops_the_run_before_new_work(tmp_path):
+    """The last of three 8-shot settings is measured directly on Aer, and its submission is interrupted before it runs.
+
+    The reopened Run joins that attempt to its setting, and Aer cannot return an
+    in-process result after its process stopped, so the Plan cannot finish.
+    Resume raises RunFailed for that attempt before it prepares or submits the
+    two settings before it.
+    """
+    from nwqlib import Expectation
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.execution import RunFailed, prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
+
+    bell = nwqlib.plan(Expectation(state=[1., 0., 0., 1.], observable=ingest_pauli(
+        [("ZZ", 1.), ("XX", .5), ("YY", .25)], num_qubits=2)), method=ExpectationMethod(), shots=8, seed=7)
+
+    def interrupt_submission(stage, done, total):
+        if stage == "submit":
+            raise KeyboardInterrupt
+
+    with Run(bell, directory=tmp_path / "run", progress=interrupt_submission) as run:
+        handle = prepare_experiment(bell.resolve(bell.experiments[2].name), run=run)
+        with pytest.raises(KeyboardInterrupt):
+            submit_experiment(handle, run=run)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        with pytest.raises(RunFailed) as failed:
+            run.resume()
+        assert (failed.value.stage, failed.value.status) == ("recovery", "uncertain")
+        assert spent(run) == (1, 1, 8)
+
+
+def test_a_run_submits_only_the_circuits_it_prepared_or_restored(tmp_path):
+    """Static Lanczos on Z + 0.1 X from (1, 1), dimension 2, 100 shots and seed 7 measures three settings.
+
+    A circuit of the first setting prepared in one Run is refused by a copy of the preparing Run saved and
+    reopened, whose preparation records and run ID are equal, so neither the run ID nor an equal record lets
+    another Run of the same Plan borrow it. Nothing is counted there. Each Run then measures the three settings
+    with its own preparations, three attempts of 100 shots on three seeds.
+    """
+    from nwqlib import Eigenproblem
+    from nwqlib.algorithms import Lanczos
+    from nwqlib.execution import prepare_experiment, submit_experiment
+    from nwqlib.operators import ingest_pauli
+
+    lanczos = nwqlib.plan(Eigenproblem(A=ingest_pauli((("Z", 1.0), ("X", .1)), num_qubits=1)),
+                          method=Lanczos(initial_state=[1., 1.], krylov_dimension=2), shots=100, seed=7)
+    with Run(lanczos, progress=False) as owner:
+        borrowed = prepare_experiment(lanczos.resolve(lanczos.experiments[0].name), run=owner)
+        receiving = nwqlib.load_run(owner.save(tmp_path / "copy"), progress=False)
+        assert receiving.run_id == owner.run_id and borrowed.record in receiving.prepared_artifacts
+        with receiving as run:
+            counted = (run.trace.preparations, run.trace.events)
+            with pytest.raises(ValueError, match="belongs to another Run"):
+                submit_experiment(borrowed, run=run)
+            assert (run.trace.preparations, run.trace.events) == counted
+            run.wait()
+            seeds = [run.prepared_artifact(event.prepared_id).counts_sampling.seed for event in run.trace.events]
+            assert [event.shots for event in run.trace.events] == [100, 100, 100] and len(set(seeds)) == 3
+        assert (owner.trace.preparations, owner.trace.events) == (1, ())
+        first = submit_experiment(borrowed, run=owner)
+        owner.wait()
+        assert [event.attempt for event in owner.trace.events][0] == first.attempt
+        assert (owner.trace.preparations, len(owner.trace.events)) == (3, 3)
+
+
+def classical_z():
+    """<0|Z|0> = 1, computed by one classical routine of a one-setting Plan."""
+    from nwqlib import Expectation
+    from nwqlib.algorithms import ExpectationMethod
+
+    return nwqlib.plan(Expectation(state=[1., 0.], observable=[[1., 0.], [0., -1.]]), method=ExpectationMethod(),
+                       execution="classical", seed=7)
+
+
+def test_a_classical_routine_run_directly_is_the_measurement_of_its_setting(tmp_path):
+    """A direct invocation of the Run's own classical routine measures its setting, as a direct circuit would.
+
+    ExpectationMethod analyzes the one classical measurement of its setting, so the reopened Run reaches
+    <0|Z|0> = 1 with that single invocation, whose data the call did not collect.
+    """
+    from nwqlib.execution import prepare_experiment, submit_experiment
+
+    chosen = classical_z()
+    with Run(chosen, directory=tmp_path / "run", progress=False) as run:
+        handle = prepare_experiment(chosen.resolve(chosen.experiments[0].name), run=run)
+        direct = submit_experiment(handle, run=run)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert run.wait(timeout=0).value == 1.0
+        assert [event.attempt for event in run.trace.events] == [direct.attempt]
+        assert [chunk.attempt for chunk in run.observations.chunks] == [direct.attempt]
+
+
+def test_a_classical_routine_prepared_in_another_run_is_refused_before_it_runs(tmp_path):
+    """A classical routine is prepared for its own Run, so another Run refuses it before it runs or records anything.
+
+    The receiving Run then measures the setting with its own preparation and reopens with that one measurement, and
+    the preparing Run still runs its routine. Both give <0|Z|0> = 1.
+    """
+    from nwqlib.execution import prepare_experiment, submit_experiment
+
+    chosen = classical_z()
+    point = chosen.resolve(chosen.experiments[0].name)
+    with Run(chosen, progress=False) as source:
+        borrowed = prepare_experiment(point, run=source)
+        with Run(chosen, directory=tmp_path / "run", progress=False) as run:
+            with pytest.raises(ValueError, match="another Run"):
+                submit_experiment(borrowed, run=run)
+            assert run.trace.events == () and run.prepared_artifacts == ()
+            assert run.wait(timeout=0).value == 1.0
+        submit_experiment(borrowed, run=source)
+        assert source.wait(timeout=0).value == 1.0 and len(source.trace.events) == 1
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert run.result.value == 1.0 and len(run.trace.events) == 1

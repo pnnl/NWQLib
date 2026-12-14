@@ -4,7 +4,7 @@ from nwqlib.blocks.records import SelectedDefinition
 from nwqlib.blocks.selection import SelectedBlock, _preparation_circuit
 from nwqlib.blocks.encoding import _encoding_circuit
 from .host_planning import OriginalEigensystem, OriginalSVD
-from .method import QLS, _bind_host
+from .method import _bind_host
 from .primary_records import QLSReconstruction, validate_selection
 
 
@@ -214,8 +214,12 @@ def save(method, plan, files):
     return data
 
 
-def load(saved, files):
+def load(method_type, saved, files):
     """Restore the QLS inputs and bind the saved Qiskit circuits and encoding data.
+
+    The Method is rebuilt as ``method_type``, the QLS class or subclass that
+    the caller passed to ``load_run`` or ``load_result`` and that the saved
+    class name matched.
 
     The quantum blocks are rebuilt from the saved phase recipe and queries.
     The saved Program and experiments remain the description of the
@@ -225,15 +229,15 @@ def load(saved, files):
     from .quantum import BaseEncoding, _program
 
     if saved["format"] != "qls/10":
-        raise ValueError(f"unsupported QLS archive format {saved['format']!r}; this NWQLib reads qls/10. Read an "
-                         "older archive with the NWQLib version that wrote it, or plan again with this version")
+        from nwqlib._choice_archive import unsupported_archive_format
+        raise unsupported_archive_format("QLS archive", saved["format"], "qls/10")
     problem = files.read_problem(saved["problem"])
     quantum = "encoded_operator" in saved
     encoded = files.read_operator(saved["encoded_operator"]) if quantum else problem.A
     encoding = _load_encoding(saved["encoding"], files, encoded, problem.A) if "encoding" in saved else None
     fields = dict(saved["method"])
     fields["encoding"] = None if fields["encoding"] is None else encoding
-    method = QLS.model_validate(fields)
+    method = method_type.model_validate(fields)
     factors = _load_factors(saved["factors"], files)
     rec = QLSReconstruction.model_validate(saved["plan"]["reconstruction"])
     plan = files.read_plan(

@@ -37,7 +37,7 @@ def test_supplied_rotations_preserve_public_expectation_and_archive(execution, t
 def test_grouped_sampled_readout_shares_group_shots_and_their_covariance():
     from fractions import Fraction
 
-    from nwqlib.evidence.binary import BinaryInferenceOptions, BinaryReadoutMitigation
+    from nwqlib.evidence.binary import BinaryInferenceOptions
 
     # Bell labels ZI and IZ share one QWC group, XX forms the other. The
     # weighted score ZI+IZ has per-shot variance 4 while the individual
@@ -67,12 +67,6 @@ def test_grouped_sampled_readout_shares_group_shots_and_their_covariance():
     assert beta.variance is None and "joint posterior" in beta.variance_unavailable
     assert all(item.point is not None and item.interval.family_size == 3 for item in beta.populations)
     assert beta.interval.family_size == 3 and any("joint credibility" in a for a in beta.interval.assumptions)
-    mitigated = nwqlib.solve(
-        p, method=ExpectationMethod(mitigation=BinaryReadoutMitigation(calibration_shots=100)),
-        execution="quantum", shots=200, seed=7)
-    assert [s.role for s in mitigated.plan.reconstruction.settings] == [
-        "science", "science", "science", "calibration_zero", "calibration_one",
-        "calibration_zero", "calibration_one"]
     # Qubit 0 is |->, qubit 1 the +1 eigenstate of Y and qubit 2 is |0>, so
     # the one group ZYX, which reads differently reversed, has deterministic
     # parities that differ by site. Each group experiment is Allocate, PREP,
@@ -131,6 +125,76 @@ def test_sampling_accuracy_selects_actual_shots_and_keeps_original_criterion(tmp
     assert changed.shots == selected.shots and changed.content_id != selected.content_id
 
 
+@pytest.mark.parametrize("reopen", [False, True])
+def test_an_accuracy_selected_run_uses_distinct_streams_for_both_groups(tmp_path, reopen):
+    """The measured group uses one fixed stream. The second group needs a fresh one."""
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+
+    selected = nwqlib.plan(problem((("Z", 2.), ("X", -1.))), method=ExpectationMethod(), seed=7,
+                           accuracy=Accuracy(component="sampling", absolute_tolerance=.5, confidence=.9))
+    point = selected.resolve(selected.experiments[0].name)
+    folder = tmp_path / "run"
+    with Run(selected, directory=folder, progress=False) as run:
+        prepared = prepare_experiment(point, run=run)
+        sample = submit_experiment(prepared, run=run)
+        with pytest.raises(ValueError, match="stream"):
+            submit_experiment(prepared, run=run)
+        assert run.trace.jobs == 1
+        if not reopen:
+            run.wait()
+    with nwqlib.load_run(folder, progress=False) as run:
+        result = run.wait()
+        first, second = result.data.observations.chunks
+        assert first == sample and second.experiment != first.experiment
+        assert run.collect(sample) is False
+        assert run.trace.preparations == run.trace.jobs == 2
+        assert len({receipt.counts_sampling.seed for receipt in run.prepared_artifacts}) == 2
+        with pytest.raises(ValueError):
+            prepare_experiment(point, run=run)
+
+
+def test_a_finished_run_keeps_its_result_and_declines_new_measurements(tmp_path):
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+
+    selected = nwqlib.plan(problem((("X", 1.),)), method=ExpectationMethod(), shots=64, seed=7)
+    with Run(selected, directory=tmp_path / "run", progress=False) as run:
+        handle = prepare_experiment(selected.resolve(selected.experiments[0].name), run=run)
+        result = run.wait()
+        with pytest.raises(ValueError):
+            submit_experiment(handle, run=run, collect=True)
+        assert run.trace.jobs == 1 and run.wait() is result
+    with nwqlib.load_run(tmp_path / "run", progress=False) as reopened:
+        assert reopened.wait().content_id == result.content_id
+        assert reopened.observations == result.data.observations
+
+
+def test_a_cancellation_after_the_result_changes_the_run_and_not_its_published_result(tmp_path):
+    """`Run.cancel` after the Result was published is recorded in the Run, and the Result keeps its trace.
+
+    A fixed-time (Hoeffding) interval needs a Run that was neither cancelled
+    nor ended early (`_fixed_time`). The Result was published before the
+    cancellation, so the Result, its copy reopened from the Run and a
+    reanalysis of that copy keep the published trace and the fixed-time
+    interval, while the reopened Run reports the cancellation.
+    """
+    from nwqlib.evidence.binary import BinaryInferenceOptions
+    from nwqlib.execution import Run
+
+    inference = BinaryInferenceOptions(method="hoeffding", sampling_model="iid_bernoulli",
+                                       independent_populations=True)
+    selected = nwqlib.plan(problem((("X", 1.),)), method=ExpectationMethod(inference=inference), shots=256, seed=9)
+    with Run(selected, directory=tmp_path / "run", progress=False) as run:
+        result = run.wait()
+        run.cancel("notebook cleanup")
+    with nwqlib.load_run(tmp_path / "run", progress=False) as reopened:
+        assert reopened.trace.cancel_requested == "notebook cleanup"
+        published = reopened.result
+    assert published.content_id == result.content_id and published.data.trace == result.data.trace
+    for item in (result, published, published.analyze()):
+        assert item.data.trace.cancel_requested is None
+        assert item.statistics.fixed_time and item.statistics.interval.kind == "fixed_time"
+
+
 # Three qubit-wise commuting groups whose labels differ under qubit reversal, and a state whose
 # Pauli means are not +-1, so the groups' decoded parities enter the weighted sum with partial weight.
 GENERIC_TERMS = (("ZI", 0.7), ("IX", -0.4), ("XY", 0.25), ("YZ", 0.1), ("II", 0.3))
@@ -184,50 +248,6 @@ def injected(monkeypatch):
     monkeypatch.setattr(lowering, "_lower_qiskit", selected_lower)
     monkeypatch.setattr(qiskit_aer, "_submit_aer_execution", acquire)
     return data
-
-
-def test_calibration_shared_variance_signed_result_and_reanalysis(injected):
-    from fractions import Fraction
-    from nwqlib.evidence.binary import BinaryInferenceOptions, BinaryReadoutMitigation
-
-    inference = BinaryInferenceOptions(
-        method="hoeffding", sampling_model="iid_bernoulli", independent_populations=True
-    )
-    method = ExpectationMethod(
-        inference=inference, mitigation=BinaryReadoutMitigation(calibration_shots=1000)
-    )
-    injected.payloads = {
-        "science_0": {"0": 80, "1": 20},
-        "science_1": {"0": 80, "1": 20},
-        "zero_0": {"0": 900, "1": 100},
-        "one_0": {"0": 200, "1": 800},
-    }
-    p = problem((("Z", 1.0), ("X", 2.0), ("I", 3.0)), state=[2.0, 0.0])
-    result = nwqlib.solve(p, method=method, output=p.default_output(), shots=100, seed=17)
-    assert result.value == pytest.approx(3 + 15 / 7, abs=1e-13, rel=0)
-    assert result.statistics.raw_value == pytest.approx(4.8, abs=1e-13, rel=0)
-    # Shared calibration derivatives add before squaring: -180/49, -30/49.
-    expected = (
-        5 * Fraction(10, 7) ** 2 * Fraction(16, 25 * 99)
-        + Fraction(180, 49) ** 2 * Fraction(9, 25 * 999)
-        + Fraction(30, 49) ** 2 * Fraction(16, 25 * 999)
-    )
-    value = result.statistics.variance.value.fact.value
-    assert Fraction(value.numerator, value.denominator) == pytest.approx(
-        float(expected), abs=1e-13, rel=0
-    )
-    assert result.statistics.variance_kind == "delta_method"
-    assert result.statistics.interval.status == "conditional"
-    # Two science settings and two calibration pivots, each prepared once.
-    assert len(result.data.trace.events) == result.data.trace.preparations == 4
-    assert sum(event.shots for event in result.data.trace.events) == 2200
-    assert result.data.artifacts == ()
-    calls = injected.calls.copy()
-    revised = result.analyze(inference=inference.revise(method="anytime_hoeffding"))
-    assert revised.statistics.interval.kind == "time_uniform" and revised.plan is result.plan
-    assert result.statistics.interval.kind == "fixed_time" and injected.calls == calls
-    with pytest.raises(ValueError, match="ExpectationMethod reanalysis accepts inference, not binary_inference"):
-        result.analyze(binary_inference=inference)
 
 
 def test_small_dense_observable_preserves_complex_pauli_mean_and_archive(tmp_path, monkeypatch):

@@ -337,6 +337,36 @@ def test_a_standalone_refinement_resumes_between_levels(tmp_path, counted):
     assert counted == dict(prepare=0, evolutions=0) and loaded.content_id == again.content_id
 
 
+class _LabeledQHD(QHD):
+    """A QHD subclass with a field of its own, which a standalone solve saves and reopens."""
+
+    label: str = "trial"
+
+
+class _PlainQHD(QHD):
+    """A QHD subclass that adds nothing."""
+
+
+@pytest.mark.parametrize("qhd_type", [_LabeledQHD, _PlainQHD])
+def test_the_outer_layers_refuse_a_qhd_subclass_before_any_folder_or_round(qhd_type, tmp_path, counted):
+    """The outer records and their resume rebuild the built-in QHD, so both layers refuse a subclass first.
+
+    A subclass with a field of its own used to fail only when the finished layer built its record, and one
+    without was recorded as the built-in QHD. Planning a round without running it still takes the subclass.
+    """
+    from nwqlib.algorithms.qhd import plan_augmented_lagrangian
+
+    qhd = qhd_type(num_grid_points=3, num_steps=2, total_time=0.5)
+    with pytest.raises(TypeError, match="built-in QHD"):
+        refine_box(Optimization(objective=x**2, variables=(x,), bounds=((-1.0, 1.0),)), qhd=qhd, options=REFINED,
+                   execution="classical", seed=3, progress=False, directory=tmp_path / "refined")
+    with pytest.raises(TypeError, match="built-in QHD"):
+        _solve(qhd=qhd, directory=tmp_path / "constrained")
+    assert counted == dict(prepare=0, evolutions=0) and not any(tmp_path.iterdir())
+    _, _, plan = plan_augmented_lagrangian(OFFGRID, qhd=qhd, options=AugmentedLagrangian(feasibility_tolerance=1e-3))
+    assert type(plan.method) is qhd_type
+
+
 def test_resume_refuses_another_backend_another_layer_and_a_second_controller(tmp_path, monkeypatch):
     """Resume checks the backend, controller layer and exclusive lock before new work."""
     with patch("nwqlib.scientist._plan_with_streams", side_effect=KeyboardInterrupt("stopped while round 0 plans")):
@@ -353,7 +383,7 @@ def test_resume_refuses_another_backend_another_layer_and_a_second_controller(tm
         resume_augmented_lagrangian(tmp_path / "a", backend=AerBackend.from_noise_model(_noise_model()),
                                     progress=False)
     assert (tmp_path / "a" / "controller.json").read_bytes() == record and not (tmp_path / "a" / "iterations").exists()
-    with pytest.raises(ValueError, match="holds format(?s:.*)run the problem again in a new directory"):
+    with pytest.raises(ValueError, match="holds format(?s:.*)resume function that match its format"):
         resume_augmented_lagrangian(tmp_path / "refined", backend=None)
     from nwqlib.algorithms.qhd._durable import Directory
 

@@ -90,6 +90,8 @@ These two bounds cover only the cutoff and the quadrature. They do not bound the
 
 ## Change the approximation
 
+To see the available parameters in a notebook, call `LCHS.options()`. It lists required inputs first, then defaults and available choices. Use `LCHS.options("approx_tol")` for the tolerance or `LCHS.options("ham_evo")` for the evolution methods and their settings.
+
 With a smaller `approx_tol`, LCHS uses more quadrature nodes. Evaluate the finer finite sum classically:
 
 ```python
@@ -145,7 +147,9 @@ Each quantity prints its value, its unit and a label (`exact`, `upper_bound`, `e
 
 Here the circuit holds nine qubits at the same time, an exact count. The total operation count is unavailable in the CX basis and in the default basis, because the [blocks](glossary.md#block) (subroutines) of this construction have no formula for it. An unavailable count carries its reason and is never treated as zero.
 
-Planning computes the numerical data the [Method](glossary.md#method) needs and takes no measurements. Run the Plan with `solve(lchs_plan)`, or pass it to `prepare` and `submit` to control preparation and submission yourself ([Run on a backend](prepared_execution.md)). A [Result](glossary.md#result) keeps its Plan as `result.plan`. [Estimate resources](resources.md) explains how counts from formulas differ from counts of a built circuit and from device predictions.
+Planning computes the numerical data the [Method](glossary.md#method) needs and takes no measurements. Run the Plan with `solve(lchs_plan)`, or use `prepare` and `submit` to control preparation and submission yourself ([Run on a backend](prepared_execution.md)). A [Result](glossary.md#result) keeps its Plan as `result.plan`.
+
+For a simulation, [estimate CPU and GPU memory](resources.md#estimate-simulator-cost) from the circuit width and shot count. The same example shows how to check which shots contributed to the result.
 
 ## Save and load the result
 

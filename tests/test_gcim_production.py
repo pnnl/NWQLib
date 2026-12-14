@@ -1,5 +1,7 @@
 """Fixed GCiM transition amplitudes, acquisition association and finite admission."""
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 from nwqlib.algorithms.gcim import FixedGCIM
@@ -1397,6 +1399,49 @@ def test_influence_variance_cancels_the_shared_shot_covariance_of_y_equal_x():
     assert local_variance((1.0, 4.0), (4, 8)) == float(F(1, 4) + F(4, 8))
 
 
+@pytest.mark.parametrize("shift, physical", [(3.0, Fraction(8, 3)), (-3.0, Fraction(8, 9))])
+def test_two_repeats_of_one_setting_pool_to_the_hand_computed_physical_variance(shift, physical):
+    """One off-diagonal real setting of group 0 measures 2Z on one system qubit, in two count tables.
+
+    Bit 0 is the ancilla, so X = (-1)**b0, and Y = 2 X (-1)**b1. Table one,
+    bins 0 (twice), 3 and 1, gives X = (1, 1, -1, -1) and Y = (2, 2, 2, -2):
+    means (1, 0) and (V_Y, V_X, C) = (1, 1/3, 1/3), each divided by N - 1 = 3.
+    Table two, bin 2 twice, gives means (-2, 1) and zero variances. The
+    weights 2/3 and 1/3 pool them to (V_Y, V_X, C) = (4/9, 4/27, 4/27), so
+    V_Y + c**2 V_X + 2 c C is 8/3 for c = 3 and 8/9 for c = -3: the
+    covariance enters with the sign of the identity shift. Each value takes
+    at most 11 roundings of terms whose absolute values sum to 8/3, so
+    gamma_11 * 8/3 bounds the error of either.
+    """
+    from nwqlib.algorithms.gcim.fixed_basis import pooled_statistics, reduce_group
+
+    setting = ("group_0_1_real_0", 0, 1, "real", 0)
+    tables = ({0b00: 2, 0b11: 1, 0b01: 1}, {0b10: 2})
+    moments = tuple(reduce_group(_count_chunk(2, table), setting, rows=(("Z", 2.0),), members=(0,), num_qubits=1)
+                    for table in tables)
+    assert [(m.mean, m.overlap_mean, m.mean_variance) for m in moments] == [(1.0, 0.0, 1.0), (-2.0, 1.0, 0.0)]
+    variance = pooled_statistics((setting,), moments, shift)[3][0]
+    u = 2.0**-53
+    scale = 11 * u / (1 - 11 * u) * 8 / 3
+    expected = (Fraction(4, 9), Fraction(4, 27), Fraction(4, 27), physical)
+    for value, exact in zip((variance.h0[0], variance.overlap[0], variance.covariance[0], variance.physical_h[0]),
+                            expected, strict=True):
+        assert value == pytest.approx(float(exact), rel=0, abs=scale)
+
+
+def test_a_physical_variance_with_zero_overlap_terms_stays_zero_for_an_identity_shift_too_large_to_square():
+    """Every shot of bin 0 gives X = 1 and Y = 2, so V_Y = V_X = C = 0 and the physical variance is exactly 0.
+
+    c = 1e155 has a square beyond binary64, but zero terms contribute 0 for
+    every c, so the variance must be 0 rather than inf * 0.
+    """
+    from nwqlib.algorithms.gcim.fixed_basis import pooled_statistics, reduce_group
+
+    setting = ("group_0_1_real_0", 0, 1, "real", 0)
+    moment = reduce_group(_count_chunk(2, {0b00: 8}), setting, rows=(("Z", 2.0),), members=(0,), num_qubits=1)
+    assert pooled_statistics((setting,), (moment,), 1e155)[3][0].physical_h == (0.0, 0.0)
+
+
 def _pencil_sampling_plan(identity=0.0, overlap_cutoff=1e-12, total_shots=120):
     """FixedGCIM with PencilSampling(total_shots, 1/4) for A = identity I + Z in the real basis (|0>, |+>)."""
     import nwqlib
@@ -1477,8 +1522,7 @@ def test_pencil_sampling_floors_the_deterministic_setting_and_keeps_its_frozen_d
     def pilot_moments(run_result):
         return [row.model_dump(exclude={"contribution_id"}, exclude_computed_fields=True) for row in fixed_basis.read_groups(
             _stage(run_result, 0), rec.settings(), members=[g.indices for g in rec.groups],
-            rows=rec.nonidentity_terms, num_qubits=1, basis_size=2, max_bytes=plan.method.max_bytes,
-            max_analysis_work=plan.method.max_analysis_work)]
+            rows=rec.nonidentity_terms, num_qubits=1, basis_size=2, method=plan.method)]
 
     assert pilot_moments(shifted) == pilot_moments(result)  # premise: matched pilot inputs
     e0 = allocation.pilot.offset_free_eigenvalues[0]
@@ -1494,11 +1538,16 @@ def test_pencil_sampling_floors_the_deterministic_setting_and_keeps_its_frozen_d
     def fail(*args, **kwargs):
         pytest.fail("loading or reanalysis measured or allocated again")
 
-    for name in ("pilot_decision", "solve_pencil", "floored_allocation", "uniform_allocation", "pilot_split",
-                 "prepare_experiment", "submit_experiment"):
+    import nwqlib._prepared_execution as shared
+
+    for name in ("pilot_decision", "solve_pencil", "floored_allocation", "uniform_allocation", "pilot_split"):
         monkeypatch.setattr(pencil_workflow, name, fail)
+    for name in ("prepare_experiment", "submit_experiment"):
+        monkeypatch.setattr(shared, name, fail)
     loaded = nwqlib.load_result(path)
     assert loaded.shot_allocation == allocation and loaded.eigenvalue == result.eigenvalue
+    # The reopened sampled Plan, whose Plan.shots is None, binds no table of the exact pair readout.
+    assert loaded.plan.shots is None and "pair_table" not in loaded.plan._native
     for source in (result, loaded):
         again = source.analyze(overlap_cutoff=1e-3)
         assert again.shot_allocation == allocation and again.pencil.overlap_cutoff == 1e-3
@@ -1549,7 +1598,6 @@ def test_reopened_pencil_sampling_run_measures_each_remaining_main_setting_once(
     from nwqlib.algorithms.gcim import pencil_workflow
     from nwqlib.algorithms.gcim.fixed_basis import ShotAllocation
     from nwqlib.backends import AerBackend
-    from nwqlib.core.planning import Realization
 
     plan = _pencil_sampling_plan()
     original, submitted = FixedGCIM.before_submit, []
@@ -1568,8 +1616,9 @@ def test_reopened_pencil_sampling_run_measures_each_remaining_main_setting_once(
                 run.resume()
         state = run.checkpoint_state
         first = tuple(chunk.content_id for chunk in run.observations.chunks)
-    assert (state["stage"], state["index"], len(first)) == (1, 1, 4)
-    pending = state["pending"]
+        # The second main setting was prepared, and its submission stopped.
+        pending = run._state["workflow_items"]["pencil_sampling:main:1"]
+    assert (state["stage"], len(first), pending.attempt) == (1, 4, None) and pending.prepared_id is not None
 
     def fail(*args, **kwargs):
         pytest.fail("the reopened Run decided its shots again")
@@ -1585,10 +1634,9 @@ def test_reopened_pencil_sampling_run_measures_each_remaining_main_setting_once(
     assert len(_stage(result, 0)) == 3
     main = _stage(result, 1)
     assert sorted(c.experiment for c in main) == sorted(e.name for e in plan.experiments)
-    point = Realization.model_validate(pending["point"]).content_id
-    (resumed,) = [chunk for chunk in main if chunk.realization_id == point]
-    assert resumed.prepared_id == pending["prepared_id"]
-    assert records[resumed.prepared_id].runtime.seed == pending["seed"]
+    (resumed,) = [chunk for chunk in main if chunk.realization_id == pending.realization.content_id]
+    assert resumed.prepared_id == pending.prepared_id
+    assert records[resumed.prepared_id].runtime.seed == pending.runtime.seed
     assert result.shot_allocation == ShotAllocation.model_validate(state["decision"])
 
 
@@ -1617,253 +1665,75 @@ def test_recorded_groups_must_be_qubit_wise_commuting_with_their_rows_basis():
         rec.model_copy(update={"groups": (merged,)})._sampled_partition()
 
 
-def test_grouped_analysis_is_admitted_before_setting_construction(monkeypatch):
-    import numpy as np
-    import pytest
-    import nwqlib
-    from nwqlib.algorithms.gcim import FixedGCIM, fixed_basis
-    from nwqlib.operators import ingest_pauli
+def test_grouped_analysis_counts_stored_bins_before_decoding(tmp_path):
+    """For three settings with 1, 4 and 1 bins, c=5, L=2 and b=2, the pass costs 686 units.
 
-    rng = np.random.default_rng(31)
-    basis = tuple(rng.normal(size=8) + 1j * rng.normal(size=8) for _ in range(3))
-    rows = (("III", .7), ("ZII", .5), ("IZI", -.3), ("ZZI", .2),
-            ("XII", .4), ("IYI", -.25), ("XYI", .1))
-    problem = nwqlib.Eigenproblem(A=ingest_pauli(rows, num_qubits=3))
-
-    def select(cap):
-        return nwqlib.plan(problem, method=FixedGCIM(basis=basis, max_analysis_work=cap),
-                           execution="quantum", shots=64, seed=104)
-
-    def unexpected_construction(*args, **kwargs):
-        raise AssertionError("grouped settings constructed before analysis admission")
-
-    # Two groups of three terms, 18 settings on 6 pairs, at most 16 bins on
-    # four bits, and the 3-state projected solve.
-    work = 18 * (16 * (4 + 44 + 8 * 3) + 3 * 4) + 6 * 4 + 32 * 9 + 16 * 27
-    # The floor that FixedGCIM.plan checks before grouping charges one group
-    # of all six terms to each of the K = 9 settings. It is the planned work
-    # less K(G - 1)m(c + 44) = 9 * 16 * 48 for G = 2, m = 16 and c = 4.
-    floor = 9 * (16 * (4 + 44 + 8 * 6) + 6 * 4) + 6 * 4 + 32 * 9 + 16 * 27
-    with monkeypatch.context() as guarded:
-        guarded.setattr(fixed_basis, "_sampled_construction", unexpected_construction)
-        # The one-group floor rejects 5000 and the actual grouped work
-        # rejects work - 1, both before any sampled setting is constructed.
-        with pytest.raises(ValueError, match=rf"known analysis requirements need at least {floor} work units, "
-                                             r"exceeding max_analysis_work=5000\b"):
-            select(5000)
-        with pytest.raises(ValueError, match=rf"max_analysis_work={work - 1}\b"):
-            select(work - 1)
-    selected = select(work)
-    assert len(selected.experiments) == 18
-    assert selected.shots == 64
-    # The QWC grouping compares Pauli words, a unit of its own, so only its arrays are checked, against max_bytes.
-    # Without max_analysis_work, the default, no work limit applies.
-    from nwqlib.operators._pauli import PauliTerms
-
-    calls, group = [], PauliTerms.group
-    with monkeypatch.context() as spied:
-        spied.setattr(PauliTerms, "group", lambda self, *args, **kwargs: calls.append(kwargs) or group(
-            self, *args, **kwargs))
-        default = nwqlib.plan(problem, method=FixedGCIM(basis=basis), execution="quantum", shots=64, seed=104)
-    assert calls and all(set(kwargs) <= {"strategy", "max_bytes"} for kwargs in calls)
-    assert default.experiments == selected.experiments
-
-    # The byte bound refuses first on a wider register: -Z^10 - 0.7 X^10 has
-    # G = 2 groups of one term, b = 2, n = 10, c = 11, w = 1 and
-    # m = min(4096, 2**11) = 2048 bins, so the planned bytes B_plan are
-    # 8*2*4*2*2048 + 112*2048 + 8*1 + 8*8 + 26*2 + 512*4 for the K*G = 8
-    # settings of one term each.
-    n = 10
-    wide = nwqlib.Eigenproblem(A=ingest_pauli((("Z" * n, -1.0), ("X" * n, -.7)), num_qubits=n))
-    rng = np.random.default_rng(5)
-    states = tuple(rng.normal(size=2**n) + 1j * rng.normal(size=2**n) for _ in range(2))
-    size = 8 * 2 * 4 * 2 * 2048 + 112 * 2048 + 8 * 1 + 8 * 8 + 26 * 2 + 512 * 4
-
-    def select_wide(cap):
-        return nwqlib.plan(wide, method=FixedGCIM(basis=states, max_bytes=cap),
-                           execution="quantum", shots=4096, seed=1)
-
-    with monkeypatch.context() as guarded:
-        guarded.setattr(fixed_basis, "_sampled_construction", unexpected_construction)
-        with pytest.raises(ValueError, match=rf"GCIM planned grouped analysis needs about {size} bytes"):
-            select_wide(size - 1)
-    assert len(select_wide(size).experiments) == 8
-
-
-def test_default_analysis_work_admits_a_fourteen_qubit_grouped_plan():
-    """The default max_analysis_work admits a 14-qubit grouped plan at 8,192 shots.
-
-    Its planning bound, the grouped-pass law with one chunk per planned
-    setting, is 308,195,760 work units, above 10**8
-    (docs/ENGINEERING_CONSTANTS.md, row "Sampled FixedGCIM analysis
-    admission"). Planning only; no circuit is run.
+    The diagonal occupation states are deterministic. The interference
+    circuit gives two occupations and both ancilla outcomes. The cost is
+    6*(5+44+8*2) + 3*2*5 + 2*5 + 32*4 + 16*8.
     """
     import nwqlib
-    from nwqlib.operators import ingest_pauli
-    from nwqlib.problems import ingest_product
-
-    rng = np.random.default_rng(11)
-    n = 14
-    labels = set()
-    while len(labels) < 80:
-        labels.add("".join(rng.choice(list("IIXYZ"), size=n)))
-    rows = tuple((label, float(rng.normal())) for label in sorted(labels) if label != "I" * n)
-    basis = tuple(ingest_product([[np.cos(t), np.sin(t)]] * n) for t in (.3, .6, .9))
-    problem = nwqlib.Eigenproblem(A=ingest_pauli(rows, num_qubits=n))
-
-    def select(**limits):
-        return nwqlib.plan(problem, method=FixedGCIM(basis=basis, **limits), execution="quantum",
-                           shots=8192, seed=1)
-
-    assert len(select().experiments) == 540
-    with pytest.raises(ValueError, match=r"needs at most 308195760 work units.*max_analysis_work=100000000\."):
-        select(max_analysis_work=10**8)
-
-
-def test_native_depth_limit_refuses_the_first_deeper_setting_and_keeps_the_earlier_data(
-    tmp_path, monkeypatch, ibm_runtime_spy
-):
-    """A native two-qubit depth limit admits each IBM ISA setting at or below it and refuses the first deeper one before its job.
-
-    Three occupation states on two qubits under H = ZZ + 0.5 ZI give six
-    real grouped settings on the offline FakeManilaV2 device. Their ISA
-    circuits differ in native two-qubit depth, because the controlled
-    occupation preparations add CX gates and routing adds SWAP gates. The
-    limits come from the depths recorded by a run without a limit, whose
-    compilation the same seed repeats. The largest recorded depth D admits
-    all six settings, D itself included, and the limit D - 1 admits the
-    settings before the first one deeper than D - 1 and refuses that one
-    after its preparation and before any job for it. Its earlier counts and
-    shots stay in the Run, the analysis of the collected data lists every
-    setting without data as missing and has no pencil, and neither a second
-    resume nor a reopened Run prepares or submits again. `solve`, which
-    returns no Run, names the folder that keeps the same partial data. A
-    detached batch of the depth-0 setting and a deeper one under the limit 0
-    is refused as a whole before any submission is recorded, and the
-    shallow setting alone is then submitted. Aer
-    records no native depth, so a limit refuses its first setting before any
-    job; without a limit the existing Aer workflows above run unchanged.
-    The synthetic counts decide no relation here.
-    """
-    from pathlib import Path
-
-    import nwqlib
-    from nwqlib.backends import IBMRuntimeBackend
-    from nwqlib.backends.inspection import NativeDepthCapRefusal
     from nwqlib.operators import ingest_pauli
     from nwqlib.problems import ingest_occupation
 
-    spy, shots = ibm_runtime_spy, 8
-    problem = Eigenproblem(A=ingest_pauli((("ZZ", 1.0), ("ZI", 0.5)), num_qubits=2))
-    basis = tuple(ingest_occupation(bits, num_qubits=2) for bits in ("00", "01", "11"))
+    problem = nwqlib.Eigenproblem(A=ingest_pauli((("ZIII", 1.), ("IZII", .25)), num_qubits=4))
+    basis = tuple(ingest_occupation(i, num_qubits=4) for i in ((1, 1, 0, 0), (0, 0, 1, 1)))
+    method = FixedGCIM(basis=basis, max_analysis_work=686)
+    # Three nonempty histograms need at least three bins, so 686 - 3*65 = 491.
+    with pytest.raises(ValueError, match="at least 491 work units"):
+        nwqlib.plan(problem, method=method.revise(max_analysis_work=490), shots=128, seed=7)
+    nwqlib.plan(problem, method=method.revise(max_analysis_work=491), shots=128, seed=7)
+    result = nwqlib.solve(problem, method=method, shots=128, seed=7, progress=False)
+    assert sorted(len(c.values) for c in result.data.observations.chunks) == [1, 1, 4]
+    assert result.eigenvalue is not None
+    limited = nwqlib.plan(problem, method=method.revise(max_analysis_work=685), shots=128, seed=7)
+    with nwqlib.execution.Run(limited, directory=tmp_path / "run", progress=False) as run:
+        with pytest.raises(ValueError, match="grouped analysis needs at least 686 work units"):
+            run.wait()
+        # After the four-bin interference setting, a third measurement
+        # cannot fit even if it returns only one bin.
+        assert [len(c.values) for c in run.observations.chunks] == [1, 4]
+        assert sum(c.returned_shots for c in run.observations.chunks) == 256
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        with pytest.raises(ValueError, match="at least 686 work units"):
+            run.wait()
+        assert sum(c.returned_shots for c in run.observations.chunks) == 256
+        assert run.trace.jobs == 2
 
-    def start(limit, backend=spy.connection, directory=None):
-        selected = nwqlib.plan(problem, method=FixedGCIM(basis=basis, max_2q_depth=limit),
-                               execution="quantum", shots=shots, seed=7)
-        return selected, nwqlib.prepare(selected, backend=backend, directory=directory, progress=False)
 
-    def finish(prepared):
-        run = nwqlib.submit(prepared)
-        while run.result is None:
-            run.resume()
-        return run.result
+def test_saved_pilot_limit_identifies_the_failure_without_more_shots(tmp_path):
+    import nwqlib
+    from nwqlib.algorithms.gcim import PencilSampling
+    from nwqlib.operators import ingest_pauli
 
-    def recorded(run):
-        return {a.realization.experiment: a.native_depth for a in run.prepared_artifacts}
+    # One Z group and two populated bins. The two-bin work is
+    # 2 * (2 + 44 + 8) + 2 + 2 + 32 + 16 = 160.
+    problem = nwqlib.Eigenproblem(A=ingest_pauli([("Z", 1.)], num_qubits=1))
+    method = FixedGCIM(basis=([1., 1.],), max_analysis_work=150,
+                       sampling=PencilSampling(total_shots=120, pilot_fraction=.25))
+    selected = nwqlib.plan(problem, method=method, seed=7)
+    for start in (True, False):
+        with (nwqlib.execution.Run(selected, directory=tmp_path / "run", progress=False) if start
+              else nwqlib.load_run(tmp_path / "run", progress=False)) as run:
+            with pytest.raises(ValueError, match="160 work units.*max_analysis_work=150"):
+                run.wait()
+            assert [event.shots for event in run.trace.events] == [30]
+            assert run.checkpoint_state["analysis_attempts"] == 0
 
-    selected, prepared = start(None, directory=tmp_path / "unlimited")
-    names = [experiment.name for experiment in selected.experiments]
-    with prepared.run as run:
-        assert finish(prepared).missing == ()
-        depths = recorded(run)
-    assert list(depths) == names and len(spy.api.requests) == 6
 
-    _, prepared = start(0, backend=None)
-    with prepared.run as run:
+def test_fixed_gcim_requires_a_known_native_depth_for_a_depth_limit():
+    """Aer cannot certify a depth cap, even for a single occupation state."""
+    from nwqlib.backends.inspection import NativeDepthCapRefusal
+    from nwqlib.operators import ingest_pauli
+
+    selected = plan_for(A=ingest_pauli((("Z", 1.),), num_qubits=1),
+                        basis=((1., 0.),), shots=8, max_2q_depth=0)
+    with Run(selected, progress=False) as run:
         with pytest.raises(NativeDepthCapRefusal) as refused:
-            finish(prepared)
-        assert (refused.value.experiment, refused.value.native_depth) == (names[0], None)
+            run.resume()
+        assert refused.value.experiment == selected.experiments[0].name
+        assert refused.value.native_depth is None
         assert run.trace.events == () and run.exposure["completed"]["shots"] == 0
-
-    assert all(depth.qualified for depth in depths.values())
-    depths = {name: depth.native_two_qubit_depth for name, depth in depths.items()}
-    deepest = max(depths.values())
-    assert depths[names[0]] == 0 < deepest  # |00> needs no two-qubit gate
-
-    _, prepared = start(deepest, directory=tmp_path / "at_largest")
-    with prepared.run as run:
-        assert finish(prepared).missing == ()
-        assert {name: depth.native_two_qubit_depth for name, depth in recorded(run).items()} == depths
-    assert len(spy.api.requests) == 12
-
-    limit = deepest - 1
-    first = next(index for index, name in enumerate(names) if depths[name] > limit)
-    path = tmp_path / "refused"
-    selected, prepared = start(limit, directory=path)
-    run = prepared.run
-    # prepare compiles only the first setting, whose recorded depth can be read before any job.
-    (prepared_first,) = run.prepared_artifacts
-    assert prepared_first.native_depth.native_two_qubit_depth == depths[names[0]]
-    with run:
-        with pytest.raises(NativeDepthCapRefusal) as refused:
-            finish(prepared)
-        artifacts = {a.realization.experiment: a for a in run.prepared_artifacts}
-        assert list(artifacts) == names[:first + 1]
-        assert (refused.value.experiment, refused.value.prepared_id, refused.value.cap, refused.value.depth) == (
-            names[first], artifacts[names[first]].content_id, limit, depths[names[first]])
-        assert all(event.status == "completed" for event in run.trace.events)
-        assert {event.prepared_id for event in run.trace.events} == {
-            artifacts[name].content_id for name in names[:first]}
-        exposure = run.exposure
-        assert (exposure["completed"]["jobs"], exposure["completed"]["shots"]) == (first, first * shots)
-        assert exposure["reserved"]["circuits"] == exposure["uncertain"]["circuits"] == 0
-        assert len(spy.api.requests) == 12 + first
-        partial = selected.method.analyze(selected, run.data, settings={})
-        assert partial.missing == tuple(names[first:])
-        assert partial.pencil is None and partial.eigenvalue is None
-        with pytest.raises(NativeDepthCapRefusal):
-            run.resume()
-        assert len(run.prepared_artifacts) == first + 1 and len(spy.api.requests) == 12 + first
-
-    # solve keeps its Run, which IBM Runtime saves under ~/.nwqlib/runs, so
-    # its refusal names that folder.
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    monkeypatch.setattr("nwqlib._prepared_execution.sleep", lambda seconds: None)
-    with pytest.raises(NativeDepthCapRefusal) as solved:
-        nwqlib.solve(selected, backend=spy.connection, progress=False)
-    folder = Path(solved.value.__notes__[-1].removeprefix("Original execution data is saved at "))
-    assert folder.parent == tmp_path / ".nwqlib" / "runs" and len(spy.api.requests) == 12 + 2 * first
-
-    compile_for_ibm = IBMRuntimeBackend.prepare
-    monkeypatch.setattr(IBMRuntimeBackend, "prepare", lambda *a, **k: pytest.fail("reopening compiled again"))
-    with nwqlib.load_run(path, backend=spy.connection, progress=False) as run:
-        with pytest.raises(NativeDepthCapRefusal) as again:
-            run.resume()
-        assert again.value.prepared_id == refused.value.prepared_id
-        assert len(run.trace.events) == first and len(spy.api.requests) == 12 + 2 * first
-    with nwqlib.load_run(folder, backend=spy.connection, progress=False) as run:
-        assert len(run.trace.events) == first
-        assert selected.method.analyze(selected, run.data, settings={}).missing == tuple(names[first:])
-
-    # A detached batch is checked as a whole before its submission intent: one member above the limit refuses
-    # the tuple, so neither member is submitted, and the shallow member alone is then submitted.
-    from nwqlib.execution import Run, prepare_experiment, submit_detached
-
-    shallow, deep = names[0], next(name for name in names if depths[name] > 0)
-    selected = nwqlib.plan(problem, method=FixedGCIM(basis=basis, max_2q_depth=0),
-                           execution="quantum", shots=shots, seed=7)
-    sent = len(spy.api.requests)
-    with Run(selected, backend=spy.connection, directory=tmp_path / "batch") as run, monkeypatch.context() as patch:
-        patch.setattr(IBMRuntimeBackend, "prepare", compile_for_ibm)
-        handles = tuple(prepare_experiment(selected.resolve(name), run=run) for name in (shallow, deep))
-        depth = [handle.record.native_depth.native_two_qubit_depth for handle in handles]
-        assert depth[0] == 0 < depth[1]
-        with pytest.raises(NativeDepthCapRefusal) as refused:
-            submit_detached(handles, run=run)
-        assert refused.value.prepared_id == handles[1].record.content_id
-        assert run.trace.events == () and len(spy.api.requests) == sent
-        submit_detached(handles[:1], run=run)
-        assert len(run.trace.events) == 1 and len(spy.api.requests) == sent + 1
 
 
 def test_default_limits_plan_compact_26_qubit_gcim_without_full_state_work(monkeypatch):
@@ -1893,13 +1763,7 @@ def test_default_limits_plan_compact_26_qubit_gcim_without_full_state_work(monke
     sum holds over these 52 words. FixedGCIM with
     PencilSampling(4 * 12 * 8192, 1/4), B = 393216, measures the same 12
     settings in a pilot stage of 98304 shots and a main stage of 294912.
-    Planning bounds the grouped analysis of one stage with the larger stage
-    budget S = 294912 at 141276072 work units and 37765896 bytes, within
-    the limits, and the pre-group work floor is 20082. A planned call
-    without the stage budget would count S stored outcomes for each of
-    the 12 settings, 1157247912 work units, so the staged plan sets
-    max_analysis_work = 10**9 between the two and also checks that
-    planning passes the stage budget. Its
+    Its
     whole-Plan estimate leaves the settings and shots unavailable with the
     PencilSampling reason while the exact evaluations of its counts-only
     measurements are zero.
@@ -1950,7 +1814,7 @@ def test_default_limits_plan_compact_26_qubit_gcim_without_full_state_work(monke
                             execution="quantum", shots=shots, seed=3)
         fixed_workload = nwqlib.estimate(fixed)
         staged = nwqlib.plan(problem, method=fixed.method.revise(
-            sampling=PencilSampling(total_shots=4 * 12 * shots, pilot_fraction=.25), max_analysis_work=10**9),
+            sampling=PencilSampling(total_shots=4 * 12 * shots, pilot_fraction=.25)),
             execution="quantum", seed=3)
         staged_workload = nwqlib.estimate(staged)
         adapt = nwqlib.plan(problem, method=ADAPT(initial_state=occupied(0, 1), pool=pool, max_iterations=2),
@@ -1996,8 +1860,6 @@ def test_default_limits_plan_compact_26_qubit_gcim_without_full_state_work(monke
     assert count(fixed_workload, "logical_width", location="logical_device") == n + 1
     assert count(fixed_workload, "measurements") == shots * 2 * 3 * (n + n + 1)
     assert [e.name for e in staged.experiments] == [e.name for e in fixed.experiments]
-    # The staged plan separates the two work bounds because 141276072 <= 10**9 < 1157247912.
-    assert staged.method.max_analysis_work == 10**9
     reason = staged.method.query_catalog_reason()
     assert reason.startswith("PencilSampling measures every setting in a pilot stage")
     assert all(staged_workload.quantity(metric).fact.reason == reason for metric in ("settings", "shots"))

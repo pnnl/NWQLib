@@ -8,7 +8,7 @@ The public objects are the original [Problem](../glossary.md#problem), the immut
 
 A Result identifies its Plan, construction, observation view and contributing [observation](../glossary.md#observation) chunks. Its attached [RunData](../glossary.md#rundata) keeps every execution event, preparation record and physical submission, including successful unused data and failed or uncertain work. The data that contribute to the scientific result may be a subset of the collected data, while the [exposure](../glossary.md#exposure) still counts every data collection. An analyzer keeps the immutable copy of the data it used.
 
-When the Method returns a Result that it has already attached, `Run.resume` saves it as the Run's Result only if it belongs to this Plan and its observations, preparation records (`receipts`), forecast, allocation and trace equal the Run's current data. The counter of saved bytes is excluded from that comparison because it keeps growing after the Result is captured.
+When the Method returns a Result that it has already attached, `Run.resume` saves it as the Run's Result only if it belongs to this Plan and its observations, preparation records (`receipts`) and trace equal the Run's current data. The counter of saved bytes is excluded from that comparison because it keeps growing after the Result is captured.
 
 Two functions work on the data a Result already holds:
 
@@ -46,8 +46,6 @@ The last line always says `accuracy not assessed`, because a Result stores no as
 | `result` | The scientific result with its original analysis origin, environment, facts and uncertainty |
 | `trace`, `observations`, `receipts` | Every collected chunk and preparation record, including unused and uncertain exposure |
 | `artifacts` | Array manifests and whether each array is held in memory, without the array data |
-| `forecast` | The original forecast, not refreshed or reassessed |
-| `allocation` | The supplied Allocation |
 | `controller` | The existing portable text of the saved iteration state. Private numerical caches and caches of backend objects are excluded |
 
 Unknown values stay `None`, distinct from zero or from an empty set of collected data. The report is not the saved archive. [Save, load and reanalyze results](../saved_evidence.md) describes the `result.json` file and the metadata-only `read_report`, and [Continue an interrupted run](../run_archives.md) describes Run folders.
@@ -56,7 +54,7 @@ Reading a summary or a report performs no measurement, reanalysis, numerical val
 
 ## Comparison
 
-Comparison keeps the Methods and Plans compared in their supplied order. Missing applicability or resource information stays explicit. Resource context and device profile affect estimates, not scientific inputs or backend compilation. An execution uses the effective backend configuration, and its preparation record and the operation counts of the backend circuit describe that configuration. Resource inspection never silently escalates from a formula to a representative backend compilation or a full preparation.
+Comparison keeps the Methods and Plans compared in their supplied order. Missing applicability or resource information stays explicit. The resource context sets the counting options for each estimate. An execution uses the effective backend configuration, and its preparation record and the operation counts of the backend circuit describe that configuration. Resource inspection never silently escalates from a formula to a representative backend compilation or a full preparation.
 
 ## Saving and loading
 

@@ -82,8 +82,12 @@ class ErrorFrame(Record):
     def from_output(cls, problem, output):
         """Return `output.frame(problem)`, the output's own ErrorFrame, after checking its type.
 
-        No accuracy request is built.
+        An accuracy assessment needs the quantity, metric, unit and scope of the output.
         """
+        if not callable(getattr(output, "frame", None)):
+            raise TypeError(
+                f"the output {type(output).__qualname__} needs a frame(problem) method "
+                "that returns an ErrorFrame for accuracy assessment")
         frame = output.frame(problem)
         if type(frame) is not cls:
             raise TypeError("output.frame(problem) must return its actual ErrorFrame")
@@ -786,7 +790,7 @@ EXACT_READOUT_SAMPLING = Source(name="exact_readout_sampling", version="2",
     reference="nwqlib.evidence.error_model.exact_readout_sampling")
 
 
-def exact_readout_sampling(plan, observations, *, random_draws):
+def exact_readout_sampling(plan, observations, *, available, random_draws, contributions=None):
     """Return the zero ``sampling`` fact when the estimate samples nothing, or ``()``.
 
     The ``sampling`` source is the statistical error of an estimate that
@@ -805,32 +809,42 @@ def exact_readout_sampling(plan, observations, *, random_draws):
 
     With exact readout no observation draws outcomes. Every observation is a
     probability, Pauli expectation, amplitude or classically computed scalar
-    obtained without shot sampling, as with ``shots=None``, and an empty set
-    of observations draws none either. The observations cannot show the draws
-    a Method makes, so the
-    calling Method states them in ``random_draws``. When the observations
+    obtained without shot sampling. A constant can need no observations.
+    Only the observations that the estimate used count, so a
+    paid observation that it never used, such as an RWPE bit collected
+    before a cancelled update, adds no sampling error, while the Run still
+    counts its shots. The Method states its own draws in ``random_draws``
+    because the observations cannot show them. When the observations
     draw no outcomes and ``random_draws`` is false, the estimate has no
     sampling term, and its sampling error is zero by definition. The fact
     states that zero as a proved relation, witnessed by the set of
-    observations, with failure probability zero. Otherwise the function
+    observations of the Result, with failure probability zero. Otherwise the function
     returns ``()`` and the Method's own ``sampling`` term applies, which
     stays unknown unless the Method bounds it. Floating-point and simulator
     errors are other sources and stay with their own terms.
 
     Args:
         plan: Plan whose output frame states the fact.
-        observations: Set of observations the estimate was computed from.
+        observations: The Result's set of observations, which the fact
+            names as its subject.
+        available: Whether the analysis obtained the requested estimate.
         random_draws: Whether the estimate averages or emulates the outcomes
             of random draws that the Method makes itself, such as emulated
             measurement outcomes or a random schedule of settings.
+        contributions: The observations the estimate used, when it used
+            fewer than ``observations``, or None when it used all of them.
+            An empty set means it used none.
     """
+    if not available:
+        return ()
+    used = observations if contributions is None else contributions
     if random_draws or any(chunk.returned_shots is not None
                            or chunk.observation.kind in {"counts", "estimated_observable"}
-                           for chunk in observations.chunks):
+                           for chunk in used.chunks):
         return ()
     frame = plan.output.frame(plan.problem)
     evidence = Evidence(kind="proved_relation", source=EXACT_READOUT_SAMPLING, status="witnessed",
-        artifact="exact readout and no random draw by the Method",
+        artifact="exact readout of the observations the estimate used and no random draw by the Method",
         witnessed_scope=frame.scope, subject_id=observations.content_id)
     return (FramedFact(frame=frame, bindings=(), failure_probability=0., fact=Fact(quantity="sampling",
         unit=frame.unit, scope=frame.scope, availability="concrete", value=Rational(numerator=0, denominator=1),
@@ -890,8 +904,12 @@ def assess_result(result, *, accuracy=None, absolute_tolerance=None, relative_to
     if len({fact.fact.quantity for fact in facts}) != len(facts):
         raise ValueError("supplied error facts require distinct source names")
     by_name.update((fact.fact.quantity, fact) for fact in facts)
-    return plan.error_model.assess(accuracy, context=result_context(result), facts=tuple(by_name.values()),
-        reference=reference, absolute_fallback=absolute_fallback)
+    assessment = plan.error_model.assess(accuracy, context=result_context(result), facts=tuple(by_name.values()),
+                                         reference=reference, absolute_fallback=absolute_fallback)
+    if assessment.status != "NOT_APPLICABLE" and not result._has_estimate():
+        return assessment.revise(status="INCONCLUSIVE", prerequisites=(
+            "This analysis produced no estimate of the requested output.", *assessment.prerequisites))
+    return assessment
 
 
 class CheckDomain(Record):

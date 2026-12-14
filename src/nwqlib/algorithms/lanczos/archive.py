@@ -32,11 +32,13 @@ def save(plan, files):
     )
 
 
-def load(saved, files):
+def load(method_type, saved, files):
     """Rebuild the bound Plan from an index written by save, without replanning.
 
-    The Method is rebuilt from its saved fields and the saved initial state,
-    and the Plan from its saved record with that Method. The saved operator
+    The Method is rebuilt as ``method_type``, the Lanczos class or subclass
+    that the caller passed to ``load_run`` or ``load_result`` and that the
+    saved class name matched, from its saved fields and the saved initial
+    state, and the Plan from its saved record with that Method. The saved operator
     and reference are bound again. For Pauli input the readout table is
     derived again from the saved operator, whose identifier must match the
     Plan and whose table must reproduce the recorded frame. Quantum
@@ -45,7 +47,7 @@ def load(saved, files):
     when every moment is known, as for a scalar operator. Raises ValueError
     for another archive format.
     """
-    from .method import Lanczos, _plan_readout
+    from .method import _plan_readout
 
     if saved.get("format") != "lanczos/7":
         raise unsupported_archive_format("Lanczos archive", saved.get("format"), "lanczos/7")
@@ -53,7 +55,7 @@ def load(saved, files):
     fields["initial_state"] = (
         None if saved["initial"] is None else files.read_state(saved["initial"])
     )
-    method = Lanczos(**fields)
+    method = method_type(**fields)
     plan = files.read_plan(
         saved["plan"],
         problem=files.read_problem(saved["problem"]),

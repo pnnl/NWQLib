@@ -30,6 +30,7 @@ Ritz eigenvalue: -1.2678962
 Reference energy: 2.2; lowering: 3.4678962
 Basis: powers (0, 1, 2) of one fixed V, order 2 with 1 substeps of time step 0.5
 projected estimate in the fixed-V trial space; smallest full-space eigenvalue not established
+Overlap cutoff 1e-12: kept rank 3/3
 Method: qfd; execution: quantum
 first target: aer_statevector; data: 6/6 chunks used; 6 attempts
 accuracy not assessed
@@ -51,7 +52,7 @@ Replace `terms`, the reference and the powers to treat your own problem. The [AP
 - `powers` are distinct integers that include 0, the reference. Their order is the order of the rows and columns of $H$ and $S$, and 0 need not come first. `result.plan.reconstruction.reference_index` is the position of the power 0.
 - `steps_per_time_step`, default 1, and `formula_order`, 1 or the default 2, define the step $V$ as described in [The fixed step and its powers](#the-fixed-step-and-its-powers).
 - `evolution`, default `"pauli_terms"`, builds $V$ from the Pauli terms of $A$. `"fermionic_blocks"` builds it from an explicit fermionic generator in `evolution_terms`, as in [Evolve with fermionic blocks](#evolve-with-fermionic-blocks-from-chemistry-integrals).
-- `overlap_cutoff`, default 1e-12, keeps the overlap directions whose eigenvalues are above it. `result.analyze(overlap_cutoff=...)` solves the same matrix elements at another cutoff without new measurement and refuses any other keyword argument. With shots, `result.overlap_noise` gives a size of the sampling noise to compare with the overlap eigenvalues ([Read the result](#read-the-result)). The default cutoff does not use this noise size.
+- `overlap_cutoff`, default 1e-12, keeps the overlap directions whose eigenvalues are above it. `result.analyze(overlap_cutoff=...)` solves the same matrix elements at another cutoff without new measurement and refuses any other keyword argument. `print(result)` shows the cutoff and the kept rank of a completed solve. With shots, `result.overlap_noise` gives a size of the sampling noise to compare with the overlap eigenvalues ([Read the result](#read-the-result)). The default cutoff does not use this noise size.
 
 QFD runs on a quantum register only, and `execution="classical"` raises `ApplicabilityError`.
 
@@ -101,7 +102,7 @@ The ADAPT-GCiM values `pair_preparation="vacuum_reference"` and `"vacuum_restore
 
 ### Exact readout and shots
 
-Without `shots`, each of the $M(M+1)/2$ pairs of $M$ powers is one exact readout, reduced to the entry of $A_0$ and the overlap entry as in [exact FixedGCIM](gcim.md#how-matrix-elements-are-obtained). This needs a target that runs these pair computations, such as Aer's statevector simulator. The three powers of the first example took six pair computations.
+For a nonscalar Hamiltonian, omitting both `shots` and [`sampling`](#shot-budget-with-a-pilot-stage) selects exact readout. Each of the $M(M+1)/2$ pairs of $M$ powers gives one exact readout, reduced to the entry of $A_0$ and the overlap entry as in [exact FixedGCIM](gcim.md#how-matrix-elements-are-obtained). This needs a target that runs these pair computations, such as Aer's statevector simulator. The three powers of the first example took six pair computations.
 
 With `shots=N`, each [setting](../glossary.md#setting) measures the system in the common eigenbasis of one of the $G$ qubit-wise commuting groups of the nonidentity terms. A diagonal pair needs $G$ settings and an off-diagonal pair $2G$, with the ancilla measured in the X basis for the real parts and in the Y basis for the imaginary parts. So $M$ powers need $M^2G$ settings and $NM^2G$ shots.
 
@@ -133,7 +134,7 @@ Only the main-stage measurements, made afresh, form $H$, $S$ and the reference e
 
 The budget is an upper limit, not the shots spent. When $A$ is a multiple of the identity, the Run spends no shots. An interrupted Run need not have spent its whole budget.
 
-Because the main-stage shots are known only after the pilot stage, `nwqlib.estimate(plan)` reports the Plan's settings and shots as unavailable, and `prepare(plan, settings="all")` is refused.
+Because the main-stage shots are known only after the pilot stage, the counts of the planned circuit description in `nwqlib.estimate(plan)` report its settings and shots as unavailable, and `prepare(plan, settings="all")` is refused. The [requested shots](../resources.md#requested-shots-of-a-plan) of a complete run, which `print(plan)` shows, are `total_shots` over $2M^2G$ measurement visits, or zero when $A$ is a multiple of the identity.
 
 ## Circuit depth and planning limits {#circuit-depth-and-planning-limits}
 
@@ -155,9 +156,9 @@ Each rotation about a Pauli word of weight $w$ costs $2(w-1)$ CX gates without c
 
 ### Memory and time of the resource estimate
 
-`nwqlib.estimate(plan)` keeps one entry for each setting it adds up. In the following runs, `estimate` took about 44 to 47 KB of resident memory and 0.8 ms per setting, linear in the settings. `max_bytes` does not limit this memory, and no check refuses `estimate` because of it.
+`nwqlib.estimate(plan)` adds up every setting of the Plan and keeps a result only for a part of the Program that it can reach more than once ([Resource estimate bookkeeping](../development/execution.md#resource-estimate-bookkeeping)), so the settings of a QFD Plan add no kept results. `max_bytes` does not limit the memory of `estimate`, and no check refuses `estimate` because of it.
 
-The runs used hydrogen chains with 1.5 Å spacing in STO-3G, with `time_step=0.1`, the powers 0 to $M-1$, the occupation reference of the data and 1024 shots:
+The following runs were made for NWQLib 1.0.4, whose `estimate` kept one result for each setting and took about 44 to 47 KB of resident memory and 0.8 ms per setting, linear in the settings. The two `estimate` columns therefore describe that version only, and no measurement of the current `estimate` at these sizes exists. The runs used hydrogen chains with 1.5 Å spacing in STO-3G, with `time_step=0.1`, the powers 0 to $M-1$, the occupation reference of the data and 1024 shots:
 
 | Input | $M$ | Settings | Planning | Resident memory after planning | `estimate` | Resident memory after `estimate` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -170,7 +171,7 @@ The runs used hydrogen chains with 1.5 Å spacing in STO-3G, with `time_step=0.1
 
 The H6 row at $M=12$ and the H12 row at $M=8$ ran `estimate(plan)` with the default context, and the other rows with `ResourceContext(basis="cx")`. The planning and `estimate` of the row at $M=16$ ran separately. The H12 row at $M=8$ reached an absolute footprint peak of 16.25 GB. These runs used Python 3.12.14, NumPy 2.5.2, SciPy 1.18.1, Qiskit 2.6.0 and Aer 0.18.0, with `OMP_NUM_THREADS=1`, on macOS arm64 with 36 GiB of memory.
 
-At $M=16$ on H12, $M^2G$ gives 1,208,064 settings, and the same rate gives about 53 to 57 GB for `estimate` alone, on top of about 10 GB held by planning. These two memory figures are extrapolations, and this case was not run.
+At $M=16$ on H12, $M^2G$ gives 1,208,064 settings, and the planning rate of these runs gives about 10 GB held by planning. This figure is an extrapolation, and this case was not run.
 
 The settings and shots of a Plan with `shots=N` need none of the memory or time of `estimate`, because `len(plan.experiments)` gives the settings and $NM^2G$ the shots.
 
@@ -325,7 +326,7 @@ For an operator that is a multiple $cI$ of the identity, no circuit runs, and th
 
 ## Save, reanalyze and resume {#save-reanalyze-and-resume}
 
-`result.save(...)` writes the Result with its Plan, the stored factors and angles of $V$ and the measured data, and `nwqlib.load_result` reopens it. Loading rebuilds $V$ and its controlled forms from the stored factors without planning again. `analyze(overlap_cutoff=...)` solves the same $H$ and $S$ at another cutoff without new measurement. For example, with the Result of the first example:
+`result.save(...)` writes the Result with its Plan, the stored factors and angles of $V$ and the measured data, and `nwqlib.load_result` reopens it. Loading rebuilds $V$ and its controlled forms from the stored factors without planning again. `analyze(overlap_cutoff=...)` solves the same $H$ and $S$ at another cutoff without new measurement, and with shots it solves the saved group moments again without decoding the counts ([Settings that `analyze` accepts](../saved_evidence.md#settings-that-analyze-accepts)). For example, with the Result of the first example:
 
 ```python
 loaded = nwqlib.load_result(result.save("qfd-result"))
@@ -343,19 +344,21 @@ The smallest overlap eigenvalue, 2.0e-4, shows that the three basis states are n
 
 A sampled Run saved to a folder and interrupted before all settings are measured continues from that folder. `nwqlib.load_run(directory, backend=...)` reopens it. Its `wait()` keeps the counts already measured, submits only the settings without data and returns the Result. A Run reopened after it has finished submits nothing ([Continue an interrupted run](../run_archives.md)).
 
+For more shots on one setting, use the [additional measurements for FixedGCIM and QFD](gcim.md#planning-checks-for-fixedgcim-and-qfd). With `PencilSampling`, choose a main-stage measurement. Including the new counts in `run.analyze(additional=[extra])` changes only that analysis and leaves the pilot allocation unchanged.
+
 Under `sampling`, an interrupted shot allocation or final analysis is not retried on its own, and the Run raises an error until `run.resume(reanalyze=True)` is called. What that call does depends on what was interrupted:
 
 - After an interrupted allocation, it makes the allocation decision from the complete pilot data and then continues with any main-stage measurements still missing, which are new measurements.
 - After an interrupted final analysis, with the main stage complete, it repeats the analysis and measures nothing.
 
-Completed measurements are not repeated.
+Completed measurements are not repeated. The retry reads only the saved measurements of the interrupted stage, so a measurement you submitted separately whose outcome is uncertain does not stop it and stays among the Run's costs.
 
 ## Limits
 
 - The eigenvalue is a projected value in the trial space of the chosen $V$ and powers and does not establish the full-space ground energy.
 - $V$ approximates $\exp(-i\tau A_0)$ only through the chosen product formula, and its distance from that evolution is not evaluated.
 - No error bound on the energy is computed. The sampled enclosure diagnostic is not a sampling or accuracy bound, and `overlap_noise` is a variance diagnostic, not a bound on one run.
-- `nwqlib.estimate(plan)` holds memory and takes time in proportion to the settings, and `max_bytes` does not limit that memory ([Circuit depth and planning limits](#circuit-depth-and-planning-limits)).
+- `nwqlib.estimate(plan)` visits every setting, and `max_bytes` does not limit its memory ([Memory and time of the resource estimate](#memory-and-time-of-the-resource-estimate)).
 - QFD runs on a quantum register only and refuses a fixed subspace or a symmetry sector.
 - With `evolution="fermionic_blocks"`, the Plan states the particle-number sector of the reference, and so of the basis, only for an occupation reference or a product of computational basis states. It states no sector of $A$ and makes no statement about spin projection or total spin. The Ritz value says nothing about the accuracy of $A$ as a model of a molecule.
 - With shots, both the real and the imaginary parts are always measured.

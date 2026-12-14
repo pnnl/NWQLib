@@ -266,7 +266,7 @@ group_1 2 0 2
 
 Both settings compile to circuits on 2 logical qubits with no T gates and 2 CX gates.
 
-Each compilation counts one execution of one circuit, and the `Plan`'s shots are not multiplied into it. For a readout other than `counts`, Aer checks that the simulation of each circuit fits `simulator_memory_mb` during preparation, even though preparing submits nothing. RWPE, Lanczos with `SensitivitySampling` and ADAPT-GCiM choose later queries from earlier outcomes and refuse `settings="all"`. See [Run on a backend](prepared_execution.md) for the preparation rules.
+Each compilation counts one execution of one circuit, and the `Plan`'s shots are not multiplied into it. For a readout other than `counts`, Aer checks that the simulation of each circuit fits `simulator_memory_mb` during preparation, even though preparing submits nothing. [Preparing every setting](prepared_execution.md#prepare-every-setting-before-measuring) requires that both the circuits and their shot counts be known in advance. RWPE, ADAPT-GCiM, Lanczos with `SensitivitySampling` and `FixedGCIM` or QFD with `PencilSampling` therefore refuse `settings="all"`.
 
 ## Estimate QHD rotations and T gates without compiling {#estimate-qhd-rotations-and-t-gates-without-compiling}
 

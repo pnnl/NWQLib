@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from nwqlib import Eigenproblem, solve, plan
+from nwqlib import Eigenproblem, SpectralEstimation, solve, plan
 from nwqlib.algorithms.qpe import QPEVerification
 from test_qpe_selected import make_plan
 
@@ -19,6 +19,41 @@ def test_spe_verification_compares_the_lowest_cluster_and_declared_overlap(monke
     assert values["reference_value"] == -.65
     assert values["valid_overlap"] == pytest.approx(.3, rel=0, abs=2e-15)
     assert values["overlap_threshold"] == .3
+
+
+def test_qpe_verification_does_not_break_an_overlap_tie_by_coordinate_order():
+    from nwqlib.algorithms.qpe import RFE
+    from nwqlib.evidence import Certificate
+
+    # H = vv^T has energies 0 and 5. Orthogonal u and v have the
+    # same norm, so psi = u + v prepares both with weight 1/2.
+    u, v = np.array([-1., 2.]), np.array([2., 1.])
+    for order in ([0, 1], [1, 0]):
+        problem = Eigenproblem(A=np.outer(v[order], v[order]))
+        for factor, target in ((1., None), (.99, 5.), (1.01, 0.)):
+            state = (factor*u + v)[order]
+            method = RFE(initial_state=state, tau=np.pi/40, num_frequencies=16, num_samples=32)
+            result = solve(problem, method=method, execution="classical", seed=7)
+            cert = Certificate(plan_id=result.plan_id, result_id=result.content_id,
+                               assessment=result.assess(absolute_tolerance=.01), checks=())
+            thresholds = [(.49, "PASS"), (.9, "FAIL")]
+            if target is None:
+                thresholds.append((.5, "INCONCLUSIVE"))
+            for minimum, overlap in thresholds:
+                options = QPEVerification(tolerance=.01, minimum_overlap=minimum, reuse_only=True)
+                receipt, evidence = result.verify(checks=options)
+                facts = {item.fact.quantity: item.fact for item in receipt.applications[0].facts}
+                checks = cert.with_verification(result, options=options, evidence=evidence).checks
+                assert checks[1].status == overlap
+                if target is None:
+                    assert checks[0].status == "INCONCLUSIVE"
+                    for name in ("reference_value", "component_error", "component_within_tolerance",
+                                 "cluster_dimension"):
+                        assert facts[name].availability == "unknown" and facts[name].value is None
+                    assert "Possible reference values" in facts["reference_value"].reason
+                else:
+                    assert checks[0].status == "PASS"
+                    assert facts["reference_value"].value.value == pytest.approx(target)
 
 
 def _cluster_facts(energies, **options):
@@ -95,12 +130,13 @@ def test_rwpe_noninteger_time_has_the_declared_native_interference_probability(a
 def test_pooled_draw_query_uses_its_received_population_with_its_draw_weight(monkeypatch):
     """A pooled query of m draws enters the estimator with the mean of the shots it returned.
 
-    Each count query contributes its mean over the shots actually returned,
-    weighted by its original draw multiplicity (method.received_fourier_exposure):
-    four of six requested shots are accepted and flagged as a short return,
-    the complete population keeps its former value, a population split
-    unequally across chunks is pooled by counts rather than averaged by chunk
-    means, and an empty or over-returned population is refused. The
+    Each count query contributes its mean over the shots actually returned by
+    its count tables, weighted by its original draw multiplicity
+    (method.received_fourier_exposure). Here the query has two tables of six
+    requested shots each, twelve selected in all: four returned shots are
+    accepted and flagged as a short return, twelve are complete, tables of
+    unequal size are pooled by counts rather than averaged by table means,
+    and a table with no shot or more than its six is refused. The
     populations are supplied as reduced samples of the query, the input of
     the analysis step that owns this rule.
     """
@@ -129,21 +165,21 @@ def test_pooled_draw_query_uses_its_received_population_with_its_draw_weight(mon
 
     short = analyzed((1, 0), (0, 3))
     assert runs[-1] == ([2], (1 - 3) / 4) and short.requested_exposure_complete is False
-    assert short.exposure[0].received == 4 and short.exposure[0].requested == 6
+    assert (short.exposure[0].requested, short.exposure[0].selected_requested, short.exposure[0].received) == (
+        6, 12, 4)
     assert short.minimum_effective_shots_per_draw == (2, 1)
-    complete = analyzed((1, 2), (0, 3))
-    assert runs[-1] == ([2], (1 - 5) / 6) and complete.requested_exposure_complete is True
-    # Unequal chunk populations pool their counts: (1,0) and (1,4) give -1/3,
-    # whereas averaging the two chunk means would give 1/5.
+    complete = analyzed((3, 3), (2, 4))
+    assert runs[-1] == ([2], (5 - 7) / 12) and complete.requested_exposure_complete is True
+    # Unequal table populations pool their counts: (1,0) and (1,4) give -1/3,
+    # whereas averaging the two table means would give 1/5.
     expected = Fraction(1 + 1 - 0 - 4, 6)
     assert expected == Fraction(-1, 3) and (Fraction(1, 1) + Fraction(-3, 5)) / 2 == Fraction(1, 5)
     analyzed((1, 0), (1, 4))
     assert math.isclose(runs[-1][1], float(expected), rel_tol=0.0, abs_tol=math.ulp(float(expected)))
-    for bad in (((2, 2), (2, 3)),):
-        with pytest.raises(ValueError, match="returned 9 shots for an admitted request of 6"):
-            analyzed(*bad)
+    with pytest.raises(ValueError, match="returned 7 shots for its request of 6"):
+        analyzed((3, 4), (0, 3))
     with pytest.raises(ValueError, match="returned 0 shots"):
-        owner.received_fourier_exposure(((pooled, pooled, 0, 6),), selected.shots)
+        owner.received_fourier_exposure(((pooled, pooled, (0,), (6,)),), selected.shots)
 
 
 def test_qcels_units_sparse_schedule_and_actual_admission(monkeypatch):
@@ -177,18 +213,18 @@ def test_qcels_units_sparse_schedule_and_actual_admission(monkeypatch):
                                max_work=200_000_000))
     assert original.eigenvalue == pytest.approx(-.7, abs=2e-12, rel=0)
     assert tuple(power.power for power in original.plan.reconstruction.powers) == (
-        0, *np.linspace(1, 500, 16, dtype=int))
-    print(f"Sparse QCELS: {len(original.samples)} quadratures, G={original.fit.effective_grid}, "
-          f"evaluations={original.fit.evaluations}, residual={original.fit.residual:.3g}, "
-          f"E={original.eigenvalue:.15g}")
+        0, 1, 34, 67, 100, 134, 167, 200, 233, 267, 300, 333, 366, 400, 433, 466, 500)
+    # One third and two thirds of the way from 1 to 154 give 52 and 103.
+    spread = plan(Eigenproblem(A=np.diag([-.5, .5])),
+                  method=QCELS(initial_state=[1, 0], tau=.25, num_times=64, max_time=38.5, max_power=154,
+                               grid_size=64), shots=128, seed=7)
+    positive = [q.power for q in spread.reconstruction.queries[2::2]]
+    assert positive[::21] == [1, 52, 103, 154]
     # floor is discontinuous: preserve legal input on both sides, rather
     # than snapping a genuine below-boundary request into a longer schedule.
     for maximum, expected in ((np.nextafter(3., 0.), 2), (3., 3), (np.nextafter(3., 4.), 3)):
         config = QCELS(max_time=float(maximum))
         assert numerical.qcels_schedule_size(config, 1.) == (expected, expected)
-    # The original sparse default is now honestly rejected before even
-    # materializing its schedule. An explicit sufficient cap above permits
-    # exactly that schedule and recovers its independently known eigenvalue.
     with monkeypatch.context() as patch:
         patch.setattr(numerical, "planned_power_schedule", lambda *a: pytest.fail("early schedule"))
         patch.setattr(numerical, "nominal_eigensystem", lambda *a, **k: pytest.fail("early spectrum"))
@@ -198,6 +234,18 @@ def test_qcels_units_sparse_schedule_and_actual_admission(monkeypatch):
                            **(dict(max_time=100., max_work=200_000_000) | changes))
             with pytest.raises(ValueError):
                 plan(Eigenproblem(A=np.diag([.4, -.7])), method=method, execution="classical", seed=7)
+        # The default schedule, powers 0..10, needs 2080*G*N + 64*Q = 2080*4096*11 + 64*22 = 93717888 work
+        # units (method._analysis_size). One unit less is refused before the SVD of a unitary input or the Pauli
+        # transform of a dense Hamiltonian.
+        patch.setattr(owner, "polar_base", lambda *a: pytest.fail("SVD before the analysis check"))
+        patch.setattr(owner, "pauli_coefficient_masks", lambda *a, **k: pytest.fail("transform before the check"))
+        unitary = SpectralEstimation(unitary=np.diag(np.exp(1j * np.array([.1, .6]))), initial_state=[1, 0])
+        for problem, method in ((unitary, QCELS(max_work=93_717_887)),
+                                (Eigenproblem(A=np.diag([.4, -.7])), QCELS(
+                                    initial_state=[0, 1], tau=.2, ctrl_power="trotter_error_budgeted",
+                                    max_work=93_717_887))):
+            with pytest.raises(ValueError, match="needs 93717888 work units"):
+                plan(problem, method=method, seed=7)
 
 
 def test_changed_grid_reanalyzes_without_reacquisition(monkeypatch):
@@ -310,19 +358,6 @@ def test_verification_counts_the_eigendecomposition_only_when_computed_and_the_q
         verify(max_work=512)
     assert calls == []
     assert verify(max_work=1024)["known_work"] == 1024 + law and calls[0] == "eigensystem"
-
-
-def test_static_same_seed_rejects_before_second_submission(monkeypatch):
-    from nwqlib import prepare, submit
-    from nwqlib.core.planning import RandomStreams
-
-    selected = make_plan(execution="quantum", shots=11)
-    monkeypatch.setattr(RandomStreams, "next_seed", lambda self: 17)
-    prepared = prepare(selected)
-    with pytest.raises(ValueError, match="sampling stream"):
-        submit(prepared)
-    assert prepared.run.trace.jobs == 1
-    assert sum(c.returned_shots for c in prepared.run.observations.chunks) == 11
 
 
 def test_roundoff_constants_cover_the_worst_instruction_of_each_derivation():

@@ -1,6 +1,7 @@
 """Shared projected-pencil checks independent of a normalized generating basis."""
 
 import numpy as np
+import pytest
 
 from nwqlib._projected_eigensolver import _sampled_pencil_diagnostics, _solve_projected_pencil
 
@@ -48,7 +49,6 @@ def test_sampled_unnormalized_gram_keeps_positive_mode_and_enclosure_diagnostic(
 
 def test_identity_shift_reports_the_pencil_that_contains_it():
     import math
-    import pytest
     from nwqlib._projected_eigensolver import _eigenpair_backward_error
 
     # The diagonal pencil has Ritz values 2 and -1 from H0 = diag(8, -1),
@@ -94,7 +94,6 @@ def test_identity_shift_reports_the_pencil_that_contains_it():
 
 
 def test_backward_error_is_unavailable_and_an_overflowing_hermitian_part_is_refused():
-    import pytest
     from nwqlib._projected_eigensolver import _eigenpair_backward_error, _hermitian_part
 
     # 0.125 / ((2 + 0.5 * 4) * 1) = 1/32 exactly.
@@ -146,3 +145,37 @@ def test_entrywise_gram_allowance_is_the_least_float_above_the_largest_exact_row
              np.array([[big, big]]), *(rng.random((n, n)) * 10.0 ** rng.integers(-300, 300) for n in (2, 5, 9))]
     for errors in cases:
         assert entrywise_gram_allowance(errors) == reference(errors)
+
+
+def test_a_cutoff_between_the_overlap_eigenvalues_keeps_one_direction_of_a_complex_pencil():
+    """S = [[1, 15i/16], [-15i/16, 1]], H0 = diag(1, -1) + S/2 and c_I = 3/2, solved at three cutoffs.
+
+    S has the eigenvalues 1/16 and 31/16, and H = H0 + c_I S = diag(1, -1) + 2S has the upper entry
+    H_01 = +15i/8 and its conjugate below, exact in binary64. det(H - ES) = 31(2 - E)**2/256 - 1, so
+    the cutoff 1e-6 keeps both directions and gives E = 2 - 16/sqrt(31). The cutoff 0.1 keeps only
+    (i, 1)/sqrt(2), on which diag(1, -1) has the Rayleigh quotient 0, so E = 2, and the residual
+    diag(1, -1)c of the S-normalized c has the norm 4/sqrt(31), although its part along the kept
+    direction is zero. The cutoff 2 keeps no direction. The reference entry H_11 is 1 at every cutoff.
+    The tolerance 1e-13 is about seven times ||H|| cond(S) u = 4 * 31 * 2**-53. A cutoff equal to an
+    overlap eigenvalue drops it: S = I keeps both directions only below the cutoff 1.
+    """
+    import math
+
+    from nwqlib.algorithms.gcim.fixed_basis import solve_pencil
+
+    s = np.array([[1, 15j / 16], [-15j / 16, 1]])
+    h0 = np.diag([1., -1.]) + s / 2
+    pencils = [solve_pencil(h0, s, cutoff=cutoff, sampled=True, identity_shift=1.5) for cutoff in (1e-6, .1, 2.)]
+    for pencil in pencils:
+        upper, lower, reference = pencil.hamiltonian[0][1], pencil.hamiltonian[1][0], pencil.hamiltonian[1][1]
+        assert (upper.real, upper.imag, lower.real, lower.imag, reference.real, reference.imag) == (
+            0, 15 / 8, 0, -15 / 8, 1, 0)
+        assert pencil.overlap_eigenvalues == pytest.approx((1 / 16, 31 / 16), abs=1e-15)
+    full, one, none = pencils
+    assert full.kept_rank == 2 and full.eigenvalues[0] == pytest.approx(2 - 16 / math.sqrt(31), abs=1e-13)
+    assert one.kept_rank == 1 and one.eigenvalues == pytest.approx((2,), abs=1e-13)
+    assert one.projected_residual == pytest.approx(4 / math.sqrt(31), abs=1e-13)
+    assert (none.kept_rank, none.eigenvalues, none.failure_reason) == (0, (), "no_usable_overlap_subspace")
+    ranks = [solve_pencil(np.eye(2), np.eye(2), cutoff=cutoff, sampled=True).kept_rank
+             for cutoff in (math.nextafter(1., 0.), 1., math.nextafter(1., 2.))]
+    assert ranks == [2, 0, 0]

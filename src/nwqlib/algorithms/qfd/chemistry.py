@@ -37,6 +37,120 @@ def _normalized_trace(key):
     return Fraction(1, 2) if len(key) == 2 else Fraction(-1, 4)
 
 
+def hermitian_table(data, cutoff):
+    """Return the Hermitian normal-ordered table of chemistry data and the record of its construction.
+
+    `chemistry_evolution_terms` and
+    `GCIMChemistryProblemData.active_space_problem` share it. Spin modes are
+    interleaved, mode ``2p + sigma`` for spatial orbital p with alpha
+    ``sigma = 0`` and beta ``sigma = 1`` (``gcim.chemistry._spin_orbital_integrals``).
+    Every nonzero entry gives one term of
+
+        E_c + sum h_ab a_a^dagger a_b + 1/2 sum v_abcd a_a^dagger a_b^dagger a_c a_d,
+
+    with ``v[p,q,r,s] = (ps|qr)`` and the factor 1/2 applied once as one
+    binary64 product. The terms are normal ordered with exact
+    anticommutation signs, equal monomials are summed, and only exact zeros
+    are removed (``fermionic_pool._normal_ordered_operator``), which gives
+    the coefficients g_T of the table C_raw. For a pair of distinct adjoint
+    monomials, ``T^dagger = s_T T_bar`` with ``s_T = +1``, because a
+    two-body adjoint needs one swap among its creations and one among its
+    annihilations. Both coefficients become ``RN(q_T)`` with the exact
+    midpoint ``q_T = (val(g_T) + s_T val(g_bar))/2``, the coefficient of
+    ``(C_raw + C_raw^dagger)/2``, rounded once. A self-adjoint monomial and
+    E_c keep their coefficients. ``cutoff`` then removes a pair with
+    ``|RN(q_T)| <= cutoff`` and a self-adjoint monomial with
+    ``|g_T| <= cutoff``, and never E_c, so ``cutoff = 0`` removes exact zeros
+    only.
+
+    Returns:
+        (kept, record): ``kept`` maps each kept canonical key to its
+            binary64 coefficient. ``record`` holds ``modes``, ``changed``
+            and ``dropped`` counts of pairs, the exact rational sums
+            ``symmetrization`` (sum of |q_T - g| over both sides of every
+            pair), ``rounding`` (twice |RN(q_T) - q_T| per pair),
+            ``removed`` (absolute coefficients removed by the cutoff),
+            ``difference`` (sum over every monomial of the absolute change
+            from C_raw, a bound on the operator norm of that change because
+            each normal-ordered monomial has norm at most 1) and ``skew``
+            (the largest ``|g_T - g_bar|`` of C_raw), and the counts
+            ``blocks`` of kept pairs and self-adjoint monomials and
+            ``conserving`` of those that conserve the alpha and the beta
+            electron numbers.
+
+    Raises:
+        ValueError: If an integral is nonfinite or has a nonzero imaginary
+            part, the constant energy is not a finite real number, or the
+            mode count or the reference occupations do not match the
+            interleaved spin orbitals.
+    """
+    from nwqlib.algorithms.gcim.chemistry import _spin_orbital_integrals
+    from nwqlib.subroutines.fermionic_pool import _normal_ordered_operator
+
+    one, two = np.asarray(data.one_body_integrals), np.asarray(data.two_body_integrals)
+    constant = data.constant_energy
+    for name, array in (("one_body_integrals", one), ("two_body_integrals", two)):
+        if not np.isfinite(array).all() or np.iscomplexobj(array) and np.any(array.imag != 0):
+            raise ValueError(f"chemistry {name} must be real and finite for a fermionic table")
+    if isinstance(constant, bool) or not isinstance(constant, (int, float)) or not isfinite(constant):
+        raise ValueError("chemistry constant_energy must be a finite real number")
+    one_spin, two_spin = _spin_orbital_integrals(one.real, two.real)
+    q, occupations = one_spin.shape[0], tuple(data.reference_occupations)
+    if data.num_qubits != q or len(occupations) != q:
+        raise ValueError(f"chemistry data with {one.shape[0]} spatial orbitals needs {q} interleaved spin modes and "
+                         f"occupations, not {data.num_qubits} qubits and {len(occupations)} occupations")
+
+    terms = [(float(constant), ())]
+    terms += [(float(one_spin[a, b].real), ((int(a), 1), (int(b), 0))) for a, b in np.argwhere(one_spin != 0)]
+    terms += [(0.5 * float(two_spin[a, b, c, d].real), ((int(a), 1), (int(b), 1), (int(c), 0), (int(d), 0)))
+              for a, b, c, d in np.argwhere(two_spin != 0)]
+    raw = {key: value.real for key, value in _normal_ordered_operator(terms, coefficient_cutoff=0).items()}
+
+    kept, paired = {}, set()
+    changed = dropped = 0
+    symmetrization = rounding = removed = difference = skew = Fraction(0)
+    conserving = blocks = 0
+    for key in sorted(raw, key=canonical_order):
+        if key in paired:
+            continue
+        partner, sign = canonical_partner(key)
+        paired.add(partner)
+        if not key:
+            kept[key] = raw[key]
+            continue
+        if partner == key:
+            value = raw[key]
+            if abs(value) <= cutoff:
+                dropped += 1
+                removed += abs(Fraction(value))
+                difference += abs(Fraction(value))
+            else:
+                kept[key] = value
+        else:
+            g, g_bar = raw[key], raw.get(partner, 0.0)
+            skew = max(skew, abs(Fraction(g) - sign * Fraction(g_bar)))
+            exact, b = _signed_midpoint(g, g_bar, sign)
+            b_bar = sign * b
+            changed += (b, b_bar) != (g, g_bar)
+            symmetrization += abs(exact - Fraction(g)) + abs(sign * exact - Fraction(g_bar))
+            rounding += 2 * abs(Fraction(b) - exact)
+            if abs(b) <= cutoff:
+                dropped += 1
+                removed += 2 * abs(Fraction(b))
+                difference += abs(Fraction(g)) + abs(Fraction(g_bar))
+            else:
+                kept[key], kept[partner] = b, b_bar
+                difference += abs(Fraction(b) - Fraction(g)) + abs(Fraction(b_bar) - Fraction(g_bar))
+        if key in kept:
+            # A kept self-adjoint monomial or pair is one block of the table.
+            # With mode 2p + sigma, it conserves N_alpha and N_beta when each
+            # spin has as many creations (action 1) as annihilations.
+            blocks += 1
+            conserving += all(sum(2 * action - 1 for mode, action in key if mode % 2 == spin) == 0 for spin in (0, 1))
+    return kept, dict(modes=q, changed=changed, dropped=dropped, symmetrization=symmetrization, rounding=rounding,
+                      removed=removed, difference=difference, skew=skew, blocks=blocks, conserving=conserving)
+
+
 def chemistry_evolution_terms(data, evolution_coefficient_cutoff=0.0):
     """Return a Hermitian fermionic evolution generator B for `QFD` from the integrals of chemistry data, with its diagnostics.
 
@@ -45,7 +159,7 @@ def chemistry_evolution_terms(data, evolution_coefficient_cutoff=0.0):
     `QFD(initial_state=..., time_step=..., powers=..., evolution="fermionic_blocks",
     evolution_terms=terms, evolution_diagnostics=diagnostics)`. The target
     is `data.eigenproblem()`, and the reference can be, for example,
-    `ingest_occupation(data.reference_occupations, num_qubits=data.num_qubits)`.
+    `data.reference_state()`.
 
     The helper reads these inputs from `data`:
 
@@ -137,74 +251,20 @@ def chemistry_evolution_terms(data, evolution_coefficient_cutoff=0.0):
         >>> print(terms.basis.dimension, diagnostics.dropped_pairs, diagnostics.evolution_coefficient_cutoff)
         16 0 0.0
     """
-    from nwqlib.algorithms.gcim.chemistry import _spin_orbital_integrals
     from nwqlib.algorithms.gcim.pair_reducer import upward
     from nwqlib.operators import ingest_fermion
-    from nwqlib.subroutines.fermionic_pool import _normal_ordered_operator
 
     gamma = evolution_coefficient_cutoff
     if isinstance(gamma, bool) or not isinstance(gamma, (int, float)) or not isfinite(gamma) or gamma < 0:
         raise ValueError("evolution_coefficient_cutoff must be a finite number at least 0, in Hartree")
     gamma = float(gamma)
+    kept, table = hermitian_table(data, gamma)
     one, two = np.asarray(data.one_body_integrals), np.asarray(data.two_body_integrals)
-    constant = data.constant_energy
-    for name, array in (("one_body_integrals", one), ("two_body_integrals", two)):
-        if not np.isfinite(array).all() or np.iscomplexobj(array) and np.any(array.imag != 0):
-            raise ValueError(f"chemistry {name} must be real and finite for the QFD evolution generator")
-    if isinstance(constant, bool) or not isinstance(constant, (int, float)) or not isfinite(constant):
-        raise ValueError("chemistry constant_energy must be a finite real number")
-    one_spin, two_spin = _spin_orbital_integrals(one.real, two.real)
-    q, occupations = one_spin.shape[0], tuple(data.reference_occupations)
-    if data.num_qubits != q or len(occupations) != q:
-        raise ValueError(f"chemistry data with {one.shape[0]} spatial orbitals needs {q} interleaved spin modes and "
-                         f"occupations, not {data.num_qubits} qubits and {len(occupations)} occupations")
-
-    terms = [(float(constant), ())]
-    terms += [(float(one_spin[a, b].real), ((int(a), 1), (int(b), 0))) for a, b in np.argwhere(one_spin != 0)]
-    terms += [(0.5 * float(two_spin[a, b, c, d].real), ((int(a), 1), (int(b), 1), (int(c), 0), (int(d), 0)))
-              for a, b, c, d in np.argwhere(two_spin != 0)]
-    raw = {key: value.real for key, value in _normal_ordered_operator(terms, coefficient_cutoff=0).items()}
-
-    kept, paired = {}, set()
-    changed = dropped = 0
-    symmetrization = rounding = removed = difference = Fraction(0)
-    conserving = blocks = 0
-    for key in sorted(raw, key=canonical_order):
-        if key in paired:
-            continue
-        partner, sign = canonical_partner(key)
-        paired.add(partner)
-        if not key:
-            kept[key] = raw[key]
-            continue
-        if partner == key:
-            value = raw[key]
-            if abs(value) <= gamma:
-                dropped += 1
-                removed += abs(Fraction(value))
-                difference += abs(Fraction(value))
-            else:
-                kept[key] = value
-        else:
-            g, g_bar = raw[key], raw.get(partner, 0.0)
-            exact, b = _signed_midpoint(g, g_bar, sign)
-            b_bar = sign * b
-            changed += (b, b_bar) != (g, g_bar)
-            symmetrization += abs(exact - Fraction(g)) + abs(sign * exact - Fraction(g_bar))
-            rounding += 2 * abs(Fraction(b) - exact)
-            if abs(b) <= gamma:
-                dropped += 1
-                removed += 2 * abs(Fraction(b))
-                difference += abs(Fraction(g)) + abs(Fraction(g_bar))
-            else:
-                kept[key], kept[partner] = b, b_bar
-                difference += abs(Fraction(b) - Fraction(g)) + abs(Fraction(b_bar) - Fraction(g_bar))
-        if key in kept:
-            # A kept self-adjoint monomial or pair is one block of B. With
-            # mode 2p + sigma, it conserves N_alpha and N_beta when each spin
-            # has as many creations (action 1) as annihilations.
-            blocks += 1
-            conserving += all(sum(2 * action - 1 for mode, action in key if mode % 2 == spin) == 0 for spin in (0, 1))
+    q, occupations = table["modes"], tuple(data.reference_occupations)
+    changed, dropped = table["changed"], table["dropped"]
+    symmetrization, rounding = table["symmetrization"], table["rounding"]
+    removed, difference = table["removed"], table["difference"]
+    conserving, blocks = table["conserving"], table["blocks"]
 
     generator = ingest_fermion([(value, key) for key, value in kept.items()], num_modes=q)
     # c_B of fermionic_blocks, from the kept canonical table without a Pauli mapping.

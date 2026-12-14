@@ -37,17 +37,33 @@ def check_arguments(qhd, execution, shots, seed, limits, *, backend=None, execut
     refused before the first round, unless the caller only plans
     (``executed=False``, ``constrained.plan_augmented_lagrangian``).
 
+    A layer that runs its rounds also needs the built-in ``QHD`` class itself:
+    its result records hold the configuration in a ``QHD`` field, and resume
+    rebuilds it from the saved settings, so a subclass would be recorded as
+    the built-in class, or fail when the record is built after its rounds
+    have run. A subclass is therefore refused here, before any folder or
+    Run. Planning alone keeps the subclass.
+
     Returns:
-        ``(execution, limits)`` with those defaults applied.
+        ``(execution, shots, limits)`` with those defaults applied.
+
+    Raises:
+        TypeError: If a layer that runs its rounds receives a ``QHD`` subclass.
     """
     from nwqlib.algorithms.protocol import ApplicabilityError
     from nwqlib.execution import ExecutionLimits, with_paid_budgets
     from nwqlib.scientist import _check_shots
+    from .method import QHD
 
+    if executed and type(qhd) is not QHD:
+        raise TypeError(
+            "refine_box and solve_augmented_lagrangian record and resume their rounds with the built-in QHD, so "
+            f"they take a QHD instance, not {type(qhd).__name__}. Pass QHD with the same settings, or solve each "
+            "Plan of the subclass with nwqlib.solve, whose Run and Result save and reopen with that class")
     execution = "quantum" if execution is None else execution
     if execution not in ("quantum", "classical"):
         raise ValueError("execution must be 'quantum' or 'classical'")
-    _check_shots(shots)
+    shots = _check_shots(shots)
     if seed is not None and (type(seed) is not int or seed < 0):
         raise ValueError("seed must be a nonnegative integer or None")
     limits = ExecutionLimits() if limits is None else limits
@@ -56,7 +72,7 @@ def check_arguments(qhd, execution, shots, seed, limits, *, backend=None, execut
     if executed and qhd.init_prep == "none":
         raise ApplicabilityError("init_prep='none' plans a resource-only QHD construction, "
                                  "which no round can execute")
-    return execution, limits
+    return execution, shots, limits
 
 
 def plan_round(problem, qhd, execution, shots, child):

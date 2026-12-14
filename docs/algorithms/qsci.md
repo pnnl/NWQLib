@@ -2,7 +2,7 @@
 
 <a id="quantum-selected-configuration-interaction"></a>QSCI (quantum-selected configuration interaction) estimates the lowest energy of a fermionic Hamiltonian $H$ with fixed numbers of alpha and beta electrons. To compute the energy from molecular integrals, supply an `ActiveSpaceProblem`, a paired reference determinant and a total shot budget. You can also supply your own preparations or analyze existing occupation counts.
 
-QSCI uses occupation measurements to select a determinant basis for a classical energy calculation ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). NWQLib selects a core by the two-state energy gain of adaptive configuration interaction (ACI) ([Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5). By default it corrects the state over the measured determinant space and then tests additional products of alpha and beta occupation strings. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares both candidate rules with exact diagonalization.
+QSCI uses occupation measurements to select a determinant basis for a classical energy calculation ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). NWQLib selects a core by the two-state energy gain of adaptive configuration interaction (ACI) ([Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5). By default it corrects the state over the measured determinant space and then tests additional products of alpha and beta occupation strings. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares both candidate rules with exact diagonalization.
 
 For an exactly Hermitian $H$, the energy is a variational upper bound on the lowest eigenvalue of $H$ in the requested electron sector, in exact arithmetic, for the determinants that were selected. The nested eigensolver reads the lower triangle of the projected matrix, in the order of the determinant labels. For a [Problem](../glossary.md#problem) accepted with a positive `hermitian_tol` ([Write the Problem](#write-the-problem)), the bound therefore holds for the Hermitian operator that this triangle defines. The [measured-space correction](#measured-space-correction) uses the Hermitian part of its restriction to the search space it builds.
 
@@ -10,7 +10,7 @@ The counts decide which determinants are selected, so the shots give no confiden
 
 ## Ground energy from a Hamiltonian {#guided-ground-state}
 
-With `method=QSCI(reference=...)`, `solve` builds the states to measure and distributes `shots` across all settings. To inspect the terms, gates and shot allocation before measurement, use `plan(problem, method=QSCI(reference=...), shots=...)`. After measurement, the solver uses the observed occupations to select determinants for the ground-energy calculation. The input may contain a scalar, one-body terms $a_p^\dagger a_q$ and two-body terms $a_p^\dagger a_q^\dagger a_r a_s$, with the creation operators written first. The alpha and beta reference occupations must identify the same spatial orbitals. The default orbital optimization requires restricted spin orbitals. The [complete Aer example](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_ground_state.py) includes a five-spatial-orbital Hamiltonian with a pair excitation and spectator-dependent hopping. Substitute your own `ActiveSpaceProblem` and its occupied native mode indices in the same call. For energy units other than hartree, pass `hartree_in_unit` to `QSCI`, for example `hartree_in_unit=27.211386245981` for electronvolts.
+With `method=QSCI(reference=...)`, `solve` builds the states to measure and distributes `shots` across all settings. To inspect the terms, gates and shot allocation before measurement, use `plan(problem, method=QSCI(reference=...), shots=...)`. After measurement, the solver uses the observed occupations to select determinants for the ground-energy calculation. The input may contain a scalar, one-body terms $a_p^\dagger a_q$ and two-body terms $a_p^\dagger a_q^\dagger a_r a_s$, with the creation operators written first. The alpha and beta reference occupations must identify the same spatial orbitals. The default orbital optimization requires restricted spin orbitals. The [complete Aer example](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_ground_state.py) includes a five-spatial-orbital Hamiltonian with a pair excitation and spectator-dependent hopping. Substitute your own `ActiveSpaceProblem` and its occupied native mode indices in the same call. For energy units other than hartree, pass `hartree_in_unit` to `QSCI`, for example `hartree_in_unit=27.211386245981` for electronvolts.
 
 ```python
 from nwqlib import ActiveSpaceProblem, solve
@@ -29,7 +29,7 @@ print(result.eigenvalue, result.plan.problem.unit.symbol)
 print(result.pools.returned_shots, result.pools.sector_shots)
 ```
 
-Planning first relaxes the restricted determinant by rotating occupied into virtual orbitals. It diagonalizes the common spatial Fock matrix separately within the occupied and virtual subspaces. The resulting orbital energies supply the denominators of the first-order double-excitation amplitudes for both spins. Their spin-summed virtual density determines the final virtual orbitals. This last step requires a positive occupied–virtual Fock gap when both subspaces are nonempty. In `plan = result.plan`, `plan.problem` and `plan.method` describe the original inputs. The columns of `plan.reconstruction.spatial_rotation` express the measured spatial orbitals in the input basis. `plan.reconstruction.measurement_problem` gives the Hamiltonian in those orbitals, and `plan.reconstruction.guided_preparations` lists the generated preparations in measurement order. Pass this measured-basis Problem when reanalyzing `result.acquisition`.
+Planning first relaxes the restricted determinant by rotating occupied into virtual orbitals. It diagonalizes the common spatial Fock matrix separately within the occupied and virtual subspaces. The resulting orbital energies supply the denominators of the first-order double-excitation amplitudes for both spins. Their spin-summed virtual density determines the final virtual orbitals. This last step requires a positive occupied–virtual Fock gap when both subspaces are nonempty. In `plan = result.plan`, `plan.problem` and `plan.method` describe the original inputs. The columns of `plan.reconstruction.spatial_rotation` express the measured spatial orbitals in the input basis. `plan.reconstruction.measurement_problem` gives the Hamiltonian in those orbitals, and `plan.reconstruction.guided_preparations` lists the generated preparations in allocation order. Pass this measured-basis Problem when reanalyzing `result.acquisition`.
 
 For a sparse lattice Hamiltonian, rotating the site orbitals can turn an on-site interaction into many nonzero two-body terms, increasing the number of ladder strings in the classical analysis. Use `QSCI(reference=..., optimize_orbitals=False)` to measure in the supplied orbitals and preserve that sparsity.
 
@@ -48,7 +48,13 @@ Each window keeps two thirds of the occupied orbitals and two thirds of the virt
 
 For a single substitution $i\to a$, the edge weight is $\sum_D q_D |\langle D_i^a|H|D\rangle|^2$. The sum runs over double excitations $D$ in the group for which $i$ is occupied and $a$ is empty in both the reference and $D$. The population $q_D$ is the squared amplitude of $D$ in the lower eigenstate of the two-determinant Hamiltonian on the reference and $D$. Within one matching, let $S$ be the sum of the selected edge weights over both spins. The exchange on an edge of weight $w>0$ uses angle $2\arcsin\sqrt{w/(S+w)}$, so its transfer probability on a singly occupied pair is $w/(S+w)$. Each matching acts on a separate copy of the double-excitation state.
 
-For the guided measurement, `shots` is the budget across all four circuits in every group. The Plan uses up to 320 groups and at least one shot per circuit. At 400,000 shots each group receives 312, 313, 312 and 313 shots in table order. The measured determinants in the requested electron sector, their spin partners when the Hamiltonian passes the [exchange check](#candidate-rules-and-spin-partners), and the reference enter the [measured-space correction](#measured-space-correction). The core has at most 512 determinants. The corrected state can have support on every determinant in the measured space.
+For the guided measurement, `shots` is the budget across all four circuits in every group. The Plan uses up to 320 groups and at least one shot per circuit. At 400,000 shots each group receives 312, 313, 312 and 313 shots in table order.
+
+By default, QSCI adds the allocations of identical gate sequences and requests one histogram per distinct sequence. The gates, qubits and angles must agree in order. For example, when both matchings are empty, each group assigns 312 + 312 + 313 shots to the double excitations alone and 313 to the orbital window. Identical sequences in different groups combine too. For each setting in `plan.reconstruction.settings`, `setting.guided_shots` lists the index of each contributing preparation in `guided_preparations` and its allocated shots. The individual allocations have no separate counts.
+
+Combining independent shots from the same distribution preserves the distribution of the pooled counts. Each setting has its own seed, so the actual simulator samples can change with the grouping. On a device, conditions can change between submissions. Set `max_guided_shots` to cap the combined requests. For each gate sequence, QSCI fills requests up to that limit and uses one more for any remainder. For example, 384 and 128 shots with a limit of 128 give four requests of 128 shots each. A split allocation contributes to two entries of `settings`. The limit must fit the largest original allocation so that combining never increases the number of settings. Set `combine_guided=False` instead when you need an independent measurement of each original allocation. `QSCI.from_preparations` always measures each entry separately.
+
+The measured determinants in the requested electron sector, their spin partners when the Hamiltonian passes the [exchange check](#candidate-rules-and-spin-partners), and the reference enter the [measured-space correction](#measured-space-correction). The core has at most 512 determinants. The corrected state can have support on every determinant in the measured space.
 
 By default, QSCI uses the Hamiltonian to select up to 512 additional determinants from the spin strings allowed by the [candidate rule](#candidate-rules-and-spin-partners). A [final Ritz solve](#frontier-enrichment) combines them with the corrected state. Its energy is `result.eigenvalue`, and the energy before this step is `result.enrichment.measured_energy`. Pass `candidates="measured"` to stop after the measured-space correction.
 
@@ -111,6 +117,19 @@ print(product.origins.tolist(), product.returned_counts.tolist())
 
 The two measured alpha halves and the two measured beta halves form all four determinants of this sector, including the two with one electron on each site, which no shot showed. The energy is the exact ground energy of the dimer, $(U-\sqrt{U^2+16t^2})/2=1-\sqrt5$.
 
+The default `QSCI(reference=(0, 2))` combines the measured halves too, but its final solve uses a smaller trial space:
+
+```python
+default_result = QSCI(reference=(0, 2)).analyze_counts(problem, acquisition=result.acquisition)
+print(default_result.eigenvalue, default_result.determinants, default_result.enrichment.trial_dimension)
+```
+
+```text
+-0.7320508075688772 [5, 6, 9, 10] 3
+```
+
+It first corrects the state over the measured determinants 5 and 10. They do not couple, so the corrected state stays at the reference, label 5, with energy 2. It then adds the products 6 and 9 and solves with one coefficient for the corrected state and one for each added determinant. The trial space is therefore spanned by labels 5, 6 and 9, and its lowest energy is $(U-\sqrt{U^2+8t^2})/2=1-\sqrt3$. Label 10 stays among the returned determinants with coefficient 0, because this solve gives it no weight of its own ([Enrich the corrected state with spin strings](#frontier-enrichment)).
+
 `returned_counts` gives how often each determinant was measured, and `origins` adds one flag for each reason it was a candidate:
 
 | Flag | Reason |
@@ -153,6 +172,36 @@ When `shots` is given, the counts of the setting must add up to it. Outcomes wit
 
 `analyze_counts` runs one classical computation in a [Run](../glossary.md#run) of its own, with no circuit and no shots. Each call of `occupation_counts` gives the counts a new name, so the same numbers imported twice give two different [Plans](../glossary.md#plan). Passing one `OccupationCounts` object to several [Methods](../glossary.md#method) compares them on identical data.
 
+## Build the Problem from a molecule {#build-the-problem-from-a-molecule}
+
+`build_gcim_chemistry_problem` from `nwqlib.algorithms.gcim` runs one closed-shell RHF calculation with PySCF, which needs the `chemistry` extra (`pip install "nwqlib[chemistry]"`). Its result gives the QSCI Problem and the matching reference:
+
+```python
+from nwqlib import plan
+from nwqlib.algorithms.gcim import build_gcim_chemistry_problem
+
+data = build_gcim_chemistry_problem("H 0 0 0; H 0 0 0.74", basis="sto-3g", reference_methods=())
+h2_problem = data.active_space_problem()
+h2_method = data.qsci_method()
+h2_plan = plan(h2_problem, method=h2_method, shots=400, seed=7)
+print(h2_method.reference, h2_problem.n_alpha, h2_problem.n_beta, h2_problem.unit.symbol)
+print(h2_plan)
+```
+
+```text
+(0, 1) 1 1 Hartree
+Plan(method=QSCI, problem=ActiveSpaceProblem, output=Eigenvalue, execution=quantum, requested_shots=400, visits=2, shots_per_point=varies, experiments=2)
+Shots per point: the visits request from 100 to 300 shots
+QSCI from 2 measured preparations after combining 400 guided shot allocations. At most 4 candidate determinants, with dense projected dimension at most 4.
+Planning checked the Hamiltonian action and the reference projection. Further workspace depends on the occupations in the counts. The analysis checks max_bytes at the sizes it reaches. See plan.reconstruction.workspace_bytes for the worst-case ceiling on a checked allocation.
+```
+
+`active_space_problem()` writes $H$ from the stored spatial integrals, in hartree, with mode $2p$ for the alpha and mode $2p+1$ for the beta spin orbital of spatial orbital $p$. It normal-orders the terms, replaces each pair of adjoint coefficients by their midpoint, rounded once, and removes only exact zeros, so its `hermitian_tol` is 0. Its `assumptions` state the largest difference between adjoint coefficients before this step and the total change of the coefficients. `qsci_method()` sets `reference` to the occupied modes of the RHF determinant, here (0, 1), and passes its keyword arguments to `QSCI`. With `active_space=(n_electrons, n_orbitals)` the builder freezes the lowest doubly occupied orbitals and adds their energy to the constant of $H$.
+
+`h2_problem.orbital_basis` names the formula, basis, active space and an identifier computed from the exact bits of the geometry, the atomic-orbital order and the molecular-orbital coefficients, which together fix the orbitals. Another geometry therefore gets another name, and `analyze_counts` refuses counts measured at another geometry. A new build of the same geometry can also get another name, because the eigensolver can return another rotation of degenerate orbitals, and another version of PySCF, NumPy or LAPACK, another solver or another computer can change the last bits of the coefficients. To reanalyze counts, pass the measurement Problem saved with them, `plan.reconstruction.measurement_problem` of the saved Result or Run, instead of a Problem built again. This holds after moving to another computer or updating software, and for counts measured in orbitals that QSCI optimized, whose name in that Problem comes from the bits of the applied rotation.
+
+The same data gives `data.eigenproblem()` and `data.reference_state()` for [ADAPT, Lanczos and QFD](gcim.md#chemistry-inputs-and-reference-energies). The two Problems differ in their operators and their targets. `eigenproblem()` holds the Jordan–Wigner Pauli Hamiltonian, from which coefficient cutoffs can remove small terms that $H$ keeps, and its lowest eigenvalue is taken over all electron numbers. QSCI targets the lowest energy of $H$ with `n_alpha` alpha and `n_beta` beta electrons. For one operator the sector minimum lies at or above the minimum over all electron numbers, but the two operators can differ, so these two values need not be ordered. For an exactly Hermitian $H$ in exact arithmetic, a QSCI energy is an upper bound on the sector minimum of $H$ and equals it only when the trial space of the final solve contains a ground state of the sector. With the default enrichment that space can be smaller than the span of the returned determinants, as the [two-site example](#measure-a-state-and-select-determinants) shows.
+
 ## Write the Problem {#write-the-problem}
 
 `ActiveSpaceProblem` holds $H$ as an ordered fermionic operator from `ingest_fermion`, the modes of each spin and the electron numbers. A determinant with occupied modes $p_1<p_2<\dots<p_N$ of $H$ is
@@ -177,7 +226,7 @@ The module `nwqlib.algorithms.qsci.integrals` reads integrals into the rows that
 | --- | --- |
 | `xacc_rows(text, num_modes=...)` | Rows of an XACC operator text, `(real,imag)` followed by mode operators with `p^` for creation, in written order |
 | `integral_arrays(rows, num_modes=...)` | Dense `(c0, h, w)` of rows that hold only a scalar, $a_p^\dagger a_q$ and $a_p^\dagger a_q^\dagger a_r a_s$ strings |
-| `rotate_integrals(h, w, u)` | Coefficients in the orbitals $b_i^\dagger=\sum_p U_{pi}a_p^\dagger$, that is $U^\dagger hU$ and the two creation factors conjugated, with the largest entry of $\lvert U^\dagger U-I\rvert$. Pass `block_diag(U, U)` for spin orbitals |
+| `rotate_integrals(h, w, u)` | Coefficients in the orbitals $b_i^\dagger=\sum_p U_{pi}a_p^\dagger$, that is $U^\dagger hU$ and the two creation factors conjugated, with the largest entry of $\lvert U^\dagger U-I\rvert$. To apply one spatial rotation $U$ to both spins, pass `block_diag(U, U)` when all alpha modes precede all beta modes, and `np.kron(U, np.eye(2))` when they alternate, alpha mode $2p$ and beta mode $2p+1$ as in `active_space_problem()` |
 | `integral_rows(c0, h, w)` | Rows of dense arrays: the scalar, then the nonzero one-body and two-body entries |
 | `read_uhf_fcidump(path)` and `uhf_rows(integrals)` | An unrestricted FCIDUMP with interleaved spin orbitals, read into alpha modes $0,\dots,n-1$ and beta modes $n,\dots,2n-1$. Orbital-energy records `e i 0 0 0` are skipped, because they are not terms of the Hamiltonian |
 
@@ -185,7 +234,39 @@ Rotate $H$ into the basis in which the counts were measured, given as a fixed ma
 
 ## Prepare the states to measure {#prepare-the-states-to-measure}
 
-Use `QSCI.from_preparations(preparations, reference=...)` to measure states in the orbitals of your supplied Hamiltonian. With this Method, `shots` in `plan` or `solve` is the number per setting. Each acts on one qubit per mode of $H$, with qubit $k$ holding mode $k$ and $|1\rangle$ for occupied. It has no measurement, which QSCI adds. A preparation can be a Qiskit circuit, another input that `StateData` accepts, or a `LogicalPreparation` that lists its gates. A state listed twice is measured twice as two settings. The resource estimate reports the gates of a `LogicalPreparation` exactly, before compilation, and it reports as unavailable the operations of a circuit that it cannot count.
+Use `QSCI.from_preparations(preparations, reference=...)` to measure states in the orbitals of your supplied Hamiltonian. With this Method, `shots` in `plan` or `solve` is the number per setting. Each preparation acts on one qubit per mode of $H$, with $|1\rangle$ for occupied, and has no measurement, which QSCI adds. A preparation can be a Qiskit circuit or another input that `StateData` accepts, whose qubit $k$ holds mode $k$ of $H$. It can also be a `LogicalPreparation` that lists its gates on determinant bits, numbered by spin as in the [determinant labels](#measure-a-state-and-select-determinants), with bit $i$ for alpha orbital $i$ of `alpha_modes` and bit $m+i$ for beta orbital $i$ of `beta_modes`, where $m$ is the number of alpha orbitals. QSCI places each bit on the qubit of its mode. A state listed twice is measured twice as two settings. The resource estimate reports the gates of a `LogicalPreparation` exactly, before compilation, and it reports as unavailable the operations of a circuit that it cannot count.
+
+The two numberings agree only when `alpha_modes` lists the first $m$ modes in order and `beta_modes` the rest. The H₂ Problem of [Build the Problem from a molecule](#build-the-problem-from-a-molecule) alternates them, alpha mode $2p$ and beta mode $2p+1$ for spatial orbital $p$, so both electrons in spatial orbital 1 are qubits 2 and 3 of a circuit and bits 1 and 3 of a `LogicalPreparation`:
+
+| Spin orbital of H₂ | Mode of $H$ and qubit of a circuit | Bit of a `LogicalPreparation` |
+| --- | --- | --- |
+| alpha, spatial orbital 0 | 0 | 0 |
+| beta, spatial orbital 0 | 1 | 2 |
+| alpha, spatial orbital 1 | 2 | 1 |
+| beta, spatial orbital 1 | 3 | 3 |
+
+```python
+from qiskit import QuantumCircuit
+from nwqlib import solve
+from nwqlib.algorithms import QSCI
+from nwqlib.algorithms.qsci import LogicalPreparation
+
+# h2_problem and h2_method come from Build the Problem from a molecule.
+circuit_pair = QuantumCircuit(4)
+circuit_pair.x([2, 3])  # alpha mode 2 and beta mode 3
+logical_pair = LogicalPreparation(label="orbital_1_pair", operations=(("x", (1,), None), ("x", (3,), None)))
+pair_results = [solve(h2_problem, method=QSCI.from_preparations((preparation,), reference=h2_method.reference),
+                      shots=8, seed=7) for preparation in (circuit_pair, logical_pair)]
+for pair_result in pair_results:
+    print(pair_result.pools.sector_shots, pair_result.eigenvalue)
+```
+
+```text
+8 -1.1372838344885012
+8 -1.1372838344885012
+```
+
+All 8 shots of both preparations have one alpha and one beta electron. With the bits 2 and 3, a `LogicalPreparation` would prepare two beta electrons instead, none of its shots would lie in that sector, and the energy would be that of the reference alone, −1.116759 Ha. Check `result.pools.sector_shots` when the energy of supplied preparations is not lower than that of the reference.
 
 ### Groups of double excitations {#double-excitation-groups}
 
@@ -259,7 +340,7 @@ print(window.logical_counts)
 
 `ref` is the reference label, here two alpha and two beta electrons in orbitals 0 and 1, and `phase` holds one angle per spatial orbital, used only for orbitals in both windows. A `LogicalPreparation` with these operations can be supplied alongside a group to `QSCI.from_preparations`.
 
-The file [`examples/qsci_design.py`](https://github.com/pnnl/NWQLib/blob/develop/examples/qsci_design.py) of the NWQLib repository reads a design kept in a file, with the rotation that defines the measured orbitals and optionally excitation groups. Copy that file next to your script or notebook and import it as `qsci_design`. It needs NWQLib, and building the circuits needs the `aer` extra. It provides these functions:
+The file [`examples/qsci_design.py`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_design.py) of the NWQLib repository reads a design kept in a file, with the rotation that defines the measured orbitals and optionally excitation groups. Copy that file next to your script or notebook and import it as `qsci_design`. It needs NWQLib, and building the circuits needs the `aer` extra. It provides these functions:
 
 - `load_design(path)` reads a design stored as a JSON object with the keys of the example's `design` dictionary, the key `spatial_rotation` and optionally `groups`. `spatial_rotation` is the matrix $U$ with $b_i^\dagger=\sum_pU_{pi}a_p^\dagger$, which gives the measured orbitals in terms of the orbitals of your integrals. The file's docstring lists every key.
 - `rotated_problem(c0, h, w, design, orbital_basis=...)` takes spin-orbital integrals with the alpha modes first, such as those of `integral_arrays`, rotates them into the design's orbitals and returns the `ActiveSpaceProblem`. It refuses a matrix $U$ that is not orthogonal.
@@ -471,7 +552,9 @@ A Hamiltonian whose terms cancel to zero is accepted. It has no string to apply,
 
 `result.save(path)` stores the counts with the Result, and its basis, coefficients and per-determinant arrays once as NPY files beside the JSON record. `load_result(path)` reopens them without selecting or diagonalizing again. A Run of measured preparations saves its counts with its observations, and `load_run` continues it as for any Method ([Continue an interrupted run](../run_archives.md)). `result.acquisition` of a reopened Result gives the same counts, ready for `analyze_counts` with another rule.
 
-`run_counts(run)` returns the counts of a quantum QSCI Run once each of its settings has returned, with or without a Result, for example after `submit` or `run.wait` raised `ResourceLimitError` at a size that the analysis reached:
+The Run records the selected determinants and their coefficients and then calls the Method's `analyze` once. A subclass of `QSCI` can therefore publish a Result class of its own, such as one that keeps only the eigenvalue or a `QSCIResult` with added fields. Name that class in `result_type`, and let the subclass's `analyze` build and return an instance of it, for example from the fields of the `QSCIResult` that `super().analyze(...)` returns ([Optional hooks](../algorithm_protocol.md#optional-hooks)). To reopen the Run or load the saved Result, pass the subclass, as in `nwqlib.load_run(path, method=MyQSCI)` and `nwqlib.load_result(path, method=MyQSCI)`. A Result derived from `QSCIResult` also prints and gives its determinants and coefficients.
+
+`run_counts(run)` exports one collected counts table per setting of a quantum QSCI Run, even when the analysis failed before it could produce a Result. For example, `submit` or `run.wait` can raise `ResourceLimitError` at a size that depends on the measured counts.
 
 ```python
 import nwqlib
@@ -491,9 +574,11 @@ OccupationCounts(1 settings, 2 outcomes, 100 shots, orbital_basis='two-site Hubb
 ['run', 'attempt', 'job', 'chunk', 'prepared', 'target', 'requested_shots']
 ```
 
-Each setting records where its counts came from: the Run, the attempt, the job, the position of the counts among the job's results (`chunk`), the [preparation record](../glossary.md#preparation-record) of the circuit, the target and the requested shots. The settings are listed in the order of the Plan, whichever order their counts were collected in. `analyze_counts` of a Method with a larger `max_bytes` or another rule then analyzes them without a new measurement. `run_counts` refuses a Run in which a setting has not returned exactly one set of counts.
+For each setting the counts include the Run, the attempt, the job, the position of the counts among the job's results (`chunk`), the [preparation record](../glossary.md#preparation-record) of the circuit, the target and the requested shots. The settings are listed in the order of the Plan, whichever order their counts were collected in. `analyze_counts` of a Method with a larger `max_bytes` or another rule then analyzes them without a new measurement. `run_counts` needs one count table per setting in `run.observations`.
 
-The counts of one Run, from `run_counts` or `result.acquisition`, carry the name of that Run, so the same Method and seed give the same Plan for them each time. For an analysis of existing counts, construct `QSCI(reference=..., ...)` with the desired selection and solver options. No preparation circuits are required.
+If a table is missing, `run_counts` lists the completed attempts for that setting. If several measurements match an unassigned setting, `run_counts` asks you to choose even if you collected only one. Select the completed measurement with `run.collect(run.completed_observation(attempt), primary=True)` and export the counts again. Once a measurement is assigned, the Run keeps that choice. [Choosing a measurement](../run_archives.md#settings-submitted-directly) and exporting the counts submit no jobs.
+
+The counts of one Run, from `run_counts` or `result.acquisition`, carry a name made of that Run's ID and the attempt and chunk of each setting's table. Exporting the same tables again, also after reopening the Run, gives the same name, so the same Method and seed give the same Plan for them each time. If a setting was measured twice and you then choose its other table with `primary=True`, the exported counts get another name and their analysis another Plan, and each Result belongs only to the Plan of its own counts. For an analysis of existing counts, construct `QSCI(reference=..., ...)` with the desired selection and solver options. No preparation circuits are required.
 
 ## A run on IBM hardware {#a-run-on-ibm-hardware}
 

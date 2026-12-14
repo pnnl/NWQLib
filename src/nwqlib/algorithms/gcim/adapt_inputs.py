@@ -11,18 +11,13 @@ from nwqlib.operators.inputs import (
     OperatorInput, ingest_pauli, pauli_table, _distinct_pauli_input, _matvec_requirements,
 )
 from nwqlib.operators.access import _check_bytes, _check_products
-from nwqlib.operators._fermion import mapping_requirements
 from nwqlib.operators._pauli import PauliTerms, combine_terms
 from nwqlib.subroutines.fermionic_pool import (
     FermionicGenerator,
-    enumerate_spin_adapted_gsd_pool,
-    enumerate_uccsd_sd_pool,
-    enumerate_qeb_sd_pool,
-    enumerate_ceo_ovp_pool,
+    _Pool, _spin_adapted_pool, _uccsd_pool, _qeb_pool, _ceo_pool,
     _snapshot_generator,
     _generator_reference,
     _ladder_expansion_terms,
-    _reference_pool_size,
 )
 from .adapt_actions import build_action_tables
 from .adapt_records import AdaptPoolMember, AdaptSymmetry, PROCESSING_SOURCE
@@ -777,47 +772,11 @@ def commutator_table(h, generators, *, cutoff, max_bytes, max_products):
     return CommutatorTable(q, keys, offsets, rows, coefficients), tuple(removed_masses)
 
 
-def _pool_enumeration_requirements(candidates, num_qubits):
-    """Return ``(bytes, work)`` for enumerating ``candidates`` built-in pool members on ``num_qubits`` qubits.
-
-    Every built-in member has at most 12 normal-ordered ladder strings of at
-    most four operators and at most 48 Pauli rows after equal labels are
-    summed. A triplet double
-    of Zheng et al., arXiv:2312.07691v3, Eq. (E3), on four distinct orbitals
-    reaches both. Its six base terms and their adjoints are 12 strings on six
-    distinct four-mode sets, and the Jordan-Wigner image of the
-    anti-Hermitian pair on one set has 8 Pauli rows.
-
-    Bytes. The enumerated pool stays in memory while each member is checked,
-    so each candidate is counted at the size of the largest member, ``q + 64``
-    per Pauli row, ``48 + 48 * 4 = 240`` per four-operator string, and 206
-    for the family name and index tuples
-    (64 plus the at most 14 characters of a built-in family name, and 16
-    per index of at most four spatial and four spin-orbital indices). The
-    mapping arrays of the one member being built, the byte term of
-    ``mapping_requirements`` for its 12 strings, are added once.
-
-    Work. Per candidate, the work term of ``mapping_requirements`` for 12
-    four-operator strings with label output, the formula whose byte term
-    ``_ladder_expansion_terms`` checks for each member, and 168 comparisons
-    for normal ordering. A spin-adapted candidate is normal-ordered twice,
-    in ``_skip_zero_base`` and in ``_generator``, with at most 84
-    comparisons each time. The count depends only on the order pattern of
-    the spatial indices, and every pattern of four indices occurs with four
-    spatial orbitals, so an exhaustive count over four spatial orbitals gives
-    the maximum.
-    """
-    q = num_qubits
-    _, mapping_bytes, mapping_work = mapping_requirements((4,) * 12, num_modes=q, labels=True)
-    member_bytes = 48 * (q + 64) + 12 * 240 + 206
-    return candidates * member_bytes + mapping_bytes, candidates * (mapping_work + 168)
-
-
-def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, original_dimension, cutoff):
+def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, original_dimension, cutoff, scale):
     """Check the finite generator pool and choose the Hamiltonian and commutator terms to measure.
 
-    A named pool is enumerated only after its candidate count passes the byte
-    and product limits. Every generator is projected onto its anti-Hermitian
+    A named pool checks each ladder mapping against the work so far and
+    the memory held by earlier generators. Every generator is projected onto its anti-Hermitian
     part within ``symmetry_tol`` and must agree with its stored
     fermion terms. A Hamiltonian with Pauli access, which every quantum plan
     has, must have exactly real Pauli coefficients. ``cutoff`` is the
@@ -839,7 +798,7 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
     with an identity offset of H. The solve adds c back.
 
     Returns:
-        The ``AdaptInputs`` bound to the Plan.
+        The Plan's ``AdaptInputs`` and whether it needs quantum measurements.
     """
     q = reference.basis.dimension.bit_length() - 1
     # hamiltonian_action_work counts the full-state action, which reads each
@@ -849,7 +808,6 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
                                  f"Pauli masks, and this input has {q}. No ADAPT option changes this width")
     pool = method.pool
     growth = method.basis_growth
-    # Bound built-in pool enumeration before expanding orbital-index combinations.
     if isinstance(pool, str):
         n = method.n_spatial_orbitals
         if type(n) is not int or n < 1 or 2 * n != q:
@@ -857,28 +815,17 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
                 "built-in pool needs n_spatial_orbitals matching the interleaved width"
             )
         families = {
-            "spin_adapted_sd": enumerate_spin_adapted_gsd_pool,
-            "uccsd_sd": enumerate_uccsd_sd_pool,
-            "qeb_sd": enumerate_qeb_sd_pool,
-            "ceo_ovp": enumerate_ceo_ovp_pool,
+            "spin_adapted_sd": _spin_adapted_pool,
+            "uccsd_sd": _uccsd_pool,
+            "qeb_sd": _qeb_pool,
+            "ceo_ovp": _ceo_pool,
         }
         if pool not in families:
             raise ValueError("unknown built-in ADAPT pool")
         if pool != "spin_adapted_sd" and reference.reference.representation != "occupation":
             raise ValueError("reference-dependent pool requires an occupation preparation")
-        # Candidate members: at most P singles and P(P + 1) doubles for the
-        # P = n(n+1)/2 spatial pairs of the spin-adapted pool, whose
-        # enumeration skips members that vanish. An occupied-virtual pool has
-        # an exact member count fixed by the reference occupation.
-        if pool == "spin_adapted_sd":
-            pairs = n * (n + 1) // 2
-            candidates = pairs + pairs * (pairs + 1)
-        else:
-            candidates = _reference_pool_size(pool, reference._physical)
-        required_bytes, required_work = _pool_enumeration_requirements(candidates, q)
-        _check_bytes(required_bytes, method.max_bytes, "ADAPT pool enumeration")
-        _check_products(required_work, method.max_products)
-        pool = families[pool](n if pool == "spin_adapted_sd" else reference._physical)
+        pool = families[pool](n if pool == "spin_adapted_sd" else reference._physical,
+                              _Pool(method.max_bytes, method.max_products))
     if type(pool) is not tuple or not pool:
         raise ValueError("ADAPT needs a nonempty finite pool")
     generators = []
@@ -1019,7 +966,7 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
             offset_free_requirements=offset,
         )
         build_action_tables(inputs, q, max_bytes=method.max_bytes, max_products=method.max_products)
-        return inputs
+        return inputs, False
     raw = hamiltonian.pauli_terms().labels(max_bytes=method.max_bytes)
     rows, evidence = _project_terms(raw, antihermitian=False, tolerance=0.0, qubits=q)
     identity = "I" * q
@@ -1044,7 +991,19 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
             symmetry,
         )
         build_action_tables(inputs, q, max_bytes=method.max_bytes, max_products=method.max_products)
-        return inputs
+        return inputs, False
+    # Default growth measures nothing if the cutoff leaves only a scalar.
+    # Bounded growth can still measure overlaps unless H was originally
+    # scalar or the basis is limited to the reference. For a nonempty pool
+    # the planning bound exceeds one exactly when max_basis_size does.
+    acquires = (any(p != identity for p, _ in rows)
+                or scale != 0 and growth is not None and growth.max_basis_size > 1)
+    if method.sampling is not None and acquires:
+        if shots is None:
+            raise ValueError("ADAPT.sampling needs positive shots= for the queries that grow the basis")
+        if method.acquisition.matrix_measurement == "termwise":
+            raise ValueError("ADAPT.sampling needs grouped measurements. Use the default "
+                             "PencilAcquisition(matrix_measurement='grouped')")
     # Form [H,A_i] from the selected Hamiltonian and record dropped coefficient
     # mass separately from the generator symmetry corrections.
     # d/dtheta <exp(theta A)psi|H|exp(theta A)psi> at theta = 0 is
@@ -1073,7 +1032,7 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
             work,
             symmetry,
             commutators=commutators,
-        )
+        ), acquires
 
     # Group qubit-wise commuting labels so sampled queries share a valid basis.
     # This is the greedy QWC grouping, not the pool-commutator partitioning of
@@ -1104,4 +1063,4 @@ def prepare_adapt_inputs(hamiltonian, reference, method, *, execution, shots, or
         work,
         symmetry,
         commutators=commutators,
-    )
+    ), acquires

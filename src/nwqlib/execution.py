@@ -34,7 +34,6 @@ if TYPE_CHECKING:
     from nwqlib._prepared_execution import PreparedHandle, Run, prepare_experiment, submit_experiment, submit_detached, refresh_submissions
     from nwqlib._remote_preparation import refresh_preparation
 
-TimeScope = Literal["selected_acquisition", "acquisition_overhead", "native_call_wall"]
 
 __all__ = ["ExecutionMode"]
 
@@ -1880,41 +1879,19 @@ class ObservationView(Record):
 
 
 class TimingObservation(Record):
-    """A measured duration in seconds for one time scope, or a lower bound on it.
+    """Elapsed wall time of a synchronous backend call or classical computation.
 
-    The caller supplies one as `AttemptTiming.timing` to compare with a
-    forecast. A Run records one in the `timing` field of the event (in
-    `run.data.trace.events`) of each synchronous backend call or classical
-    computation, an exact duration with scope `"native_call_wall"`. The
-    record is independent of whether the event succeeded and of whether
-    its output is valid.
+    A failed call can have a duration even when it returned no result.
 
     Attributes:
-        scope: What the seconds cover, one of the scopes of
-            [`TimeModel`][nwqlib.backends.profiles.TimeModel]:
-            `"selected_acquisition"`, `"acquisition_overhead"` or
-            `"native_call_wall"`.
-        seconds: Nonnegative duration in seconds.
-        censoring: Default `"exact"`, an observed duration, possibly the time
-            until a failure. `"right_censored"` is a lower bound for a target
-            that was still running at the cutoff. It is never an exact
-            residual or a coverage claim.
-        source: `Source` of the measurement.
-        reason: Default `None`. Required for `"right_censored"`: the reason
-            for the cutoff.
+        scope: `"native_call_wall"` for the interval around the call.
+        seconds: Nonnegative elapsed time in seconds.
+        source: Source of the measurement.
     """
 
-    scope: TimeScope
+    scope: Literal["native_call_wall"]
     seconds: Nonnegative
-    censoring: Literal["exact", "right_censored"] = "exact"
     source: Source
-    reason: Text | None = None
-
-    @model_validator(mode="after")
-    def _censoring(self):
-        if self.censoring == "right_censored" and self.reason is None:
-            raise ValueError("right-censored time requires its continuing target/cutoff reason")
-        return self
 
 
 class ExecutionLimits(Record):
@@ -2075,6 +2052,41 @@ class LimitAmendment(Record):
     pending_output_bytes: Count
 
 
+class ContainerChange(Record):
+    """One change of the IBM Batch or Session that a Run's later jobs join, with the Run's counts just before it.
+
+    `Run.change_container` records one in `run.container_changes` for each
+    call that names another container, and no other code makes one. The
+    Run's backend configuration keeps its original `container_id`. A job
+    joins the container in effect when it is sent, so the first `jobs`
+    entries of the trace's `submissions` went to `old_container_id` or to
+    an earlier container, and the later ones to `container_id` until the
+    next change. The fields below are read-only.
+
+    Attributes:
+        sequence: Position in the Run's history of changes, from 1.
+        recorded_at: Time-zone-aware wall-clock time of the change. It is a
+            timestamp, not a measure of elapsed time.
+        old_container_id: ID of the Batch or Session in effect before the
+            change.
+        container_id: ID of the Batch or Session that later jobs join.
+        jobs: Circuit submissions recorded before the change, including
+            uncertain ones.
+        circuit_attempts: Circuit execution attempts so far, including
+            reserved and uncertain ones.
+        raw_shots: Shots requested explicitly so far.
+    """
+
+    schema_version: Literal[1] = 1
+    sequence: PositiveInt
+    recorded_at: AwareDatetime
+    old_container_id: Text
+    container_id: Text
+    jobs: Count
+    circuit_attempts: Count
+    raw_shots: Count
+
+
 class ConsumptionEvent(Record):
     """One acquisition attempt of a Run and the work counted for it, recorded apart from its scientific result.
 
@@ -2100,13 +2112,13 @@ class ConsumptionEvent(Record):
     order, which binds the complete collection. provider_managed_sampling
     marks an unknown sampling cost behind a provider estimate. In that case
     shots counts zero explicitly prescribed raw shots, without claiming zero
-    physical sampling or a bound on the provider's spending. assessment_id is
-    bound before the backend work starts. timing measures its named scope,
+    physical sampling or a bound on the provider's spending.
+    timing measures its named scope,
     separately from the started and finished timestamps and from the
     scientific output.
     """
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     attempt: Text
     execution: Literal["quantum_circuit", "host_kernel"] = "quantum_circuit"
     prepared_id: ContentID
@@ -2122,7 +2134,6 @@ class ConsumptionEvent(Record):
     host_invocations: Count = 0
     host_work: Count = 0
     data_bytes_reserved: Count = 0
-    assessment_id: ContentID | None = None
     timing: TimingObservation | None = None
     checkpoint_sequence: PositiveInt | None = None
     artifacts_reserved: Count = 0
@@ -2327,14 +2338,16 @@ class ExecutionTrace(Record):
     so a Result built from it accounts for all the work of the Run, not only
     the measurements it uses.
 
-    `local_prepared_ids` names the successful preparations made in this Run.
-    A saved preparation that this Run uses may instead come from another
-    Run that is allowed to use it. Using such a preparation counts as
-    execution work, not as a new local preparation.
+    `local_prepared_ids` names the successful preparations made in this Run,
+    in the order they were saved. A Run submits only its own preparations.
 
     `limits` and `limit_amendments` are the limits and their history when
-    the trace was taken, so increasing the Run's limits later does not
-    change an earlier Result. The fields below are read-only.
+    the trace was taken, `container_changes` the changes of the IBM Batch
+    or Session, and `cancel_requested` and `termination_reason` the
+    cancellation and early end recorded by then. Increasing the Run's
+    limits, changing its container or cancelling it later therefore does
+    not change an earlier Result, also when the Result is reopened from the
+    Run. The fields below are read-only.
 
     `synthesis_work`. Each distinct matrix counts once while the Run object
     is open, and again when a reopened Run synthesizes it again. A
@@ -2386,9 +2399,12 @@ class ExecutionTrace(Record):
         limit_amendments: Every increase of the limits so far
             ([`LimitAmendment`][nwqlib.execution.LimitAmendment] records), in
             order.
+        container_changes: Every change of the IBM Batch or Session so far
+            ([`ContainerChange`][nwqlib.execution.ContainerChange] records),
+            in order. Empty when the container never changed.
     """
 
-    schema_version: Literal[4] = 4
+    schema_version: Literal[5] = 5
     run_id: Text
     plan_id: ContentID
     preparations: Count
@@ -2407,6 +2423,7 @@ class ExecutionTrace(Record):
     termination_reason: Text | None = None
     limits: ExecutionLimits | None = None
     limit_amendments: tuple[LimitAmendment, ...] = ()
+    container_changes: tuple[ContainerChange, ...] = ()
     _acquisitions: dict = PrivateAttr(default_factory=dict)
 
     @property
@@ -2485,10 +2502,8 @@ class RunFailed(RuntimeError):
     names the original attempt of a recovery error, whose record and counted
     work are in `trace` and `exposure`.
 
-    The message names each of these. For a recovery error, it also tells you
-    to inspect the saved data or cancel the Run, and to start a new Run to
-    execute the Plan again, because nothing is resubmitted in this Run and
-    the attempt stays uncertain and counted.
+    The attempt stays counted. When `can_refresh` is true the original
+    request can be checked again. Its outcome remains unknown.
 
     Attributes:
         stage: `"prepare"`, `"execute"` or `"recovery"`.
@@ -2505,9 +2520,11 @@ class RunFailed(RuntimeError):
             the counted work by outcome.
         attempt: The attempt's identifier for a recovery error, otherwise
             `None`.
+        can_refresh: Whether the Run can look for the original outcome again.
+            This does not guarantee that the result will become available.
     """
 
-    def __init__(self, *, stage, status, locator, failure, directory, trace, exposure, attempt=None):
+    def __init__(self, *, stage, status, locator, failure, directory, trace, exposure, attempt=None, can_refresh=False):
         # Keep the recovery coordinates and build one message naming each of
         # them. ``exposure`` is copied into read-only mappings, so a caller
         # cannot edit the snapshot it inspects. A recovery error adds the
@@ -2518,6 +2535,7 @@ class RunFailed(RuntimeError):
         self.stage, self.status = stage, status
         self.locator, self.failure = locator, failure
         self.attempt = attempt
+        self.can_refresh = can_refresh
         self.directory, self.trace = directory, trace
         self.exposure = MappingProxyType({
             name: MappingProxyType(dict(values)) for name, values in exposure.items()
@@ -2526,6 +2544,9 @@ class RunFailed(RuntimeError):
         cause = "" if failure is None else f": {failure}"
         recovery = "" if directory is None else f"; original run is saved at {directory}"
         unavailable = (
+            f". No result yet for original attempt {attempt}. Check the same submission again with "
+            "refresh_submissions(run=run). Nothing is resubmitted."
+            if stage == "recovery" and can_refresh else
             f"; cannot recover the outcome of original attempt {attempt}. "
             "Inspect the saved evidence or cancel this Run. "
             "To execute the Plan again, start a new Run. "
@@ -2540,7 +2561,7 @@ __all__ += [
     "RegisterMap", "LogicalPreparationReceipt", "NativeDepth", "TemplateBinding", "PreparedArtifact", "PauliValue", "CountBin", "ProbabilityArrays",
     "PayloadRef", "CountsSampling", "EstimateValue", "ReducedValues",
     "Histogram", "ObservationChunk", "ObservationView", "ConsumptionEvent", "ExecutionTrace", "TimingObservation", "ExecutionLimits", "LimitAmendment",
-    "JobLocator", "SubmissionItem", "SubmissionRecord", "RunFailed",
+    "ContainerChange", "JobLocator", "SubmissionItem", "SubmissionRecord", "RunFailed",
     "ScalarValue", "KernelApplication", "VerificationReceipt",
     "Run", "PreparedHandle", "PendingPreparation", "prepare_experiment", "refresh_preparation",
     "submit_experiment", "submit_detached", "refresh_submissions",

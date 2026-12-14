@@ -190,9 +190,14 @@ def save(plan, files):
     )
 
 
-def load(saved, files):
-    """Reopen saved generator data and bind the saved query construction without rerunning selection."""
-    from .adapt import ADAPT, CompilerPlans
+def load(method_type, saved, files):
+    """Reopen saved generator data and bind the saved query construction without rerunning selection.
+
+    The Method is rebuilt as ``method_type``, the ADAPT class or subclass
+    that the caller passed to ``load_run`` or ``load_result`` and that the
+    saved class name matched.
+    """
+    from .adapt import CompilerPlans
 
     if saved.get("format") != "adapt/10":
         raise unsupported_archive_format("ADAPT archive", saved.get("format"), "adapt/10")
@@ -209,7 +214,7 @@ def load(saved, files):
         )
     )
     fields["initial_state"] = files.read_state(saved["initial"])
-    method = ADAPT(**fields)
+    method = method_type(**fields)
     rec = AdaptReconstruction.model_validate(saved["plan"]["reconstruction"])
     plan = files.read_plan(
         saved["plan"],
@@ -333,9 +338,9 @@ def load_context(data, files):
 
     Chain keys return as tuples so cache lookups match live keys. The Run or
     the Result holds the observations, and the context stores none. A reopened
-    Run rebuilds the observation index from its own chunks
-    (``ADAPT._load_live_run_context``), and a Result keeps them in its
-    RunData.
+    Run rebuilds the observation index from the attempts of the ADAPT
+    iteration when it resumes (``adapt_acquisition.drive_adapt``). A
+    Result keeps the observations in its RunData.
     Saved compiler plans return as ``(pool index, kind, active modes,
     occupation blocks)`` entries, which the ADAPT iteration of the reopened
     Run takes into its Plan's map (``adapt_acquisition.drive_adapt``)

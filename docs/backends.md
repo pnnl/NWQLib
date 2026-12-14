@@ -10,8 +10,8 @@ A backend is where NWQLib runs the circuits of a [`Plan`](glossary.md#plan): a l
 | Noisy counts | [Aer](aer.md) with a noise model, `AerBackend.from_noise_model(noise)`. Install `nwqlib[aer]` | A noise model applies to sampled counts only. |
 | Larger simulation, on one machine or with MPI or a GPU | [NWQ-Sim](nwqsim.md), `NWQSimBackend`. Install `nwqlib[qiskit]` | CPU/SV runners built from a revision that [Qualified NWQ-Sim revisions](nwqsim.md#qualified-nwq-sim-revisions) lists as qualified or checked are supported, and a local run can be continued after the Python process exits. CPU/SV also supports [trajectory readout](#trajectory-readout) of Pauli values, probabilities and reductions by registered reducers in one evolution. Its trajectory readout has been checked with a built runner on macOS arm64 only. |
 | NWQ-Sim on an HPC cluster | [Slurm](slurm.md), `NWQSimSlurmBackend`. For installation and a first job, use the [Perlmutter quickstart](slurm.md#perlmutter-quickstart). | Live runs on NERSC Perlmutter. See the [site guide](slurm.md#what-has-been-checked) for the NWQ-Sim targets and workloads checked. |
-| IBM quantum hardware | [IBM Runtime](ibm.md), `IBMRuntimeBackend`. Install `nwqlib[ibm]` | All 13 IBM-supported built-in [Methods](glossary.md#method) completed a small problem on an IBM QPU, covering both Sampler and Estimator, and each saved [Run](glossary.md#run) and [Result](glossary.md#result) reopened in a new process. Follow the [IBM hardware notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ibm_hardware_run.ipynb) or see the [results for all 13 Methods](ibm.md#runs-on-ibm-hardware). |
-| Sample counts on IonQ Quantum Cloud | [IonQ](ionq.md), `IonQBackend`. Install `nwqlib[ionq]` | [All 13 built-in Methods](ionq.md#what-has-been-checked) ran on the hosted simulator with the Forte 1 noise model. Follow the [IonQ simulator notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ionq_emulator_run.ipynb) to repeat a measurement with your own account. |
+| IBM quantum hardware | [IBM Runtime](ibm.md), `IBMRuntimeBackend`. Install `nwqlib[ibm]` | All 13 IBM-supported built-in [Methods](glossary.md#method) completed a small problem on an IBM QPU, covering both Sampler and Estimator, and each saved [Run](glossary.md#run) and [Result](glossary.md#result) reopened in a new process. Follow the [IBM hardware notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ibm_hardware_run.ipynb) or see the [results for all 13 Methods](ibm.md#runs-on-ibm-hardware). |
+| Sample counts on IonQ Quantum Cloud | [IonQ](ionq.md), `IonQBackend`. Install `nwqlib[ionq]` | [All 13 built-in Methods](ionq.md#what-has-been-checked) ran on the hosted simulator with the Forte 1 noise model. Follow the [IonQ simulator notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ionq_emulator_run.ipynb) to repeat a measurement with your own account. |
 | Quantinuum H2 | [Quantinuum Nexus](nexus.md), `NexusBackend`. Install `nwqlib[nexus]`. | Upload, compilation, execution and result recovery have been exercised on H2-1LE for [all 13 built-in Methods](nexus.md#what-has-been-checked). The H2 QPU requires separate validation. |
 | An OpenQASM file for another tool | [Export OpenQASM](qasm-streaming.md), `export_qasm` or `write_qasm3_file`. Install `nwqlib[qiskit]` for `export_qasm` | Writes text only. Nothing is executed. |
 
@@ -62,7 +62,7 @@ with nwqlib.load_run("provider-run", backend=backend) as run:
     print(result.value)
 ```
 
-For a provider, `submit` returns the run when the method next has to wait for a job. `run.result` is `None` while the job is pending. `run.wait(timeout=...)` checks the provider until the Result is ready and raises `TimeoutError` when the timeout passes, leaving the run available for a later `wait()` or `resume()`. `run.resume()` refreshes each pending job once and returns. [Run on a backend](prepared_execution.md) covers the limits of a run, and [Continue an interrupted run](run_archives.md) covers saved folders.
+For a provider, `submit` returns the run when the method next has to wait for a job. `run.result` is `None` while the job is pending. `run.wait(timeout=...)` checks the provider until the Result is ready and raises `TimeoutError` when the timeout passes, leaving the run available for a later `wait()` or `resume()`. `run.resume()` makes one pass over pending jobs. A job that cannot be read does not keep the other jobs from being read and saved, and the pass then raises that job's error without submitting new work. [Run on a backend](prepared_execution.md) covers the limits of a run, and [Continue an interrupted run](run_archives.md) covers saved folders.
 
 ## What every backend does
 
@@ -91,8 +91,7 @@ The record's `probability_window_exclusions` lists the operations and conditions
 | Aer | No transpiler level | Only with a noise model whose gate basis omits `UnitaryGate`, outside control-flow blocks. Otherwise Aer applies the matrix directly | Derived for qiskit-aer 0.18.0, 0.18.2 and 0.18.4, see [Aer](aer.md#readout-and-population) |
 | NWQ-Sim and Slurm | 0 | At levels 0 and 1 | Derived for CPU/SV. At a level other than 0, `state_error()` gives no bound, see [NWQ-Sim](nwqsim.md#optimization-level) |
 | IBM Runtime | 1 | At levels 0 and 1, outside control-flow blocks | None, so `state_error()` gives no bound at any level |
-| IonQ, QIS gates | 0 | At levels 0 and 1 | None, so `state_error()` gives no bound at any level |
-| IonQ, native gates | 0, the only accepted level | No Qiskit translation | None, so `state_error()` gives no bound |
+| IonQ | 0 | At levels 0 and 1 | None, so `state_error()` gives no bound at any level |
 | Nexus | 1, of the Nexus compile job | Always, before the local translation to `u`/`cx` at level 0 | None, so `state_error()` gives no bound at any level |
 
 ### Trajectory readout
@@ -124,7 +123,7 @@ Interrupted submissions follow these rules on every provider:
 
 - NWQLib sends each job request once and never resubmits it, also after an error or a lost acknowledgement. The IBM SDK's own safe retries of single HTTP requests are described on the [IBM Runtime](ibm.md#retries-and-cancellation) page.
 - If the provider's acknowledgement (the job ID) is lost, the submission stays [uncertain](glossary.md#uncertain) and its circuits and shots stay counted against the run's limits. The next refresh looks for the job by the label written at submission, listed below. Without a unique match the submission stays uncertain. IBM and Nexus raise an error on multiple matches. Slurm leaves the lookup unresolved.
-- A refresh reads the original job, saves each completed item once and keeps earlier items when a later item fails.
+- A refresh reads the original job and skips results already saved. If the backend returns valid items together with an error, the Run saves those items before raising the error.
 - Cancellation is one request to the original job, followed by a read of that job. Only later provider status confirms the cancellation, and the submitted work stays counted. A cancellation request that fails does not stop the read, and it is sent again by a later call until the job is recorded as ended. A cancellation request interrupted while being sent is not sent again ([Cancel, close and handle failures](prepared_execution.md#cancel-close-and-handle-failures)).
 
 | Backend | Label that identifies a submission |
@@ -156,7 +155,7 @@ The rules that each backend connection implements are listed in [Backend adapter
 | Estimator fields `evs`, `stds` and `ensemble_standard_error`, kept as reported, with `stds` as `standard_error` when ZNE is known to be off | [IBM Estimator input and output guide](https://quantum.cloud.ibm.com/docs/en/guides/estimator-input-output). The `Source` of the uncertainty records the installed qiskit-ibm-runtime and qiskit-mitigation versions | URL recorded in the `Source` of the uncertainty | `backends.ibm_runtime.IBMRuntimeBackend._estimate_result` |
 | Qualified [native two-qubit depth](ibm.md#native-two-qubit-depth) of IBM counts, with dynamical decoupling and twirling off | Client-side `SamplerOptions` of qiskit-ibm-runtime, read for the defaults of the three options that change the submitted circuit, which preparation writes as an explicit `false` | comments in the code | `backends.ibm_runtime.IBMRuntimeBackend._options`, `backends.inspection.inspect_native_depth` |
 
-The surface-code patch, syndrome-cycle, logical-error-rate and magic-state factory models are listed under [Models and sources](fault-tolerant-resources.md#models-and-sources). The state-memory and linear time models are listed under [Finite time models](profiles.md#finite-time-models).
+The surface-code patch, syndrome-cycle, logical-error-rate and magic-state factory models are listed under [Models and sources](fault-tolerant-resources.md#models-and-sources).
 
 ## References
 

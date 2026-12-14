@@ -437,7 +437,7 @@ class PowerSelection:
 
 
 def select_powers(*, target, base, tau, labels, coefficients, identity, pruned_mass, powers,
-                  backend, config, route):
+                  backend, config, route, original_dimension=None):
     """Count the commutators of the kept terms once and choose every power construction once.
 
     ``route`` is ``trajectory`` (the exact static quantum trajectory),
@@ -519,7 +519,7 @@ def select_powers(*, target, base, tau, labels, coefficients, identity, pruned_m
         reference = (target if base is None else base).manifest.reference
         for exponent in exponents:
             dense[exponent] = _dense_block(target, reference, matrix, tau, exponent, config,
-                                           squares=squares)
+                                           squares=squares, original_dimension=original_dimension)
             blocks.append(dense[exponent])
         for power in powers:
             key = gaps.get(power) if route == "trajectory" else abs(power)
@@ -854,8 +854,8 @@ def _step_block(target, terms, step_time, evaluation, config, *, angle_per_step)
     )
 
 
-def _dense_block(target, reference, matrix, tau, exponent, config, *, squares):
-    """Return the controlled dense block of one nonnegative exponent k of the base.
+def _dense_power_requirements(dimension, exponent, *, tau, squares, original_dimension):
+    """Return the work and bytes for the controlled dense block of one nonnegative exponent k of the base.
 
     Work counts D**3 units per product of two D-square matrices, the unit of
     _linalg_laws. For a unitary the per-exponent upper bound is
@@ -864,7 +864,8 @@ def _dense_block(target, reference, matrix, tau, exponent, config, *, squares):
     more squares than an independent construction. For a Hamiltonian,
     V*exp(-i*E*tau*k)*V^dagger is one product, and the eigendecomposition it
     reads is computed by whichever block is constructed first, so every
-    block counts _linalg_laws.hermitian_eigensystem_work as well.
+    block counts _linalg_laws.hermitian_eigensystem_work on the original
+    block as well. Only the matrix product and synthesis need the padded dimension.
     Bytes: for a Hamiltonian an allowance of six D x D complex128 arrays
     (96*D**2). For a unitary the 96*D**2 allowance does not cover the
     persistent square cache, and the sufficient replacement is
@@ -877,7 +878,6 @@ def _dense_block(target, reference, matrix, tau, exponent, config, *, squares):
     checked on its own. Comparing the reported Plan total with a limit would
     be a separate policy (docs/algorithms/qpe.md).
     """
-    dimension = target.manifest.basis.dimension
     width = dimension.bit_length() - 1
     synthesis_work, working_bytes, kept_bytes = controlled_synthesis_size(width + 1)
     if tau is None:
@@ -885,17 +885,27 @@ def _dense_block(target, reference, matrix, tau, exponent, config, *, squares):
         size = ((96 + 16 * squares) * dimension**2 + working_bytes + kept_bytes
                 + 256 * (squares + 1) + 65536)
     else:
-        matrix_work = hermitian_eigensystem_work(dimension) + dimension**3
+        matrix_work = hermitian_eigensystem_work(original_dimension or dimension) + dimension**3
         size = 96 * dimension**2 + working_bytes + kept_bytes
     work = matrix_work + 8 * dimension**2 + synthesis_work
-    config._admit(work, size)
+    return work, size
+
+
+def _dense_block(target, reference, matrix, tau, exponent, config, *, squares, original_dimension):
+    """Declare the dense block. A zero-step RWPE template checks its cost on direct use."""
+    dimension = target.manifest.basis.dimension
+    width = dimension.bit_length() - 1
+    work, size = _dense_power_requirements(dimension, exponent, tau=tau, squares=squares,
+                                           original_dimension=original_dimension)
+    if config.estimator != "rwpe" or config.max_steps:
+        config._admit(work, size)
     return _make(
         _power_name(exponent),
         "dense_power",
         basis=target.manifest.basis,
         constructor=construct_dense_power,
         reference=reference,
-        payload=(matrix, tau, exponent),
+        payload=(matrix, tau, exponent, original_dimension),
         width=width + 1,
         cost_parameters=(("power", exponent if type(exponent) is int else Float64(value=exponent)),)
         + (() if tau is None else (("tau", Float64(value=tau)),)),
@@ -1129,7 +1139,7 @@ def construct_dense_power(block, arguments, method_context):
     from nwqlib.subroutines.qiskit_compat import controlled
     from .method import _new_context, _eigensystem
 
-    matrix, tau, power = block._payload
+    matrix, tau, power, dimension = block._payload
     if tau is None:
         context = method_context(_new_context)
         key = block.record.semantics.input
@@ -1140,7 +1150,7 @@ def construct_dense_power(block, arguments, method_context):
         (eigenvalues, eigenvectors), _ = _eigensystem(
             block.record.semantics.input,
             matrix,
-            kind="hamiltonian",
+            kind="hamiltonian", dimension=dimension,
             context=method_context(_new_context),
         )
         unitary = (eigenvectors * np.exp(-1j * eigenvalues * tau * power)) @ eigenvectors.conj().T

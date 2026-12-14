@@ -39,37 +39,21 @@ class _ConstructorContext:
     reports that data's identity with ``report_evidence``. The construction's
     ``LogicalCircuit.evidence`` lists the identities in report order, and a
     Run's preparation record keeps them, so analysis can name the data that
-    produced each observation. Such data counts as evidence once a
-    preparation record that names it is committed, and the live context is
-    then only an index of it. ``committed`` gives the constructor what the
-    Run committed, so a constructor that finds no entry in the index reads
-    the committed data again instead of computing different data.
+    produced each observation. The Run saves the Method context alongside
+    the preparation and restores it when the Run reopens.
     """
 
-    __slots__ = ("_get", "owner", "copied_work", "_commits", "evidence", "_committed")
+    __slots__ = ("_get", "owner", "copied_work", "_commits", "evidence")
 
-    def __init__(self, get, commits=None, committed=None):
+    def __init__(self, get, commits=None):
         self._get = get
         self.owner = object()
         self.copied_work = 0
         self._commits = commits
         self.evidence = []
-        self._committed = committed
 
     def __call__(self, factory, **options):
         return self._get(factory, **options)
-
-    def committed(self):
-        """Return ``(saved, files, evidence)``, the Method data and evidence as the Run last committed them.
-
-        ``saved`` is the Method context as the Method's ``save_run_context``
-        wrote it to the Run's folder at the last commit, and ``files`` reads
-        the files it names. Both are None for a Run without a folder and for
-        a standalone construction. ``evidence`` holds the identities that
-        the Run's committed preparation records name (``report_evidence``),
-        empty for a standalone construction.
-        """
-        return (None, None, frozenset()) if self._committed is None else self._committed()
 
     def report_copies(self, count, commit, withdraw):
         """Add ``count`` copied instructions to this construction's work and register ``commit`` and ``withdraw``."""
@@ -536,7 +520,7 @@ def _count_definition(construction, *, blocks, admission=None, definition=None):
 
 def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization_cache=None,
                   method_context=None, record_synthesis=None, definition=None, templates=None,
-                  receipt_commits=None, committed=None, max_bytes=None, admission=None, counted=None):
+                  receipt_commits=None, max_bytes=None, admission=None, counted=None):
     """Build the LogicalCircuit of a selected Program, optionally reusing a live Run's definition caches and method context.
 
     ``definition`` names the Program definition to lower, the Program's root by
@@ -563,8 +547,7 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     It also passes a list as ``receipt_commits``, which collects the
     ``(commit, withdraw)`` callbacks of copies that constructors report,
     for the Run to call when the preparation record is saved or when the
-    preparation ends without one, and its ``_committed_method_data`` as
-    ``committed`` (``_ConstructorContext.committed``). The Run passes no ``max_bytes``, so its
+    preparation ends without one. The Run passes no ``max_bytes``, so its
     lowerings are checked against the physical memory here, after its own
     check against the Method's limit (``_admit_circuit_memory``). A Run's preparation
     also passes ``admission``, the ready ``_Admission`` of this
@@ -647,7 +630,7 @@ def _lower_qiskit(construction, *, blocks, definition_cache=None, specialization
     if method_context is None:
         method_context = _local_method_context()
     else:
-        method_context = _ConstructorContext(method_context, receipt_commits, committed)
+        method_context = _ConstructorContext(method_context, receipt_commits)
 
     def admit_control(base, name):
         """Check, before they start, the memory of the exact syntheses that controlling ``base`` makes and of Qiskit's control of them, and record their work.

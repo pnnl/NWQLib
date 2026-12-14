@@ -41,7 +41,6 @@ Result and proposition numbers are stable identifiers, cited in the documentatio
 | --- | --- |
 | **Expectation estimation** ([Section 2](#2-expectation-estimation-and-binary-inference)) | |
 | [Proposition 1. Simultaneous sampling bounds for a weighted expectation](#r1) | A confidence radius for every setting mean at once, with probability at least $1-\delta$, the resulting bound on the weighted expectation, an equal shot count for an absolute tolerance $\epsilon$, and a time-uniform version |
-| [Proposition 2. Affine readout correction with shared calibration](#r2) | For a stationary affine readout channel, the corrected mean and its gradient, the vertex rule for a confidence rectangle, and the variance when terms share calibration |
 | **Phase and energy estimation** ([Section 3](#3-phase-and-energy-estimation)) | |
 | [Result 3. The QCELS scalar objective](#r3) | The quantum complex exponential least-squares (QCELS) objective with its amplitude eliminated. The accuracy theorems of [Ding and Lin (2023)](https://arxiv.org/abs/2211.11973v2), which include target-overlap assumptions, do not automatically describe NWQLib's finite grid and bracket search |
 | [Result 4. Fourier estimators and their target populations](#r4) | The grid crossing of statistical phase estimation (SPE) and the Fourier peak of randomized Fourier estimation (RFE), as implemented. The SPE grid has more decision points than the binary search of [Wan et al. (2022)](https://arxiv.org/abs/2110.12071v2), so their failure allocation must change before their coverage theorem applies. An RFE peak of a mixed spectral measure need not identify the lowest energy |
@@ -173,23 +172,6 @@ r_{j,n}=\sqrt{\frac{2\log(2F n(n+1)/\delta)}{n}}.
 ```
 
 This time-uniform radius permits stopping at a data-dependent sample count under the fixed-target conditional-mean premise. It does not permit choosing a favorable subset of observations. The extension consists of the family and time composition, not a sharper concentration inequality.
-
-<a id="r2"></a>
-### Proposition 2. Affine readout correction with shared calibration
-
-**Origin: Derived in NWQLib. Evidence: proved conditional on a stationary affine channel.**
-
-Suppose an observed binary mean satisfies $z=a\mu+b$. Calibration at true means $+1$ and $-1$ gives means $z_0,z_1$. If $d=z_0-z_1\ne0$, then
-
-```math
-a=d/2,\qquad b=(z_0+z_1)/2,\qquad \mu=\frac{2z-z_0-z_1}{d},\qquad \nabla\mu=\left(\frac2d,-\frac{1+\mu}{d},\frac{\mu-1}{d}\right).
-```
-
-For a joint rectangular confidence set in $(z,z_0,z_1)$, if the denominator has constant nonzero sign throughout the rectangle, the extreme corrected means occur at its vertices. Its image can then be intersected with the physical parameter interval $[-1,1]$. If several science terms share calibration, their coefficient-weighted derivatives with respect to each shared calibration mean must be summed before squaring in a first-order variance.
-
-**Proof.** Solving the two calibration equations gives $a,b$, and differentiating the rational expression gives the displayed Jacobian. Holding two coordinates fixed leaves a ratio of affine functions of the remaining coordinate. Its derivative has constant sign or is identically zero as long as the denominator does not vanish. Its extrema are therefore at endpoints. Applying this argument successively to the three coordinates proves the vertex rule.
-
-A weighted output $Y=\sum_jc_j\mu_j$ has differential $dY=\sum_s g_s\,dz_s$, where $g_s$ is the sum of the coefficient-weighted derivatives of all terms that use the sampled mean $z_s$. Hence its linearized variance is $g^T\Sigma g$. Replacing this quadratic form by a sum of per-term variances would omit cross terms created by shared calibration. The variance is a delta-method approximation, whereas rectangle propagation is a finite conditional coverage statement. The channel's stationarity and its transfer from the calibration to the science measurements remain physical premises.
 
 ## 3. Phase and energy estimation
 
@@ -2791,7 +2773,6 @@ The Label column gives the origin of each result:
 | Result and statement | Label | Code | Repository test or other evidence | Contribution |
 | --- | --- | --- | --- | --- |
 | [1. Weighted and time-uniform sampling](#r1) | I | `src/nwqlib/algorithms/expectation.py::ExpectationMethod.sampling_shots`, `src/nwqlib/evidence/binary.py::infer_binary` | `tests/test_expectation_inference.py`, fixed-time eligibility and family intervals | Standard inequality composed across settings, time, and physical scale |
-| [2. Shared readout calibration](#r2) | D | `src/nwqlib/evidence/binary.py::correct_binary`, `src/nwqlib/evidence/statistics.py::linear_variance` | `tests/test_expectation_inference.py`, affine-channel and shared-data cases | Useful combination of exact interval geometry and covariance accounting |
 | [3. QCELS](#r3) | R | `src/nwqlib/algorithms/qpe/numerical.py::qcels` | `tests/test_qpe_workflow.py`, `tests/test_qpe_correction.py` | Standard objective with explicit finite-search scope |
 | [4. SPE and RFE](#r4) | R | `src/nwqlib/algorithms/qpe/numerical.py::spe`, `src/nwqlib/algorithms/qpe/numerical.py::rfe` | `tests/test_qpe_domain_evidence.py`, `tests/test_qpe_correction.py` | Standard estimators with sign and target qualifications |
 | [5. RWPE](#r5) | R | `src/nwqlib/algorithms/qpe/numerical.py::rwpe_update`, `src/nwqlib/algorithms/qpe/numerical.py::rwpe_scale` | `tests/test_qpe_campaigns.py` | Standard Gaussian moment update |

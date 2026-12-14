@@ -1,74 +1,65 @@
-"""Actual public forecast arithmetic, source association and expansion bounds."""
+"""Resource estimates of complete Plans and individual queries."""
 
 
-import pytest
+def test_adapt_query_cost_and_whole_run_estimate():
+    """Each sampled query uses eight shots. The outcomes determine how many queries run."""
+    from nwqlib import Eigenproblem, estimate, plan, prepare
+    from nwqlib.algorithms import ADAPT
+    from nwqlib.core.records import Rational
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.resources import estimate as fold
+    from nwqlib.resources.records import GATES
 
-from _profile_fixtures import stored_inputs
-from nwqlib import estimate
-from nwqlib.algorithms.expectation import ExpectationMethod
-from nwqlib.backends.assessment import PlanEstimate, estimate_plan
-
-
-def test_public_estimate_preserves_hand_forecast_without_native_work(monkeypatch):
-    plan, _, profile, allocation, context, _, at = stored_inputs(calibrated=True)
-    import nwqlib.backends.assessment as owner
-
-    calls = []
-
-    def now(value):
-        calls.append(value)
-        return at if value is None else value
-
-    monkeypatch.setattr(owner, "_assessment_time", now)
-    result = estimate(plan, profile=profile, allocation=allocation, context=context)
-    assert calls.count(None) == 1
-    assert result.plan_id == plan.content_id
-    assert result.allocation == allocation and result.profile == profile
-    (assessment,) = result.assessments
-    (prediction,) = assessment.predictions
-    assert prediction.seconds.value == 4.5  # 1 invocation + 2 exact + 3 * .5 gates.
-    assert (prediction.lower_seconds.value, prediction.upper_seconds.value) == (4.25, 5.0)
-    assert assessment.point.runtime_options_id is None
-    assert assessment.applicability.status == assessment.accuracy.status == "unknown"
-    assert assessment.point.assessed_at == result.assessed_at == at
-
-    def forbidden(*args, **kwargs):
-        raise AssertionError("loading a forecast must not fold or evaluate its model")
-
-    monkeypatch.setattr(owner, "estimate", forbidden)
-    monkeypatch.setattr(owner, "_predict_time", forbidden)
-    loaded = PlanEstimate.model_validate_json(result.model_dump_json())
-    loaded.validate_plan(plan)
-    assert loaded.assessments == result.assessments
-    with pytest.raises(ValueError, match="another selected Plan"):
-        loaded.validate_plan(plan.revise(assumptions=plan.assumptions + ("different selection",)))
-
-
-def test_selected_sampling_criterion_is_preserved_without_claiming_total_accuracy():
-    from nwqlib import Accuracy, plan as select_plan
-    from nwqlib.backends import assess
-
-    original, _, profile, allocation, _, _, at = stored_inputs()
-    sampling = Accuracy(absolute_tolerance=0.5, component="sampling", confidence=0.9)
-    plan = select_plan(original.problem, method=ExpectationMethod(), accuracy=sampling, seed=7)
-    plan_id, shots = plan.content_id, plan.shots
-    default = estimate_plan(plan, profile=profile, allocation=allocation, assessed_at=at)
-    assert all(
-        a.criterion == sampling and a.error.accuracy.confidence == 0.9 for a in default.assessments
+    adaptive = plan(
+        Eigenproblem(A=ingest_pauli((("Z", 1.0),), num_qubits=1)),
+        method=ADAPT(
+            initial_state=[1.0, 1.0],
+            pool=(ingest_pauli((("Y", 1j),), num_qubits=1),),
+            max_iterations=1,
+        ),
+        shots=8,
+        seed=7,
     )
-    assert all(a.error.remaining == ("sampling",) for a in default.assessments)
-    total = Accuracy(absolute_tolerance=0.5, confidence=0.8)
-    changed = assess(
-        plan,
-        plan.resolve(plan.experiments[0].name),
-        profile=profile,
-        allocation=allocation,
-        assessed_at=at,
-        accuracy=total,
-    )
-    assert changed.criterion == total
-    assert {"sampling", "native_preparation", "physical_model"} <= set(changed.error.remaining)
-    assert changed.error.status == "INCONCLUSIVE"
-    assert (
-        plan.content_id == plan_id and plan.shots == shots and plan.selection_accuracy == sampling
-    )
+    problem, method = adaptive.problem, adaptive.method
+    reason = method.query_catalog_reason()
+    routes = {
+        "sampled": (adaptive, {"exact_evaluations"}),
+        "exact": (plan(problem, method=method, seed=7), {"shots"}),
+        "classical": (plan(problem, method=method, execution="classical", seed=7),
+                      {*GATES, "calls", "measurements", "resets", "settings", "unique_settings",
+                       "preparation_components", "shots", "exact_evaluations"}),
+    }
+    for route, (selected_plan, zeros) in routes.items():
+        workload, own = estimate(selected_plan), fold(selected_plan.construction)
+        assert reason in workload.assumptions and reason not in own.assumptions
+        for quantity in workload.quantities:
+            fact = quantity.fact
+            if quantity.metric == "statevector_bytes":
+                assert quantity.interpretation == "unavailable"
+            elif quantity.location is not None:
+                twin = own.quantity(quantity.metric, location=quantity.location)
+                assert quantity.population == fact.scope.domain
+                assert "declared footprint" in quantity.population and "whole-workload" not in quantity.population
+                assert (fact.availability, fact.value, fact.symbol, fact.evidence, quantity.interpretation,
+                        quantity.required_schedule) == (twin.fact.availability, twin.fact.value, twin.fact.symbol,
+                                                        twin.fact.evidence, twin.interpretation,
+                                                        twin.required_schedule)
+            elif quantity.metric in zeros:
+                assert fact.value == Rational(numerator=0, denominator=1) and quantity.interpretation == "exact"
+            else:
+                assert fact.availability == "unknown" and fact.reason == reason
+        if route == "classical":
+            continue
+        width = workload.quantity("logical_width", location="logical_device")
+        assert width.fact.availability == "symbolic"
+        assert width.required_schedule == ("serial_acquisitions" if route == "sampled" else None)
+        # One prepared query is a fully bound point. Its own construction
+        # requests one setting of eight shots, or one exact evaluation, and
+        # keeps the gate counts that no law gives unavailable.
+        with prepare(selected_plan, progress=False).run as run:
+            (receipt,) = run.data.receipts
+        point = fold(receipt.realization.selected_construction(selected_plan))
+        metric, requested = ("shots", 8) if route == "sampled" else ("exact_evaluations", 1)
+        assert point.quantity("settings").fact.value == Rational(numerator=1, denominator=1)
+        assert point.quantity(metric).fact.value == Rational(numerator=requested, denominator=1)
+        assert point.quantity("cx").fact.availability == "unknown" and reason not in point.assumptions

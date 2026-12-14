@@ -1,6 +1,6 @@
 # IonQ
 
-<a id="ionq-execution"></a>`IonQBackend` returns raw sampled counts from IonQ Quantum Cloud. Install `nwqlib[ionq]` to submit circuits. The [Forte 1 simulator notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ionq_emulator_run.ipynb) starts with a recorded two-qubit measurement and shows how to repeat it for free with a direct IonQ account. For the simulator configuration, see [Simulate with a noise model](#simulate-with-a-noise-model).
+<a id="ionq-execution"></a>`IonQBackend` returns raw sampled counts from IonQ Quantum Cloud. Install `nwqlib[ionq]` to submit circuits. The [Forte 1 simulator notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ionq_emulator_run.ipynb) starts with a recorded two-qubit measurement and shows how to repeat it for free with a direct IonQ account. For the simulator configuration, see [Simulate with a noise model](#simulate-with-a-noise-model).
 
 For a physical QPU, choose a `qpu.*` device explicitly. Running a job there uses your account's QPU allocation. Construct the connection below, then follow [Run on any backend](backends.md#run-on-any-backend).
 
@@ -9,7 +9,6 @@ from nwqlib.backends.ionq import IonQBackend
 
 backend = IonQBackend(
     device="qpu.forte-1",
-    gateset="qis",
     max_input_bytes=1_000_000,
     max_response_bytes=1_000_000,
 )
@@ -26,6 +25,8 @@ Before any conversion or request, the backend rejects:
 - a noise model with a `qpu.*` device
 - shot counts outside 1 to 1,000,000
 
+Lanczos with `SensitivitySampling` and FixedGCIM, QFD and the final stages of ADAPT-GCiM with `PencilSampling` measure each setting of a pilot and a main stage as one circuit. The IonQ range is 1 to 1,000,000 shots per circuit. Before the first pilot circuit, the Run refuses a Plan whose main stage needs more shots than its settings can hold, since no allocation could fit them. ADAPT-GCiM checks the selected basis when growth ends. With no groups, growth can stop at the reference without any final measurements. The pilot results decide the shots of each main setting, which are checked against this range before any main circuit is prepared.
+
 ## Simulate with a noise model
 
 IonQ's hosted simulator can apply the noise model of an IonQ system, such as Forte 1. Select it with `device="simulator"` and `noise_model`:
@@ -34,7 +35,6 @@ IonQ's hosted simulator can apply the noise model of an IonQ system, such as For
 backend = IonQBackend(
     device="simulator",
     noise_model="forte-1",
-    gateset="qis",
     max_input_bytes=1_000_000,
     max_response_bytes=1_000_000,
 )
@@ -48,14 +48,11 @@ A new Run normally submits each setting as its own job. To group settings into o
 
 ## Credentials
 
-Set `NWQLIB_IONQ_API_KEY` only when you execute or retrieve a job. Credentials are not saved in the configuration, the preparation record or the run folder.
+Set `NWQLIB_IONQ_API_KEY` only when you execute or retrieve a job. Preparing circuits and reading saved data need no key. A submission without it fails before the run records a job or counts its shots, so the run has nothing to recover and can submit after the variable is set. Credentials are not saved in the configuration, the preparation record or the run folder.
 
 ## Circuits and gates
 
-The backend converts circuits with the public `qiskit_ionq.helpers.qiskit_circ_to_ionq_circ` converter.
-
-- **QIS gates** (`gateset="qis"`): Qiskit's public transpiler translates the circuit to Rx, Ry, Rz and CX at `optimization_level`, 0 by default, under the [rules shared by all backends](backends.md#optimization-level). Rotations stay in radians.
-- **Native gates** (`gateset="native"`): the circuit is converted without Qiskit translation, and only level 0 is accepted. The qiskit-ionq native gates in the circuit reach the converter with their parameters, in turns, unchanged.
+Qiskit's public transpiler translates each circuit to Rx, Ry, Rz and CX at `optimization_level`, 0 by default, under the [rules shared by all backends](backends.md#optimization-level). The public `qiskit_ionq.helpers.qiskit_circ_to_ionq_circ` converter then writes IonQ's QIS gate list, with rotations in radians.
 
 This conversion to IonQ's flat gate list requires final measurements and keeps the classical bit that each measured qubit writes. Unmeasured classical bits stay zero. The conversion does not offer OpenQASM 3, mid-circuit measurement, reset or control flow.
 
@@ -69,7 +66,7 @@ To continue later, close the run, then reopen its folder with `nwqlib.load_run(d
 
 The lower-level function `submit_detached` of `nwqlib.execution` takes a tuple of prepared circuits (`PreparedHandle` objects) of a run saved to a folder. Each circuit comes from `prepare_experiment(plan.resolve(name), run=run)` on a `Run(plan, backend=backend, directory=...)` of `nwqlib.execution`, where `name` names a setting of the `Plan`. `submit_detached` submits the circuits of the tuple as one job when their requested shots are equal. The call is `submit_detached((handle,), run=run)`.
 
-In a `Plan` whose settings are fixed in advance, `run.resume()` and `run.wait()` then read that job, also on the Run reopened with `nwqlib.load_run`, and take each of its circuits as the measurement of its setting. They submit only the settings that have no measurement. A setting submitted twice before `resume` has taken one of its measurements stops `resume` before any new submission, and both measurements stay readable. [Settings submitted directly](run_archives.md#settings-submitted-directly) describes later repeats too.
+In a `Plan` whose settings are fixed in advance, `run.resume()` and `run.wait()` then read that job, also on the Run reopened with `nwqlib.load_run`, and take each of its circuits as the measurement of its setting. They submit only the settings that have no measurement. If you submitted the same setting twice, choose one measurement with `run.collect(chunk, primary=True)` before continuing. Both measurements stay readable. [Settings submitted directly](run_archives.md#settings-submitted-directly) describes later repeats too.
 
 A batch holds at most 5,000 circuits and 150,000 gates in total, the multi-circuit limits of the [create-job reference](https://docs.ionq.com/api-reference/v0.4/jobs/create-job). NWQLib counts one gate per entry of a circuit's IonQ gate list and applies the same 150,000-gate total to a single-circuit job, for which the reference gives no gate limit.
 
@@ -114,9 +111,7 @@ The backend has two byte limits:
 - `max_input_bytes` limits serialized requests and the optional QPY output.
 - `max_response_bytes` limits the HTTP body bytes that the backend reads from one response. The backend never holds more than one byte beyond it, and that extra byte is what reveals an oversized body, which is then rejected.
 
-Before any request, preparation also refuses a circuit whose raw histogram could exceed `max_response_bytes`. A histogram of $s$ shots on $q$ native qubits has at most $\min(s, 2^q)$ entries. In compact JSON each entry takes at most $q + d + 4$ bytes, where $d$ is the number of decimal digits of $s$. This bound counts a state key of at most $q$ characters, its two quotes, a colon, a count of at most $d$ digits and a separating comma.
-
-The check adds 44 bytes for the fixed structure of the v2 format, `{"histogram":{"registers":{"output_all":{...}}}}` less the comma after the last entry. These 44 bytes are more than the one byte that the v1 format adds. Whitespace and other fields of the response are counted only when the body is read, so a response can still be rejected then.
+For $s$ shots on $q$ qubits, a compact histogram can contain up to $\min(s,2^q)$ entries. A size allowance for the histogram alone is `44 + min(s, 2**q) * (q + len(str(s)) + 4)` bytes. The v2 envelope accounts for 44 bytes, and each entry has a quoted bit string, a colon, an integer count and a separator. Repeated outcomes can make the histogram much smaller. Other fields and whitespace can increase the response size. NWQLib enforces the limit as it reads the actual response, so a job may have completed before the limit stops retrieval.
 
 `max_input_bytes` and `max_response_bytes` do not bound network buffering inside requests and urllib3, JSON object memory, provider compilation, runtime, process memory or billing. The run's limits on saved data cover the represented results and saved output and do not bound provider CPU time, network latency or money spent. The request timeout is a connect and read timeout, not a total wall-clock deadline.
 
@@ -146,4 +141,4 @@ The reference column gives the target of each small problem. RWPE used one shot 
 
 For QSCI, the input circuit, excitation group and orbital window each returned 128 shots. Respectively, 127, 126 and 123 had one electron of each spin. The measured and spin-string selection rules used the same counts and selected the same two determinants. Direct diagonalization of their two-dimensional Hubbard Hamiltonian gave $-1.2360679775$ Ha. In a separate 48-shot run, all three preparations went into one IonQ job. Reopening the Run retrieved the three child histograms and matched each to its original circuit.
 
-The two-qubit example provides a direct check of the bit order. Applying $X$ to qubit 0 alone gave the v2 `output_all` key `10` and decimal outcome 1. Applying it to qubit 1 alone gave `01` and decimal outcome 2. Each circuit returned its indicated outcome in all 16 shots. These checks used the cloud simulator. The [IonQ simulator notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ionq_emulator_run.ipynb) shows how the order affects the measured energy.
+The two-qubit example provides a direct check of the bit order. Applying $X$ to qubit 0 alone gave the v2 `output_all` key `10` and decimal outcome 1. Applying it to qubit 1 alone gave `01` and decimal outcome 2. Each circuit returned its indicated outcome in all 16 shots. These checks used the cloud simulator. The [IonQ simulator notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ionq_emulator_run.ipynb) shows how the order affects the measured energy.

@@ -91,6 +91,9 @@ def begin_preparation(data, *, run, reservation, fields, items, setting, binding
     run._state["remote_preparations"][pending.preparation_id] = pending
     run._state["preparation_charges"][charge.preparation_id] = charge
     run._state["synthesis_work"] += synthesis
+    if pending.workflow_item is not None:
+        # The row now holds its preparation (Run._recount_rows).
+        run._recount_rows((pending.workflow_item,))
     return _advance(pending, run, data=data)
 
 

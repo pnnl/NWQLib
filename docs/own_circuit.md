@@ -116,7 +116,7 @@ class GHZProblem(Record):
         return GHZCounts()
 
 
-# The output kind, a Record without fields.
+# The output kind is a Record without fields.
 class GHZCounts(Record):
     pass
 
@@ -297,13 +297,13 @@ Leave out every hook your Method does not need.
 
 | Hook | When you need it | Where it is documented |
 | --- | --- | --- |
-| `result_type`, `save_archive`, `load_archive` | A Run saved to a folder, saving or loading a Result or Run, and `check-method` | [When the archive hooks are required](#when-the-archive-hooks-are-required) |
+| `result_type`, with `FixedCircuitArchive` or your own `save_archive` and `load_archive` | A Run saved to a folder, saving or loading a Result or Run, and `check-method` | [When the archive hooks are required](#when-the-archive-hooks-are-required) |
 | `error_model(plan)` | Your Method reports its known and unavailable error sources | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `verify` | Your Method supports explicitly requested verification checks | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `sampling_shots` | `plan(..., accuracy=...)` chooses the shot count from an accuracy request | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `prepare_all_refusal` | An adaptive Method, whose later settings depend on earlier outcomes, used with `prepare(plan, settings="all")` | [Add a method](algorithm_protocol.md#optional-hooks) |
 | `Result._summary_lines` | Your own first lines of `print(result)` | [Supported protected extension hooks](algorithm_protocol.md#supported-protected-extension-hooks) |
-| `validate_plan(plan)` and `validate_data(data)` on your Result class | When your Result's fields must follow from the Plan or the data beyond their content hashes, and always for `check-method` | [Add a method](algorithm_protocol.md#optional-hooks) |
+| `validate_plan(plan)` and `validate_data(data)` on your Result class | When your Result's fields must follow from the Plan or the data beyond their content hashes. `check-method` needs `validate_plan`, and calls `validate_data` before saving only when you define it, so passing `check-method` does not show that each value follows from the saved counts | [Add a method](algorithm_protocol.md#optional-hooks) |
 | A `Registration` record | Listing your Method and finding it by name | [Register a Method](algorithm_protocol.md#explicit-trusted-registration) |
 | A `case()` factory returning a `MethodCase` | `python -m nwqlib check-method`, which runs the case with its independent expected answer against your Method | [Check a Method](algorithm_protocol.md#author-cases-and-their-limits) |
 | A registered reducer, and `reduction_allowance` for an explicit work limit | A Plan that reduces saved output data, such as saved simulator states, during data collection | [Add a method](algorithm_protocol.md#reduction-hooks) |
@@ -471,44 +471,29 @@ Without the hooks, `prepare` for a Run with a folder raises `TypeError` before a
 
 Remove the folder of a failed `prepare` before retrying, because a failed `prepare` of a Run with a folder keeps that folder.
 
-`save_archive` and `load_archive` save and restore the block with `write_blocks` and `read_blocks` from `nwqlib.blocks`. Add `result_type`, `save_archive` and `load_archive` in a subclass that keeps the name `GHZMethod`, so that the later examples use this subclass:
+`FixedCircuitArchive` from `nwqlib.algorithms.authoring` provides both hooks. It saves the Plan's portable record (`plan.to_record()`), in which the Problem, Method and output appear as a type name and their fields, and the supplied circuit of the block as a QPY file beside it. Loading rebuilds the Plan and its block from these files without planning again. Put it first in the bases of a subclass that keeps the name `GHZMethod`, so that the later examples use this subclass, and name the Result class and the Method's own Records in three class attributes:
 
 ```python
-# Inherits descriptor, plan and analyze from the GHZMethod above.
-class GHZMethod(GHZMethod):
+from nwqlib.algorithms.authoring import FixedCircuitArchive
 
+
+# Inherits descriptor, plan and analyze from the GHZMethod above.
+class GHZMethod(FixedCircuitArchive, GHZMethod):
     # The Result class that result.save and a saved Result's reader need.
     result_type: ClassVar[type[Result]] = GHZResult
-
-    def save_archive(self, plan, files):
-        from nwqlib.blocks import write_blocks
-
-        # Store the Plan's portable record, and the supplied circuit as a
-        # QPY file beside it.
-        return dict(plan=plan.to_record(),
-                    blocks=write_blocks(plan.blocks, files))
-
-    @classmethod
-    def load_archive(cls, saved, files):
-        from nwqlib.blocks import read_blocks
-
-        fields = saved["plan"]
-        # Rebuild this Method's own Records from their stored fields.
-        plan = files.read_plan(
-            fields,
-            problem=GHZProblem.model_validate(fields["problem"]["fields"]),
-            method=cls.model_validate(fields["method"]["fields"]),
-            output=GHZCounts.model_validate(fields["output"]["fields"]),
-        )
-        # Attach the live block read back from the stored circuit.
-        blocks = read_blocks(saved["blocks"], plan.construction.selections,
-                             files)
-        return plan._bind(blocks=blocks)
+    # The Method's own Problem and output Records, which loading rebuilds
+    # from their saved fields.
+    problem_type: ClassVar[type] = GHZProblem
+    output_type: ClassVar[type] = GHZCounts
 ```
 
-`plan.to_record()` returns the Plan's portable record, in which the Problem, Method and output appear as a type name and their fields. `save_archive` saves this record.
+The three attributes are annotated `ClassVar`, so they do not become fields of the Method. A built-in Problem (`Eigenproblem`, `ActiveSpaceProblem`, `LinearDynamics`, `LinearSystem`, `Expectation`, `SpectralEstimation` or `Optimization`) or output needs no declaration, because the archive saves its operator and state inputs in files of their own. It saves the SymPy objective and variables of an `Optimization` in a file as well, and loading reads them back as SymPy expressions only, so the Method's `analyze` can evaluate the objective of a reopened Plan. A Method whose Plan has a `reconstruction` record names its class in `reconstruction_type`.
 
-`files.read_problem` and `files.read_output` rebuild only the built-in Problem and output kinds ([the `files` argument](algorithm_protocol.md#supported-protected-extension-hooks)). A Method with its own Records therefore rebuilds them from the saved fields with `model_validate`, as `load_archive` does in the example. A Problem that holds a converted operator or state saves it with `files.write_operator` or `files.write_state` and reads it back with the matching reader, as the built-in writer does.
+`FixedCircuitArchive` needs `result_type` to reopen a completed Run. If the declaration is missing or does not name a `Result` class, `prepare` for a Run with a folder raises `TypeError` before submission.
+
+Before `save_archive` writes any of its own files, it checks the Problem, the output, the `reconstruction` record, the Method's own fields, the inputs bound to the Plan and its blocks, and it raises `TypeError` for a part that the declarations cannot rebuild. That is the case for a Problem or output of an undeclared class, an operator or state input (`OperatorInput` or `StateInput`) inside the Method's own Records or fields, such as a `StateData` initial state, whose saved description holds none of its numbers, a Record such as a `Source` held in a field declared with `Any` or `object`, an input bound with `Plan._bind(**native)` and a block that `write_blocks` does not save, such as one bound to your own constructor or a block encoding from `select_block_encoding`. Such a Method writes `save_archive(plan, files)` and `load_archive(saved, files)` itself, with the readers and writers of the `files` argument ([supported protected extension hooks](algorithm_protocol.md#supported-protected-extension-hooks)). Loading would rebuild a Record held under `Any` or `object` as a plain dict and so change the Plan's content hash. For that part, declaring the field with the Record type, as in `dict[str, Source]`, is enough. A Run with a folder has already created that folder and its run log when `save_archive` runs, so a `prepare` refused this way leaves the folder, which you remove before retrying.
+
+The saved data name each class by its module and qualified name, and loading imports none of them, so `load_result` and `load_run` receive the Method class. To reopen a Run or Result in another Python process, keep the Method and its Records in a module that both processes import, such as a file `ghz_method.py`. The test suite's [`tests/_ghz_method.py`](https://github.com/pnnl/NWQLib/blob/main/tests/_ghz_method.py) is such a module. It adds a `validate_plan` that accepts only distinct outcomes with one bit per qubit of the Plan, noisy outcomes included, and a `case()` for `python -m nwqlib check-method _ghz_method:case`, which runs from the `tests` directory of a source checkout, where that module can be imported. For your own module, use its import name.
 
 With these hooks the same Method runs on a Run with a folder, and its Result and Run can be saved and reopened. Each target path must not exist yet:
 

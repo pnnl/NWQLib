@@ -139,12 +139,9 @@ def test_ucgate_table_checks_each_distinct_entry(monkeypatch):
     assert _multiplexors._UCGATE_UNITARITY_TOLERANCE == 1e-10
 
 
-@pytest.mark.parametrize("control_qubits", (3,))
 @pytest.mark.parametrize("axis", ("y", "z"))
-def test_uniformly_controlled_rotations_match_independent_dense_blocks(
-    control_qubits: int,
-    axis: str,
-) -> None:
+def test_uniformly_controlled_rotations_match_independent_dense_blocks(axis: str) -> None:
+    control_qubits = 3
     rng = np.random.default_rng(100 + 10 * control_qubits + ord(axis))
     angles = rng.normal(size=1 << control_qubits)
     circuit = QuantumCircuit(control_qubits + 1)
@@ -162,10 +159,8 @@ def test_uniformly_controlled_rotations_match_independent_dense_blocks(
     )
 
 
-@pytest.mark.parametrize("control_qubits", (3,))
-def test_uniformly_controlled_unitaries_match_independent_dense_blocks(
-    control_qubits: int,
-) -> None:
+def test_uniformly_controlled_unitaries_match_independent_dense_blocks() -> None:
+    control_qubits = 3
     unitaries = [_single_qubit_unitary(index) for index in range(1 << control_qubits)]
     circuit = QuantumCircuit(control_qubits + 1)
     gate = append_uniformly_controlled_unitaries(
@@ -184,10 +179,8 @@ def test_uniformly_controlled_unitaries_match_independent_dense_blocks(
     )
 
 
-@pytest.mark.parametrize("control_qubits", (3,))
-def test_control_diagonal_phases_match_independent_dense_diagonal(
-    control_qubits: int,
-) -> None:
+def test_control_diagonal_phases_match_independent_dense_diagonal() -> None:
+    control_qubits = 3
     # An affine table gives every recursive RZ multiplexor a constant angle
     # table, which hides a permuted control order. Irregular phases do not.
     phases = np.random.default_rng(700 + control_qubits).uniform(
@@ -244,15 +237,8 @@ def test_padding_and_permuted_qubit_order_match_explicit_embedding() -> None:
     ) <= _matrix_tolerance(unitary_reference.shape[0], uc_law["basis_cx_gates"])
 
 
-@pytest.mark.parametrize("control_qubits", (3,))
-@pytest.mark.parametrize("axis", ("y",))
-def test_affine_certificate_and_lowering_match_independent_dense_blocks(
-    control_qubits: int,
-    axis: str,
-) -> None:
-    """Independent dense Y-rotation blocks check the affine angle construction with three
-    controls.
-    """
+def test_affine_certificate_and_lowering_match_independent_dense_blocks() -> None:
+    control_qubits, axis = 3, "y"
     offset = 0.13
     coefficients = tuple(
         (-1.0) ** qubit * (0.2 + 0.04 * qubit)

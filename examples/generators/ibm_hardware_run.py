@@ -11,13 +11,13 @@
 #
 # Install with `python -m pip install "nwqlib[aer,notebook]"`, or `"nwqlib[aer,notebook,ibm]"` for the optional live run. Keep `ibm_hardware_data.py`, `qsci_design.py` and the `data` folder from the repository's `examples` folder next to the notebook.
 #
-# Run All takes about 4 s on an Apple M3 Max (Python 3.12.14, Qiskit 2.6.2, Aer 0.18.2).
+# A timed run took about 4 s on an Apple M3 Max (Python 3.12.14, Qiskit 2.6.2, Aer 0.18.2). The saved local outputs use Python 3.14.10, Qiskit 2.6.2 and Aer 0.18.4.
 #
 # > **How to read this notebook.** Each result is labeled **recorded** (returned on 1 December 2026 by `ibm_boston` for the QSCI counts and by `ibm_fez` for the two-site energy), **simulated here** (local Aer) or **live** (your IBM device, only when you switch it on).
 # >
 # > - Sections 1 and 2: the recorded counts analyzed here, and the same Plan run, saved and reopened on Aer
 # > - Section 3: an energy for IBM's Estimator, a particle hopping between two sites, computed here
-# > - Section 4: the same workflow with your own problem, on Aer
+# > - Section 4: your own problem on Aer and how to add shots after seeing the result
 # > - Sections 5 to 7: your IBM account, one optional paid run, and interruptions and what can cost money
 
 # %%
@@ -453,9 +453,9 @@ print(f"  E - (-1/2) = {recorded_dimer['value'] + 0.5:+.3f}, against the lowest 
 #
 # ## 4. The same workflow with your own problem
 #
-# **Which parts change for another problem?** Only the [Problem](../docs/glossary.md#problem), the [Method](../docs/glossary.md#method) and the shots change. Every Method in the [table of runs on IBM hardware](../docs/ibm.md#runs-on-ibm-hardware) runs on `IBMRuntimeBackend`.
+# You can run this section on its own. The first cell takes a [Problem](../docs/glossary.md#problem), a [Method](../docs/glossary.md#method) and a shot count. The next cell repeats one measurement for the example below.
 #
-# The template below estimates $\langle Z\rangle$ in the state $\cos\theta\,|0\rangle+\sin\theta\,|1\rangle$, whose exact value is $\cos 2\theta$, through the same calls on Aer. Replace `my_problem`, `my_method` and `my_shots` with your own.
+# The example estimates $\langle Z\rangle$ in the state $\cos\theta\,|0\rangle+\sin\theta\,|1\rangle$ on Aer. Its exact value is $\cos 2\theta$. For another problem, copy the first cell to the end of Section 4 and replace `my_problem`, `my_method` and `my_shots` in the copy. The copy defines the Plan used by `LIVE = "my_plan"` in Section 6.
 #
 # - **Input.** A Problem and a Method that `nwqlib.plan` accepts.
 # - **Limits.** `nwqlib.estimate(my_plan)` gives the settings and shots before anything runs, and `my_limits` takes them as limits. When the estimate leaves a number unknown or zero, set that limit yourself. This happens for a Method that chooses later settings from earlier results, and for IBM's Estimator, which chooses its own shots.
@@ -467,8 +467,14 @@ print(f"  E - (-1/2) = {recorded_dimer['value'] + 0.5:+.3f}, against the lowest 
 #   The live cells print NWQLib's summary of the Result. `live_setup` sends only `max_execution_time` as an IBM option, so add there any option your Method needs.
 
 # %%
-## Setup: import
+## Setup: imports
+from pathlib import Path
+from tempfile import mkdtemp
+
+import numpy as np
+import nwqlib
 from nwqlib.algorithms import ExpectationMethod
+from nwqlib.execution import ExecutionLimits
 
 ## Problem: your angle and number of shots
 my_theta, my_shots = np.pi / 8, 4000
@@ -480,8 +486,14 @@ my_plan = nwqlib.plan(my_problem, method=my_method, shots=my_shots, seed=7)
 my_cost = nwqlib.estimate(my_plan)
 
 ## NWQLib: limits from the estimate
-my_limits = ExecutionLimits(max_total_circuits=amount(my_cost, "settings") or None,   # None: the backend's default
-                            max_total_shots=amount(my_cost, "shots") or None)
+def estimated_limit(metric):
+    fact = my_cost.quantity(metric).fact
+    if fact.availability == "concrete":
+        return fact.value.numerator or None
+    return None
+
+
+my_limits = ExecutionLimits(max_total_circuits=estimated_limit("settings"), max_total_shots=estimated_limit("shots"))
 
 ## NWQLib: prepare the Plan into a new Run folder
 my_dir = Path(mkdtemp(prefix="nwqlib-my-run-")) / "my-run"
@@ -495,13 +507,31 @@ with my_prepared.run as my_run:
 with nwqlib.load_run(my_dir, progress=False) as my_run:
     my_result = my_run.wait()
 
-## Check: exact value cos 2θ
-my_exact = float(np.cos(2 * my_theta))
-
-## Display only: the estimated value beside the exact one
-print(f"<Z> = {my_result.value:.4f} from {my_shots:,} shots on Aer, exact cos(2 theta) = {my_exact:.4f}")
+print(my_result)
 
 # %% [markdown]
+# ### Measure the same setting again on Aer
+#
+# The first estimate used the entire budget of one circuit and 4,000 shots. To see how another 4,000 shots affect $\langle Z\rangle$, reopen the same Run and raise its **total** limits to two circuits and 8,000 shots. The example has one measurement setting, so its only count table identifies what to repeat.
+#
+# `measure_extra` runs the circuit again. Only `analyze(additional=[extra])` combines the two tables. It uses the shots each table returned and leaves the original Result unchanged. The example uses the local simulator. Repeating a measurement on an IBM device would submit a new job and could incur a charge.
+
+# %%
+my_exact = float(np.cos(2 * my_theta))
+print(f"Exact <Z> = cos(2 theta) = {my_exact:.4f}")
+with nwqlib.load_run(my_dir, progress=False) as my_run:
+    base = my_run.wait()
+    source, = base.data.observations.chunks
+    my_run.extend_limits(max_total_circuits=2, max_total_shots=2 * my_shots)
+    extra = my_run.measure_extra(source)
+    combined = my_run.analyze(additional=[extra])
+
+print(f"Aer, original {source.returned_shots:,} shots: <Z> = {base.value:.4f}")
+print(f"Aer, combined {source.returned_shots + extra.returned_shots:,} shots: <Z> = {combined.value:.4f}")
+
+# %% [markdown]
+# A larger sample need not give an estimate closer to the exact value on any one run. If you choose the sample size after inspecting the outcomes, a fixed-sample confidence interval may lose its stated coverage. The [guide to additional measurements](../docs/run_archives.md#additional-measurements) explains how to select measurements and recover their counts. This example uses raw counts. Section 3's Estimator returns an estimate and a standard error instead.
+#
 # ## 5. Your IBM account
 #
 # **How does the live run find your account without this notebook seeing your key?** The live run of Section 6 reads an IBM account that you saved beforehand on your own computer. Run Section 6 only with your own account.

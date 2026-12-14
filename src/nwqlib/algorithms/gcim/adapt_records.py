@@ -711,17 +711,23 @@ class AdaptRound(Record):
             Ritz state. It is recorded only under `"residual_norm"` stopping
             and is None otherwise.
         flat_count: Consecutive small energy changes counted after this round.
-        contribution_ids: Content hashes of the data first collected after
-            the previous round's screening and up to this round's screening,
-            including any optimizer energy queries in between.
+        contribution_ids: Content hashes of the data that this round used
+            first: the optimizer's energy queries since the previous
+            selection, the matrix elements of this round's basis, and the
+            residual or gradient screening that followed its analysis, or
+            with `BoundedRitzGrowth` the matrix rows of the extensions it
+            examined. A later round can reuse an earlier ADAPT measurement.
+            Measurements submitted separately stay in the Run and count
+            against its limits, even if ADAPT measures the same setting.
         basis_realization: Content hash of a query that identifies the full
             product state of this round's basis, or None. See
             `basis_realization` above.
         analysis_attempt: Analysis attempt of the run that produced this round.
         optimizer_attempts: Cumulative optimizer invocations at this round.
         optimizer_rounds: Cumulative completed BFGS iterations at this round.
-        energy_queries: Cumulative energy queries counted against
-            `max_evals`.
+        energy_queries: Number of distinct optimizer inputs counted
+            against `max_evals` through this round. All measurement groups
+            of one input count together.
         sampled_failure: Sampled-pencil failure or enclosure excursion code,
             or None.
         sampled_enclosure_violation: Distance of the sampled Ritz value
@@ -828,6 +834,8 @@ class ADAPTResult(Result):
     - `uncertain_native_intent`: a recorded backend submission may or may
       not have reached the backend
     - `backend_failed`
+    - `insufficient_final_shots`: the selected basis needs more shots than
+      `PencilSampling.total_shots`. Any estimate uses the growth measurements.
     - `native_depth_refused`: the next circuit's native two-qubit depth
       exceeds `ADAPT.max_2q_depth` or is unavailable, so it was not
       submitted, and `pending` holds the refusal. The refusal names the
@@ -869,7 +877,11 @@ class ADAPTResult(Result):
     `group_moments`, `sampled_pair_variances` and `contribution_ids` come
     from the main-stage measurements alone, `group_moments` in the setting
     order of the decision. `history` keeps the analyses that grew the basis.
-    Loading the Result and `result.analyze(...)` read the decision as saved.
+    The allocation and the main pencil use the measurement that the Run
+    scheduled for each setting, never a direct measurement of the same
+    setting. Loading the Result and `result.analyze(...)` read the decision
+    as saved. Otherwise `contribution_ids` lists the growth data that the
+    rounds of `history` used.
 
     Attributes:
         eigenvalue: Lowest projected Ritz value of the processed Hamiltonian,
@@ -884,13 +896,19 @@ class ADAPTResult(Result):
         pencil: The [`ProjectedPencil`][nwqlib.algorithms.gcim.fixed_basis.ProjectedPencil]
             of the value basis, or None.
         stop_reason: Why the run stopped. See `stop_reason` above.
-        pending: Labels of queries or statuses that blocked further progress.
+        pending: What stopped the run, one text each, which the printed
+            Result shows after "Stop detail:": the status of a measurement
+            or circuit preparation that has not finished, the reason given
+            to `run.cancel`, the native depth refusal, or the data that a
+            decision found missing or unusable. Empty when growth ended by
+            one of its own rules.
         optimizer_attempts: Number of optimizer invocations started.
         optimizer_rounds: Completed BFGS iterations over all invocations.
         optimizer_restarts: Records of BFGS restarts from the saved best
             point after the run was resumed.
-        energy_queries: Energy queries counted against
-            `max_evals`.
+        energy_queries: Number of distinct optimizer inputs counted
+            against `max_evals`, including a request still awaiting
+            measurements. All measurement groups of one input count together.
         analysis_attempts: Projected analyses started by the run, the pilot
             analysis of `ADAPT.sampling` included.
         analysis_cutoff: Overlap-eigenvalue cutoff of this analysis.
@@ -963,6 +981,9 @@ class ADAPTResult(Result):
         "processed-input projected estimate; ground identity and adaptive coverage not established"
     )
 
+    def _has_estimate(self):
+        return self.eigenvalue is not None
+
     def _summary_lines(self):
         lines = [
             f"Ritz eigenvalue: {self._scalar_text(self.eigenvalue)}{self._unit_text()}",
@@ -971,9 +992,13 @@ class ADAPTResult(Result):
             + (f"{len(self.basis)} basis chains" if self.basis else f"{len(self.selected)} selected generators"),
         ]
         if self.pending:
-            lines.append(f"Partial data: {len(self.pending)} pending queries")
+            lines.append("Stop detail: " + "; ".join(self.pending))
+        if self.stop_reason == "insufficient_final_shots":
+            lines.append("Any reported estimate uses the growth measurements.")
         if self.pencil is not None:
-            lines.extend(self.pencil._sampled_summary())
+            if self.pencil.failure_reason:
+                lines.append("Analysis unavailable: " + self.pencil.failure_reason)
+            lines.extend(self.pencil._cutoff_summary() + self.pencil._sampled_summary())
         if self._plan is not None:
             lines.extend(self.overlap_noise._summary())
             if dropped := self._plan.reconstruction.hamiltonian_dropped_l1:
@@ -986,12 +1011,22 @@ class ADAPTResult(Result):
     def overlap_noise(self):
         """The empirical overlap noise of this Result's value basis, an [`OverlapNoiseEstimate`][nwqlib.algorithms.gcim.fixed_basis.OverlapNoiseEstimate].
 
-        It reads the saved moments and variances, so it measures nothing and does
-        not change with `analyze(overlap_cutoff=...)`. Its `population` is
-        `"main_after_pilot"` once `ADAPT.sampling` has measured the value basis
-        again and that analysis has completed. Otherwise the moments are those of
-        the measurements that also chose the basis, and its `population` is
-        `"adaptive_reuse"`.
+        The estimate uses saved moments and variances. Changing the analysis
+        cutoff with `analyze(overlap_cutoff=...)` does not change the estimate.
+
+        For a sampled pencil, `population` is `"main_after_pilot"` when the
+        completed main stage of `ADAPT.sampling` supplies the measurements,
+        or `"adaptive_reuse"` when growth supplies them. A one-state pencil
+        has overlap 1 and an algebraic noise estimate of zero. Its population
+        identifies the measurements of the energy, if any. If the processed
+        Hamiltonian is scalar, the one-state pencil needs only the identity
+        coefficient. Its population is then `None` even if growth measured
+        rejected extensions.
+
+        Exact readout and classical execution give `status="not_applicable"`.
+        If no pencil was solved, or if a basis with two or more states
+        was measured termwise and has no grouped variances, the status is
+        `"unavailable"`. In these cases `population` is `None`.
         """
         plan = self.plan
         if plan.execution != "quantum" or plan.shots is None:
@@ -1003,12 +1038,18 @@ class ADAPTResult(Result):
         if size > 1 and not self.group_moments:
             return OverlapNoiseEstimate(status="unavailable", reason="this run has no grouped count records")
         # A completed main analysis lists exactly its moments' chunks, none of
-        # which any round of the growth acquired (analyze_adapt).
+        # which any round of the growth used (analyze_adapt). A one-state
+        # pencil has S00 = 1, and its H00 is measured, grouped or termwise,
+        # only through the nonidentity terms of the processed Hamiltonian.
+        # Without them no measurement stands behind the pencil, whatever the
+        # growth measured to decide its extensions.
         chunks = {moment.contribution_id for moment in self.group_moments}
         grown = {item for row in self.history for item in row.contribution_ids}
         main = self.shot_allocation is not None and set(self.contribution_ids) == chunks and not chunks & grown
+        measured = size > 1 or bool(plan.reconstruction.nonidentity_terms)
+        population = None if not measured else "main_after_pilot" if main else "adaptive_reuse"
         return overlap_noise_estimate(self.group_moments, self.sampled_pair_variances, basis_size=size,
-                                      population="main_after_pilot" if main else "adaptive_reuse",
+                                      population=population,
                                       quadratures=plan.reconstruction.acquisition.quadratures or "complex")
 
     def validate_plan(self, plan):

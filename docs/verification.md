@@ -1,6 +1,6 @@
 # Check accuracy and verify a result
 
-<a id="verification"></a>NWQLib checks a result in two ways. `result.verify` compares it with an independent reference computation, such as an exact classical solution, and `result.assess` tests the error bounds that the [Method](glossary.md#method) attached to it against a tolerance you choose. Neither runs during `solve` and neither takes new measurements. Each runs only when you call it.
+<a id="verification"></a>NWQLib checks a result in two ways. `result.verify` runs a check you choose, such as a comparison with an independent solution or a check of the projected matrices. `result.assess` compares the error evidence from the [Method](glossary.md#method) with a tolerance you choose. Neither runs during `solve` and neither takes new measurements. Each runs only when you call it.
 
 ## Checks for each method {#checks-for-each-method}
 
@@ -172,17 +172,17 @@ If the relative scale is unavailable or zero, the threshold stays unavailable. P
 
 ## Sampling error by method {#sampling-error-by-method}
 
-| Method | Sampling error with exact readout (`shots=None`) |
+| Method | Sampling error with exact readout |
 | --- | --- |
-| Quantum complex exponential least-squares (QCELS), `ExpectationMethod`, Lanczos, `FixedGCIM`, ADAPT, LCHS | Zero, recorded in `Result.facts`, so `component="sampling"` can PASS |
+| Quantum complex exponential least-squares (QCELS), `ExpectationMethod`, Lanczos, `FixedGCIM`, quantum filter diagonalization (QFD), ADAPT, LCHS | Zero for an available estimate. If analysis gives no answer, an applicable accuracy assessment is `INCONCLUSIVE` |
 | Statistical phase estimation (SPE), randomized Fourier estimation (RFE), and random-walk phase estimation (RWPE) with at least one update | Unknown, because no fact bounds the draws the Method makes itself |
 | QLS, QHD | No sampling source, because these Methods list one only when shots are drawn. `component="sampling"` gives `NOT_APPLICABLE` rather than missing |
 
-Counts and provider estimates come from random draws of outcomes, so their sampling error is never recorded as zero.
+Counts and provider estimates involve sampling even when you omit the `shots` argument. `FixedGCIM` and QFD with `PencilSampling`, the final stage of ADAPT with `PencilSampling` and Lanczos with `SensitivitySampling` take their budget from the sampling options and measure counts in a pilot and a main stage. Only the main-stage counts enter the estimate. These Results record no zero sampling fact, so `component="sampling"` stays INCONCLUSIVE. QSCI also uses counts, whether it measures them or you supply them to `analyze_counts`.
 
 The `sampling` source is the statistical error of an estimate that averages or emulates the outcomes of random draws. Measurement outcomes drawn by a backend are such draws, and so are the draws a Method makes itself. Classical RWPE emulates one measurement bit from each exact signal. RFE and SPE draw their powers or frequencies at random, and their finite average over the draws estimates a sum over the draw distribution. A draw that only selects an input, such as the reference state that Lanczos draws when `initial_state` is omitted, fixes the state that the Plan records. The estimate averages nothing over it, so its effect belongs to `ground_identification` and `projected_solve`.
 
-Exact readout denotes probabilities, Pauli values, amplitudes or classically computed scalars obtained without shot sampling, as with `shots=None`, or a Result that needed no observation. Numerical errors can remain. With exact readout and an estimate that averages or emulates no random draw, sampling contributes zero. A Method whose error model lists a sampling source records that zero in `Result.facts` as a proved relation, with the saved observations as its evidence (`evidence.error_model.exact_readout_sampling`). The observations cannot show the draws a Method makes, so the Method states them when it requests the fact.
+Exact readout denotes probabilities, Pauli values, amplitudes or classically computed scalars obtained without shot sampling, or a Result that needed no observation. Numerical errors can remain. With exact readout and an estimate that averages or emulates no random draw, sampling contributes zero. A Method whose error model lists a sampling source records that zero in `Result.facts` as a proved relation, with the saved observations as its evidence (`evidence.error_model.exact_readout_sampling`). The observations cannot show the draws a Method makes, so the Method states them when it requests the fact. Only the observations that the estimate used decide whether it has a sampling error. An RWPE Result cancelled before its first update reports its prior, so its sampling error is zero even when the Run collected and paid for a bit that no update used.
 
 Exact probabilities and Pauli expectations of a simulated circuit are checked against the binary64 roundoff window (probability window) recorded in their preparation record. Probability masses derived from saved amplitudes are checked against that record's saved-state window when it was assessed. These windows bound roundoff only under their stated model and its exclusions. Classically computed scalars and reductions of saved states have no universal check of this kind and need numerical-error analysis specific to the routine or reduction. No window is a tolerance for scientific accuracy ([readout tolerance branches](error_evidence.md#readout-tolerance-branches)).
 
@@ -315,7 +315,7 @@ These criteria concern the projected problem. They do not provide a full-state r
 
 ## Two-result energy shift
 
-With the trial space fixed, adding `cI` to the Hamiltonian shifts every Ritz value by exactly c in exact arithmetic. This check compares two Results to test that relation:
+Compare two saved Results for Hamiltonians that differ by a constant shift `cI`. The check reports `abs(E_shifted - E_baseline - c)` in the energy unit of the Results.
 
 ```python
 from nwqlib.evidence.energy_shift import EnergyShiftOptions, verify_energy_shift
@@ -336,9 +336,11 @@ print(value.numerator, value.denominator)
 0 1
 ```
 
-The check reads the operator tables, basis, content hashes of the preparations, subspace rule and order, sector, error frame and scalar values of the two Results. It first establishes `H_shifted - H_baseline = cI` exactly for the recorded binary64 entries of the saved tables, where absent entries denote exact zeros, and compares the operators in the same basis and trial-space construction. Only then does it report the energy discrepancy `abs(E_shifted-E_baseline-c)`. Neither workload is executed again. An explicitly asserted relation remains an unresolved assumption, and numerical agreement does not prove that assertion. A valid operator relation does not imply zero discrepancy between independently rounded or sampled Ritz estimates.
+Both Results must have the same error frame and sector. By default, the check compares the original Pauli tables or matrix entries, including implicit zeros. A matrix is compared in its own dimension also after quantum execution, which measures a Pauli form of it. It requires matching basis, units, preparations, subspace rule and order, and verifies `H_shifted - H_baseline = cI` exactly for the saved binary64 entries. With `relation="asserted"`, the operator relation remains an open assumption even if the energies agree with it. Neither calculation runs again.
 
-With the trial space held fixed, adding `cI` leaves the Gram matrix `S` unchanged and adds `cS` to the projected Hamiltonian, so every Ritz value shifts by exactly `c` in exact arithmetic. A Chebyshev trial space equals the power Krylov space of the operator ([Kirby et al. (2023)](https://arxiv.org/abs/2208.00567v4), Eq. (14)), which the shift does not change. The table check requires matched preparations and subspace rule and order so that the two trial spaces are the same. The discrepancy is then zero in exact arithmetic. For exact or classical moments it measures floating-point departure, and for sampled moments it also contains the sampling difference between the two runs.
+For a fixed trial space, adding `cI` leaves the Gram matrix `S` unchanged and adds `cS` to the projected Hamiltonian. Thus each Ritz value shifts by `c` in exact arithmetic. For Lanczos, applying the Chebyshev polynomials to the initial state gives the same space as applying powers of the Hamiltonian ([Kirby et al. (2023)](https://arxiv.org/pdf/2208.00567v4#page=5), p. 5, Eq. (14)). Each power of the shifted Hamiltonian is a linear combination of powers of the original Hamiltonian up to the same order. Shifting back gives the reverse inclusion, so the two spaces coincide before truncation.
+
+The solve can use a smaller space. For example, if you reanalyze only the shifted Result with a higher overlap cutoff, the solve may discard a direction that contributed to the baseline energy. The discrepancy can then be nonzero even in exact arithmetic. The table comparison does not check which directions enter the two solves. Compare `cutoff` and `kept_rank` for Lanczos, or `analysis_cutoff` and `pencil.kept_rank` for FixedGCIM when a pencil is available. Equal ranks alone do not establish equal spaces. Rounding and, for sampled moments, differences between samples can also affect the discrepancy.
 
 ## Measured number-sector leakage
 

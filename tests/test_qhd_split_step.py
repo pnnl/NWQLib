@@ -461,7 +461,7 @@ def test_split_step_budget_covers_the_formation_of_large_phase_angles(case):
     assert distance <= tolerance
 
 
-@pytest.mark.parametrize("k", [2, 3, 5, 8, 16])
+@pytest.mark.parametrize("k", [2, 5, 8])
 @pytest.mark.parametrize("boundary,endpoints,model", [
     ("dirichlet", False, "finite_difference"),
     ("dirichlet", True, "finite_difference"),

@@ -177,7 +177,8 @@ def analyze_initial(plan,data):
         unavailable = 'unit vector is undefined for a zero physical vector'
     return LCHSAnalysis(**result_fields(plan,data),value=value,unavailable=unavailable,norm_squared=norm,physical_scale=scale,
         numerator=numerator,numerator_frame=frame,facts=(fact('algorithmic_approximation',plan.error_model.frame,0.),
-            *exact_readout_sampling(plan,data.observations,random_draws=False)))
+            *exact_readout_sampling(plan,data.observations, available=unavailable is None,
+                                    random_draws=False)))
 
 
 def _initial_kernel(method,problem,output,kind):
@@ -745,7 +746,8 @@ def analyze_classical(plan,data,chunks):
         for item in components if adds_to_total(item.fact.quantity)),
         radius=chunk.physical_scale.as_float(),observable_norm=None)
     facts = tuple(components)+(fact('algorithmic_approximation',plan.error_model.frame,bound),
-        *exact_readout_sampling(plan,data.observations,random_draws=False))
+        *exact_readout_sampling(plan,data.observations, available=unavailable is None,
+                                random_draws=False))
     return LCHSAnalysis(**result_fields(plan,data),value=value,unavailable=unavailable,norm_squared=norm,
         numerator=None if numerator is None else numerator.value,numerator_frame=None if numerator is None else numerator.frame,
         physical_scale=chunk.physical_scale,artifact=chunk.artifacts[0] if chunk.artifacts else None,

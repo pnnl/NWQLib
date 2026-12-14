@@ -656,12 +656,15 @@ class LCHSPairEstimate(Record):
     its own returned shot count. If a row has no shots, the raw estimates
     describe only the observed subset.
 
-    When every row returns all requested shots, with probability at least
-    1 - (sum of the failure shares), every quantity with a covering radius
-    lies within that radius of its raw estimate. This
-    radius is the Hoeffding radius of the B row means plus the deterministic
-    bias bound
+    Suppose the B row means are independent, every row returns all requested
+    shots and any choice between repeated measurements is independent of the
+    outcomes. Then with probability at least 1 - (sum of the failure shares), every
+    quantity with a covering radius lies within that radius of its raw
+    estimate. This radius is the Hoeffding radius of the B row means plus the
+    deterministic bias bound
     ([derivation](../../algorithms/lchs_derivations.md#sampled-branch-pairs)).
+    Rows measured on one fixed sampler stream repeat the same random draws,
+    so their data have no sampling or covering radius.
 
     These radii are binary64 evaluations of exact-real bounds. No enclosure
     of the rounding of the scores, their sums or the radii themselves is
@@ -672,7 +675,9 @@ class LCHSPairEstimate(Record):
             not representable in binary64.
         norm_squared: Raw signed N_hat, or None when not representable.
         sampling_radius_q, sampling_radius_n: Hoeffding radii of the
-            requested quantities, or None when not requested.
+            requested quantities, or None when not requested, when a row
+            lacks some of its shots or when rows share a fixed sampler
+            stream.
         bias_q, bias_n: Deterministic bias bounds, or None when unknown or
             not requested.
         radius_q, radius_n: Sampling radius plus bias, or None when either
@@ -734,8 +739,9 @@ class LCHSPairProgress(Record):
             `Z_N`, `Z_Q**2`, `Z_N**2` and `Z_Q*Z_N`.
         moments: Signed sums and joint moments of the completed rows,
             `sampled_moments.LCHSPairMoments`.
-        returned_shots: Shots returned in the Run, counted over every
-            measured row.
+        returned_shots: Shots in the measurements selected for these rows.
+            Sum `event.returned_shots` over completed `run.trace.events`
+            for all returned shots, including extra measurements.
         status: `"complete"` when no row is missing, and `"incomplete"`
             otherwise.
     """
@@ -786,7 +792,9 @@ class LCHSAnalysis(Result):
     bound on the total error of the output. No reference solution is
     computed unless `result.verify` is called.
 
-    `submitted_shots`. For a coherent `QuadraticForm` or
+    `submitted_shots` and `returned_shots` count the measurements used for
+    this analysis. For all attempts, including other measurements of the
+    same setting, see `run.trace.events`. For a coherent `QuadraticForm` or
     `NormalizedExpectation`, `groups` gives the returned and selected shots
     of each setting, and `result.plan.shots` is the request for each
     setting.
@@ -869,6 +877,9 @@ class LCHSAnalysis(Result):
     groups: tuple[LCHSGroupMoments, ...] = ()
     pair_moments: LCHSPairMoments | None = None
     pair_estimate: LCHSPairEstimate | None = None
+
+    def _has_estimate(self):
+        return self.unavailable is None
 
     def _summary_lines(self):
         """Describe the Result from saved records only, without loading arrays.

@@ -98,7 +98,11 @@ def rotate_integrals(h, w, u, *, max_bytes=None):
     (``U^dagger h U``) and
     ``w'_ijkl = sum_pqrs U*_pi U*_qj U_rk U_sl w_pqrs``, the two creation
     factors conjugated, in the written operator order. The scalar is
-    unchanged. For a spin-orbital basis pass ``block_diag(U, U)``. Rotating a
+    unchanged. To rotate both spins of a spin-orbital basis by one spatial
+    U, pass ``block_diag(U, U)`` when all alpha modes precede all beta modes,
+    and ``np.kron(U, np.eye(2))`` when they alternate with alpha mode 2p and
+    beta mode 2p+1. That matrix has ``W[2p+s, 2i+t] = U[p, i]`` for equal
+    spins s and t, and zero otherwise. Rotating a
     Hamiltonian after its counts were collected in another basis changes the
     problem. Apply the rotation that defined the measured basis.
 

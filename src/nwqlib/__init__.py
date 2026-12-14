@@ -16,7 +16,6 @@ except PackageNotFoundError:
 
 _SCIENTIST_OPERATIONS = ("plan", "compare", "estimate", "prepare", "submit", "solve",
                          "load_result", "load_run", "methods")
-_SEARCH_OPERATIONS = ("scan",)
 _SCIENTIFIC_INPUTS = (
     "Accuracy", "ActiveSpaceProblem", "ConstrainedOptimization", "Eigenphase", "Eigenproblem", "Eigenvalue", "Expectation",
     "LinearDynamics", "LinearSystem", "NormalizedExpectation", "NormSquared",
@@ -32,7 +31,6 @@ __all__ = [
     "reporting",
     "subroutines",
     *_SCIENTIST_OPERATIONS,
-    *_SEARCH_OPERATIONS,
     *_SCIENTIFIC_INPUTS,
 ]
 
@@ -47,8 +45,6 @@ def __getattr__(name: str) -> Any:
         return getattr(import_module("nwqlib.problems.records"), name)
     if name in _SCIENTIST_OPERATIONS:
         return getattr(import_module("nwqlib.scientist"), name)
-    if name in _SEARCH_OPERATIONS:
-        return getattr(import_module("nwqlib.search"), name)
     try:
         return import_module(f"nwqlib.{name}")
     except ModuleNotFoundError as exc:

@@ -87,7 +87,7 @@ class QSCI(Method):
     Pass `QSCI(reference=...)` to `solve(problem, method=..., shots=...)` to
     prepare the measurement orbitals and Hamiltonian-guided circuits of a
     real electronic Hamiltonian with a paired reference. The shots are a
-    total budget across the generated settings (at least four).
+    total budget of at least four shots across the generated settings.
     Use `plan` with the same arguments to inspect the settings before running.
 
     The default analysis selects a nested core in the measured occupations,
@@ -121,6 +121,17 @@ class QSCI(Method):
             paired reference and construct natural virtual orbitals by
             default. Set False to use integrals already expressed in the
             measurement basis. This option applies to automatic preparation.
+        combine_guided: Default None. For automatic measurements, None or
+            True combines the shots of identical ordered gate sequences
+            into one measurement per sequence by default. Set False to
+            measure each allocation separately. Each measurement has its
+            own counts and seed, so changing the grouping can change the
+            samples at a given seed.
+        max_guided_shots: Maximum shots per measurement when combining
+            guided allocations. Default None combines all identical sequences.
+            With a limit, each sequence uses full requests followed by any
+            remainder. The limit must fit the largest original allocation,
+            so combining never increases the number of measurements.
         candidates: Default `"spin_strings"`, the products of eligible alpha
             and beta strings. Pass `SpinStrings(...)` to choose the half-string
             rule or `"measured"` to use only measured determinants, the
@@ -180,10 +191,12 @@ class QSCI(Method):
         -0.5
     """
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     reference: tuple[Annotated[StrictInteger, Field(ge=0)], ...]
     preparations: Annotated[tuple[PreparationData, ...], Field(min_length=1)] | None = None
     optimize_orbitals: StrictBool | None = None
+    combine_guided: StrictBool | None = None
+    max_guided_shots: PositiveInt | None = None
     candidates: Annotated[Literal["measured"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
     spin_partners: Literal["if_verified", "on", "off"] = "if_verified"
     caps: tuple[_Cap, ...] = (32, 64, 128, 256, 512)
@@ -191,9 +204,8 @@ class QSCI(Method):
     max_bytes: PositiveInt | None = None
     hartree_in_unit: Annotated[Real, Field(gt=0)] | None = None
     result_type: ClassVar[type] = QSCIResult
+    _independent_points: ClassVar[bool] = True
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
-    # The counts of one setting form one stratum (`acquisition.live_counts`).
-    _one_acquisition_per_point: ClassVar[bool] = True
 
     def __repr__(self):
         if self.preparations is None or len(self.preparations) <= 8:
@@ -206,6 +218,11 @@ class QSCI(Method):
         if self.preparations is not None and self.optimize_orbitals is not None:
             raise ValueError("Supplied preparations use the Problem's orbitals. Set optimize_orbitals only "
                              "for Hamiltonian-guided measurements.")
+        if self.preparations is not None and self.combine_guided is not None:
+            raise ValueError("combine_guided applies only to automatic QSCI measurements. "
+                             "Each supplied preparation has its own setting.")
+        if self.max_guided_shots is not None and (self.preparations is not None or self.combine_guided is False):
+            raise ValueError("max_guided_shots applies only when combining automatic QSCI measurements")
         if not self.caps or any(b <= a for a, b in zip(self.caps, self.caps[1:])):
             raise ValueError("caps must be a nonempty strictly increasing sequence of positive integers")
         if self.solver == "measured_space" and self.caps[-1] > 512:
@@ -238,7 +255,7 @@ class QSCI(Method):
     def _guided_settings(self, problem, reference, shots):
         """Choose the measurement orbitals, circuits and per-setting share of the total shots."""
         if shots < 4:
-            raise ApplicabilityError("guided QSCI needs shots >= 4 to measure all four circuit settings")
+            raise ApplicabilityError("guided QSCI needs shots >= 4 to allocate at least one shot per circuit in a group")
         m = len(problem.alpha_modes)
         if reference >> m != reference & ((1 << m) - 1):
             raise ApplicabilityError("guided QSCI requires the same occupied spatial indices for both "
@@ -389,7 +406,9 @@ class QSCI(Method):
                       spatial_rotation=None if rotation is None else tuple(map(tuple, rotation)),
                       max_dimension=largest, workspace_bytes=workspace, string_applications=work)
         if execution == "quantum":
-            construction, experiments, settings, blocks = _quantum_construction(preparations, measured, repetitions)
+            construction, experiments, settings, blocks = _quantum_construction(
+                preparations, measured, repetitions, guided=bool(guided),
+                combine=self.combine_guided is not False, limit=self.max_guided_shots)
             plan = Plan(**fields, construction=construction, experiments=experiments,
                         reconstruction=QSCIReconstruction(**common, settings=settings))
             plan = plan.revise(error_model=eigen_error_model(plan, METHOD))
@@ -490,9 +509,13 @@ class QSCI(Method):
     def analyze(self, plan, data, *, settings):
         """Select and diagonalize from the Plan's counts and return the Result.
 
-        A quantum Plan's counts are read from the Run's chunks and reduced
-        here. A Plan of supplied counts reads the reduction that its
-        classical computation recorded. QSCI has no settings that can change
+        A quantum Plan reads the reduction that its Run recorded before
+        calling `analyze`. Data without one, such as those of a Run
+        interrupted before it recorded the reduction, have their counts read
+        from the Run's chunks and reduced here, and the Result keeps that
+        reduction.
+        A Plan of supplied counts reads the reduction that its classical
+        computation recorded. QSCI has no settings that can change
         after the measurement, so `result.analyze(...)` accepts none.
         """
         from nwqlib._validation import reanalysis_settings
@@ -519,21 +542,26 @@ class QSCI(Method):
         return result
 
     def execute(self, plan, *, run):
-        """Run the static measurements, then record the reduction of their counts in the Run.
+        """Run the static measurements, record the reduction of their counts in the Run, then analyze once.
 
         The measured counts are reduced once, after the last setting
-        returns. The Run keeps the reduction in its QSCI context, which it and
-        a saved Result store as arrays once, so that reopening, reanalysis and
-        `result.acquisition` reuse it without selecting again. A Plan of
-        supplied counts records its reduction in its classical computation.
+        returns and before the Method's `analyze` runs. The Run keeps the
+        reduction in its QSCI context, which it and a saved Result store as
+        arrays once, so that the analysis, reopening, reanalysis and
+        `result.acquisition` reuse it without selecting again. A subclass's
+        `analyze` therefore runs once and may return any Result class. A Plan
+        of supplied counts records its reduction in its classical computation.
         """
         from nwqlib._prepared_execution import execute_static
 
-        result = execute_static(plan, run=run, group_counts=plan.execution == "quantum")
-        if result is None or plan.reconstruction.acquisition is not None or result._summary is None:
-            return result
-        run._method_context(dict)["summary"] = result._summary
-        return self.analyze(plan, run.data, settings={})
+        def record(run):
+            if plan.reconstruction.acquisition is None:
+                context = run._method_context(dict)
+                if "summary" not in context:
+                    from .acquisition import live_counts
+                    context["summary"] = reduce(plan, live_counts(plan, run.data))
+
+        return execute_static(plan, run=run, group_counts=plan.execution == "quantum", before_analysis=record)
 
     def save_archive(self, plan, files):
         from .archive import save
@@ -542,7 +570,7 @@ class QSCI(Method):
     @classmethod
     def load_archive(cls, data, files):
         from .archive import load
-        return load(data, files)
+        return load(cls, data, files)
 
     def save_run_context(self, context, files):
         """Save the recorded reduction of supplied counts, its arrays once each."""
@@ -629,13 +657,52 @@ def _reference_label(problem, reference):
     return sum(1 << i for i in alpha) + sum(1 << (m + j) for j in beta)
 
 
-def _quantum_construction(preparations, problem, repetitions):
+def _measurement_shares(preparations, repetitions, *, combine, limit):
+    """Yield the allocation indices and shot contributions of each measurement.
+
+    Splitting a sequence at the limit can distribute an allocation over
+    two requests. If each allocation fits, the number of requests per
+    sequence is at most its original number of allocations.
+    """
+    if not combine:
+        for i, shots in enumerate(repetitions):
+            yield ((i, shots),)
+        return
+    if limit is not None and limit < max(repetitions):
+        raise ValueError(f"max_guided_shots={limit} cannot fit the largest guided allocation "
+                         f"of {max(repetitions)} shots. Reduce the total shots or raise the limit.")
+    groups = {}
+    for i, preparation in enumerate(preparations):
+        groups.setdefault(preparation.operations, []).append((i, repetitions[i]))
+    for group in groups.values():
+        if limit is None:
+            yield tuple(group)
+            continue
+        shares, remaining = [], limit
+        for i, shots in group:
+            if shots >= remaining:
+                yield (*shares, (i, remaining))
+                shots -= remaining
+                shares, remaining = [], limit
+            if shots:
+                shares.append((i, shots))
+                remaining -= shots
+        if shares:
+            yield tuple(shares)
+
+
+def _quantum_construction(preparations, problem, repetitions, *, guided, combine, limit):
     """Return the construction, experiments, settings and blocks that measure each preparation.
 
     Each experiment allocates q qubits, applies its preparation, measures
     all qubits into classical bits 0..q-1 in order and releases them, with
-    `shots` repetitions. A preparation listed twice shares one block and
-    gets its own experiment and setting. A state input becomes the library's
+    its assigned repetitions. Equal gate sequences share a block. For
+    guided circuits the orbital basis, input and bit map are fixed. Shots
+    of the same sequence therefore have the same ideal distribution and
+    their counts enter the same sum in canonical_counts. Combine their
+    requests in order of first occurrence unless the user wants separate
+    measurements. Each supplied preparation always has its own setting.
+    A state input becomes the library's
     preparation block. A `LogicalPreparation` becomes a QSCI block
     (`_logical_block`) whose gate counts the resource estimate reads, and its
     setting records those counts.
@@ -650,7 +717,10 @@ def _quantum_construction(preparations, problem, repetitions):
     definitions += [Definition(id="allocate", node=Allocate(wire="system")),
                     Definition(id="measure", node=Measure(wire="system", result="occupations")),
                     Definition(id="release", node=Release(wire="system"))]
-    for index, preparation in enumerate(preparations):
+    allocations = _measurement_shares(preparations, repetitions, combine=guided and combine, limit=limit)
+    for index, shares in enumerate(allocations):
+        first = shares[0][0]
+        preparation = preparations[first]
         logical = isinstance(preparation, LogicalPreparation)
         if logical:
             reference = _logical_input(preparation, q)
@@ -660,26 +730,26 @@ def _quantum_construction(preparations, problem, repetitions):
                 raise ApplicabilityError(f"preparation {index} acts on dimension {preparation.basis.dimension}, H "
                                          f"has {q} modes and needs dimension 2**{q}")
             reference, counts = preparation.reference, ()
-        identity = reference.identity
-        if identity not in by_identity:
+        key = preparation.operations if logical else reference.identity
+        if key not in by_identity:
             name = f"preparation_{len(blocks)}"
             blocks.append(_logical_block(name, preparation, problem) if logical else select_preparation(name, preparation))
-            by_identity[identity] = name
+            by_identity[key] = name
             definitions.append(Definition(id=f"call_{name}", node=BlockCall(
                 signature=name, ports=(PortMap(port="system", wire="system"),))))
         experiment = f"setting_{index}"
         definitions += [
             Definition(id=f"body_{index}", node=Sequence(children=(
-                "allocate", f"call_{by_identity[identity]}", "measure", "release"))),
+                "allocate", f"call_{by_identity[key]}", "measure", "release"))),
             Definition(id=f"batch_{index}", node=MeasurementBatch(
                 body=f"body_{index}", settings=(Setting(label=experiment, metadata=MetadataRef(
                     format=METHOD, data=reference)),),
-                repetitions=repetitions[index], observation_kind="counts")),
+                repetitions=sum(n for _, n in shares), observation_kind="counts")),
         ]
         experiments.append(Experiment(name=experiment, batch=f"batch_{index}", setting_index=0,
                                       readout=ReadoutDetails()))
-        settings.append(QSCISetting(experiment=experiment, preparation=index, identity=identity,
-                                    logical_counts=counts))
+        settings.append(QSCISetting(experiment=experiment, preparation=first, identity=reference.identity,
+                                    logical_counts=counts, guided_shots=shares if guided else ()))
     definitions.append(Definition(id="root", node=Sequence(children=tuple(e.batch for e in experiments))))
     program = Program(root="root", definitions=tuple(definitions),
                       registers=(Register(name="system", width=q),),

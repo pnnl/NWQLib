@@ -75,8 +75,10 @@ PROBLEM = "problem.pickle"
 NOISE = "noise-model.json"
 # One format per layer, bumped when a current reader could misread an older directory
 # or could not validate its stored records, so that the older directory is refused by its format
-# (docs/FRAMEWORK.md, "API stability").
-FORMATS = {"constrained": "qhd.constrained_run/6", "refinement": "qhd.refinement_run/7"}
+# (docs/FRAMEWORK.md, "API stability"). The inner Run folders are such records, so a new Run
+# format (_run_journal.RUN_FORMAT) bumps both. Otherwise resume would accept a directory of
+# another release and could write new rounds or levels into it before an inner Run is refused.
+FORMATS = {"constrained": "qhd.constrained_run/8", "refinement": "qhd.refinement_run/9"}
 RESUME = {"constrained": "resume_augmented_lagrangian", "refinement": "resume_box_refinement"}
 
 
@@ -218,9 +220,10 @@ class Directory:
             saved = ArchiveFiles(path, None).read_json(RECORD)
             if saved.get("format") != FORMATS[kind]:
                 raise ValueError(f"{path} holds format {saved.get('format')!r}, not {FORMATS[kind]!r}, the only "
-                                 "format this function resumes. Formats are not converted: resume the directory "
-                                 "with the NWQLib release and resume function that match its format, or run the "
-                                 "problem again in a new directory.")
+                                 "format this function resumes. Formats are not converted. Resume the directory "
+                                 "with the NWQLib release and resume function that match its format. Running the "
+                                 "problem again in a new directory repeats its work and, on a paid backend, its "
+                                 "cost.")
             yield cls(path, kind, saved["settings"], saved)
 
     def bind(self, backend):
@@ -476,43 +479,20 @@ def closed_trace(folder, backend):
 
 
 def unrecoverable(error, directory, *, end=False):
-    """Whether ``error`` of a reopened Run's continuation must propagate, with a note if so.
+    """Decide whether a durable QHD controller must leave this Run open.
 
-    Two outcomes that an interruption leaves in a Run cannot finish without new counted work.
-    ``Run.resume`` raises ``RunFailed`` with status ``uncertain`` for an attempt whose outcome no route can
-    bring back, such as an interrupted local measurement or classical evolution, or a lost acknowledgement
-    that the backend cannot reconcile (``Run._raise_unrecoverable_outcome``).
-    ``_prepared_execution.PreparationNotRebuilt`` reports a local preparation that was counted but has no
-    preparation record, because it failed or was interrupted (``_prepared_execution._unbuilt``, raised by
-    ``execute_static`` before any new submission and by ``_prepare_static_item`` for its own item). Their
-    counted work stays spent, the Run repeats neither, and resume never gives a round or level a second Run.
-    The resume functions therefore cannot pass this round or level by themselves. A stopped preparation has
-    one way through, which the note names: ``Run.resume(rebuild_preparations=True)`` on the Run of that round
-    or level, after which the resume function continues from that Run. An uncertain attempt has none. By
-    default the error propagates instead of
-    ending the run as ``inner_failed``. The outer record keeps its saved rounds and levels unchanged,
-    while the Run keeps the step counted and records an interrupted attempt as uncertain, so a later
-    resume can still use an original outcome that becomes retrievable, for example a job that the backend
-    can reconcile later.
-
-    With ``end``, the ``end_at_unfinishable`` argument of the resume functions, the function returns
-    False, and the caller records the error as it records any inner failure (``_outer.inner_failure``).
-    After a completed round or level the run then ends with ``inner_failed``, keeps what has completed
-    and records the error's type and text as the failure. Before anything has completed the error still
-    propagates, as any first failure does. A local process that stopped during an evolution never
-    delivers a late outcome, so without this choice the completed rounds could not be returned as a
-    result. Ending the run neither repeats nor replaces the step, whose counted work stays spent.
-
-    Every other error of a continued Run is one that an uninterrupted run can meet at the same point,
-    and the layers record it as they do there. The exception is an interruption between an inner
-    failure and the next commit of the outer record, after which the reopened Run can report that
-    failure in another form, for example a preparation that raised as ``PreparationNotRebuilt``.
-
-    ``directory`` is the run directory, which the note names.
+    A submission or preparation that can be checked again always keeps
+    its Run. For a lost local result or an interrupted preparation,
+    end_at_unfinishable allows a controller with completed rounds or
+    levels to report those results without repeating the lost work.
     """
     from nwqlib._prepared_execution import PreparationNotRebuilt
     from nwqlib.execution import RunFailed
 
+    if isinstance(error, RunFailed) and error.can_refresh:
+        error.add_note(f"The durable run in {directory} keeps its committed rounds and levels. "
+                       "Resume it to look for the original request again.")
+        return True
     if end or not (isinstance(error, RunFailed) and error.status == "uncertain"
                    or isinstance(error, PreparationNotRebuilt)):
         return False

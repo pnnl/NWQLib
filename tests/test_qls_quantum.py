@@ -291,52 +291,6 @@ def test_a_run_synthesizes_its_phases_at_its_first_preparation_and_reuses_them_a
     assert nwqlib.solve(selected).phase_record != identity and len(solves) == 2
 
 
-def test_instruction_support_is_checked_for_each_block_that_the_phase_pass_calls():
-    """A device profile must support the blocks the circuit executes: the phase pass's children, not the pass.
-
-    A catalogue that lists the RHS preparation and every child of the
-    composite phase pass makes each of their support checks feasible, with
-    no entry for the composite, which has no gate of its own. Removing the
-    entry of the forward query makes exactly the definitions with that
-    implementation, control and adjoint flags infeasible.
-    """
-    from _profile_fixtures import stored_inputs
-    from nwqlib.backends import InstructionSupport, assess
-
-    selected = choose(A=np.array([[1.0, 0.3], [0.3, 0.6]]), b=[0.8, -0.4], epsilon_inv=0.05,
-                      block_encoding="dense_dilation")
-    (phase_pass,) = (record for record in selected.construction.selections if record.calls)
-    built = {record.content_id: record
-             for record in (*(r for r in selected.construction.selections if not r.calls),
-                            *(call.definition for call in phase_pass.calls))}
-    _, _, profile, allocation, context, runtime, at = stored_inputs()
-
-    def key(record):
-        return record.implementation.content_id, record.controlled, record.adjoint
-
-    def statuses(listed):
-        support = tuple({key(r): InstructionSupport(implementation=r.implementation, controlled=r.controlled,
-                                                    adjoint=r.adjoint, max_qubits=selected.reconstruction.width)
-                         for r in listed}.values())
-        configuration = profile.configuration.revise(target=profile.configuration.target.revise(instructions=support))
-        placed = allocation.revise(configuration_id=configuration.content_id)
-        (model,) = profile.models
-        model = model.revise(domain=model.domain.revise(configuration_id=configuration.content_id,
-                                                        allocation_id=placed.content_id))
-        assessed = assess(selected, selected.resolve(selected.experiments[0].name),
-                          profile=profile.revise(configuration=configuration, models=(model,)), allocation=placed,
-                          context=context, runtime=runtime, assessed_at=at)
-        return {item.quantity: item.status for item in assessed.capability.details
-                if item.scope == "selected instruction support"}
-
-    assert statuses(built.values()) == {record.signature.name: "feasible" for record in built.values()}
-    query = next(r for r in built.values() if r.signature.name.startswith("original_A_query"))
-    unsupported = {r.signature.name for r in built.values() if key(r) == key(query)}
-    assert statuses(r for r in built.values() if key(r) != key(query)) == {
-        record.signature.name: "infeasible" if record.signature.name in unsupported else "feasible"
-        for record in built.values()}
-
-
 def _two_setting_plan():
     """Plan the X and Z settings of a 2 x 2 quadratic form with 8 shots each."""
     return nwqlib.plan(LinearSystem(A=[[1.1, 0.1], [0.1, 0.9]], b=[1.0, 0.25]), method=QLS(),
@@ -393,61 +347,6 @@ def test_the_memory_check_charges_the_phase_rotations_of_a_run_once(composites_s
         assert second.temporary == second.logical
     else:
         assert second.temporary - second.logical >= rotations
-
-
-def test_a_run_whose_phase_index_was_lost_reads_its_committed_record_again(tmp_path, monkeypatch):
-    """The phase record a Run committed, not its live index, decides the phases of its later circuits.
-
-    After the first of two settings is prepared, the method context loses
-    its index of phase records, while the record stays committed in the
-    Run's folder. Submitting both settings reads that record again, so no
-    synthesis runs, both preparation records name it and the Result takes
-    its residual.
-    """
-    solves = _counted_phase_solves(monkeypatch)
-    selected = _two_setting_plan()
-    recipe = selected.reconstruction.phase_recipe
-    prepared = nwqlib.prepare(selected, directory=tmp_path / "run", progress=False)
-    with prepared.run as run:
-        (identity,) = run.prepared_artifacts[0].logical.evidence
-        record = run._state["method_context"]["qls_phases"][recipe.content_id]
-        run._state["method_context"]["qls_phases"].clear()
-        nwqlib.submit(prepared)
-        result = run.wait()
-        assert len(run.trace.events) == 2
-        assert {artifact.logical.evidence for artifact in run.prepared_artifacts} == {(identity,)}
-    assert len(solves) == 1
-    assert (result.phase_record, result.phase_error) == (identity, record.residual)
-    np.testing.assert_array_equal(result.data.method_context["qls_phases"][recipe.content_id].phases, record.phases)
-
-
-@pytest.mark.parametrize(("loss", "reason"), [("no folder", "the Run has no folder that keeps it"),
-                                              ("file removed", "the Run's folder cannot be read")])
-def test_a_run_that_cannot_read_its_committed_phases_again_refuses_its_next_circuit(tmp_path, monkeypatch, loss,
-                                                                                     reason):
-    """Phases named by a committed preparation record are never replaced by a new synthesis.
-
-    The method context loses its index after the first of two settings is
-    prepared, and the record cannot be read again: the Run keeps no folder,
-    or its phase file was removed. Submitting runs the first setting, whose
-    circuit holds the named phases, and refuses the second setting's
-    preparation, naming the record, before its circuit exists. Nothing is
-    synthesized, and the first setting's submission stays in the Run.
-    """
-    solves = _counted_phase_solves(monkeypatch)
-    folder = None if loss == "no folder" else tmp_path / "run"
-    prepared = nwqlib.prepare(_two_setting_plan(), directory=folder, progress=False)
-    with prepared.run as run:
-        (identity,) = run.prepared_artifacts[0].logical.evidence
-        run._state["method_context"]["qls_phases"].clear()
-        if folder is not None:
-            (path,) = folder.rglob("*qls-phases-*.npy")
-            path.unlink()
-        with pytest.raises(ValueError, match=f"preparation records name the QLS phase record {identity}, and {reason}"):
-            nwqlib.submit(prepared)
-            run.wait()
-        assert len(solves) == 1 and len(run.prepared_artifacts) == 1
-        assert len(run.trace.events) == 1 and run.trace.events[0].prepared_id == run.prepared_artifacts[0].content_id
 
 
 def test_phases_whose_preparation_record_failed_to_commit_are_synthesized_again(tmp_path, monkeypatch):
@@ -534,36 +433,21 @@ def test_each_phase_pass_binds_the_phases_of_its_own_recipe(monkeypatch):
     assert facts["reference.inverse_relative_error"] is None
 
 
-def test_a_refused_phase_synthesis_stops_the_first_preparation_before_any_provider_work(
-    tmp_path, monkeypatch, ibm_runtime_spy
-):
-    """A phase target that no synthesis meets refuses at the first preparation, before compilation or a job.
-
-    The offline IBM device stands in for a paid backend. Its adapter's
-    preparation, which compiles and uploads, and its launch are counted, as
-    are the provider's job requests. The solver's own rule refuses the
-    target 1e-30 (a ``ValueError`` that is not a ``ResourceLimitError``),
-    the Plan keeps its identity, and the saved Run holds no phases and no
-    preparation, so no angles remain to be submitted.
-    """
+def test_a_refused_phase_synthesis_leaves_no_preparation_or_angles_to_submit(tmp_path):
+    """The phase solver rejects 1e-30 on the first preparation, leaving the original Plan intact."""
     from nwqlib._limits import ResourceLimitError
-    from nwqlib.backends import IBMRuntimeBackend
     from nwqlib.operators import ingest_pauli
     from nwqlib.subroutines.qsp.phases import _QSPPhaseConvergenceError
 
-    entered = []
-    for name in ("prepare", "launch"):
-        monkeypatch.setattr(IBMRuntimeBackend, name, lambda *args, _name=name, **kwargs: entered.append(_name))
     output = NormalizedExpectation(observable=ingest_pauli((("Z", 1.0),), num_qubits=1))
     selected = nwqlib.plan(LinearSystem(A=np.array([[1.1, 0.1], [0.1, 0.9]]), b=[1.0, 0.25]), output=output,
                            method=QLS(phase_tol=1e-30, block_encoding="dense_dilation"), shots=100, seed=7)
     identity = selected.content_id
     with pytest.raises(_QSPPhaseConvergenceError, match="phase_tol") as refused:
-        nwqlib.prepare(selected, backend=ibm_runtime_spy.connection, directory=tmp_path / "run", progress=False)
+        nwqlib.prepare(selected, directory=tmp_path / "run", progress=False)
     assert not isinstance(refused.value, ResourceLimitError) and refused.value.evidence.fft_lengths
-    assert entered == [] and ibm_runtime_spy.api.requests == []
     assert selected.content_id == identity
-    with nwqlib.load_run(tmp_path / "run", backend=ibm_runtime_spy.connection, progress=False) as run:
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
         assert run.prepared_artifacts == () and run.trace.events == ()
         assert not (run._state["method_context"] or {}).get("qls_phases")
 
@@ -711,8 +595,11 @@ def test_padded_normalized_counts_take_the_prefix_mass_from_an_unrotated_later_g
     group mean is (r - 3)/(r + 5), and the physical-prefix fraction of the
     unrotated group is (r1 + 3)/(r1 + 5). Coordinate 1 is decoded from the
     measured positions of the compact register, not from the physical wires.
+    An analysis of the same data decodes each group's count table once, the
+    later mass group included, and gives the same Result.
     """
     from nwqlib.backends import qiskit_aer
+    from nwqlib.execution import ObservationChunk
 
     observable = np.array([[1.0, 1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 0.0, 0.0]])
     selected = choose(output=NormalizedExpectation(observable=observable), shots=12)
@@ -737,6 +624,16 @@ def test_padded_normalized_counts_take_the_prefix_mass_from_an_unrotated_later_g
     assert result.algorithm_success_mass == 1.0 and result.physical_slice_mass == (r1 + 3) / (r1 + 5)
     assert result.value == pytest.approx(((r0 - 3) / (r0 + 5) + (r1 - 3) / (r1 + 5)) / ((r1 + 3) / (r1 + 5)),
                                          rel=1e-14, abs=0)
+    decoded, histogram = [], ObservationChunk.histogram
+
+    def counted(chunk, *args, **kwargs):
+        decoded.append(chunk.experiment)
+        return histogram(chunk, *args, **kwargs)
+
+    monkeypatch.setattr(ObservationChunk, "histogram", counted)
+    again = selected.method.analyze(result.plan, result.data, settings={})
+    assert sorted(decoded) == ["group_0", "group_1"]
+    assert again.model_dump(exclude={"origin", "content_id"}) == result.model_dump(exclude={"origin", "content_id"})
 
 
 def test_sampled_register_position_reads_the_wire_its_layout_names():
@@ -1348,14 +1245,12 @@ def test_classical_shortcut_admits_the_lapack_workspace_of_its_factorization(sol
     nwqlib.plan(problem, method=QLS(**options, max_bytes=2*factor_bytes(2*n)), output=output, execution="classical")
 
 
-def test_a_collected_repeat_of_a_measured_setting_stops_qls_before_its_next_setting(tmp_path):
-    """QLS analyzes one measurement per setting, so a collected repeat of a measured setting stops the Run at once.
+def test_qls_completes_with_the_original_setting_and_keeps_a_collected_repeat(tmp_path):
+    """The first measurement of group_0 is assigned when the Run resumes.
 
-    group_0 is measured directly and joins its setting when the Run resumes, which max_total_circuits=1 then stops
-    before group_1. A collected second measurement of group_0 would make the analysis refuse after group_1 was paid
-    for, so the reopened Run refuses before any preparation or job, and both measurements stay readable. Left
-    uncollected, the same second measurement is an independent acquisition, and the Run measures group_1 once and
-    completes from the first measurement of each setting.
+    Measuring that setting again costs another eight shots. The reopened Run
+    needs only group_1, and the Result uses the two planned measurements.
+    All three measurements stay readable and count against the limit.
     """
     from nwqlib.execution import ExecutionLimits, Run, prepare_experiment, submit_experiment
 
@@ -1372,21 +1267,18 @@ def test_a_collected_repeat_of_a_measured_setting_stops_qls_before_its_next_sett
              limits=ExecutionLimits(max_total_circuits=1)) as run:
         owned = measure_first(run)
         assert run.collect(owned)
-        with pytest.raises(ValueError, match="max_total_circuits=1 cannot admit"):
+        with pytest.raises(ValueError, match="max_total_circuits=1"):
             run.resume()
         run.extend_limits(max_total_circuits=3)
         repeat = measure_first(run)
-        run.save(tmp_path / "uncollected")
         assert run.collect(repeat)
     with nwqlib.load_run(tmp_path / "run", progress=False) as run:
-        with pytest.raises(RuntimeError, match=rf"setting '{first}' has the collected measurement {repeat.attempt} "
-                                               rf"besides its own measurement {owned.attempt}, and QLS analyzes one "
-                                               "measurement per setting"):
-            run.resume()
         assert spent(run) == (2, 2, 16)
+        result = run.wait(timeout=4, poll_interval=0)
+        assert spent(run) == (3, 3, 24)
         assert [run.completed_observation(chunk.attempt) for chunk in (owned, repeat)] == [owned, repeat]
-    with nwqlib.load_run(tmp_path / "uncollected", progress=False) as run:
-        assert run.wait(timeout=4, poll_interval=0) is not None and spent(run) == (3, 3, 24)
-        collected = {chunk.experiment: chunk.attempt for chunk in run.observations.chunks}
-        assert len(run.observations.chunks) == 2 and collected[first] == owned.attempt and second in collected
-        assert run.completed_observation(repeat.attempt).returned_shots == 8
+        measured = {chunk.experiment: chunk for chunk in result.data.observations.chunks}
+        assert measured[first] == owned
+        assert set(result.contribution_ids) == {owned.content_id, measured[second].content_id}
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert run.wait().content_id == result.content_id and spent(run) == (3, 3, 24)

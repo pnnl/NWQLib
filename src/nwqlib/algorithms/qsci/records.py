@@ -153,15 +153,23 @@ class QSCISetting(Record):
 
     Attributes:
         experiment: Name of the Plan's experiment that measures it.
-        preparation: Position in the guided or user-supplied preparation sequence.
+        preparation: Index of the first preparation measured by this
+            setting in the guided or user-supplied sequence.
+        guided_shots: Pairs of index into `guided_preparations` and
+            shots contributed to this setting. An allocation split at the
+            shot limit contributes to both settings.
+            The backend reports one histogram for the setting. Empty for
+            supplied preparations.
         identity: Identity of that preparation's input.
         logical_counts: `(gate, count)` pairs of a `LogicalPreparation`,
             before compilation, or `()` for a state or circuit whose gates
             QSCI does not know.
     """
 
+    schema_version: Literal[2] = 2
     experiment: Text
     preparation: NonnegativeInt
+    guided_shots: tuple[tuple[NonnegativeInt, PositiveInt], ...] = ()
     identity: Text
     logical_counts: tuple[tuple[Text, NonnegativeInt], ...] = ()
 
@@ -192,7 +200,7 @@ class QSCIReconstruction(Record):
         measurement_problem: Hamiltonian in the orbitals in which the
             counts were measured. Use it with `analyze_counts` to reanalyze
             those counts. `plan.problem` holds the original input.
-        guided_preparations: Generated circuits in measurement order for
+        guided_preparations: All generated circuits in allocation order for
             the automatic quantum workflow, otherwise an empty tuple.
         spatial_rotation: Columns of the measured spatial orbitals expressed
             in the input basis, or None when no rotation was performed.
@@ -230,16 +238,11 @@ class QSCIReconstruction(Record):
     workspace_bytes: NonnegativeInt
     string_applications: NonnegativeInt
 
-    def _plan_sampling_summary(self, plan):
-        """QSCI measures each experiment once at the shot count of its selected batch."""
-        shots = [plan._point_shots(experiment) for experiment in plan.experiments]
-        low, high = min(shots), max(shots)
-        per_setting = str(low) if low == high else f"{low}–{high}"
-        return f"total_shots={sum(shots)}, settings={len(shots)}, shots_per_setting={per_setting}"
-
     def _plan_summary_lines(self):
         if self.acquisition is None:
             source = _count(len(self.settings), "measured preparation")
+            if self.guided_preparations and len(self.settings) < len(self.guided_preparations):
+                source += f" after combining {len(self.guided_preparations)} guided shot allocations"
             forecast = "Further workspace depends on the occupations in the counts."
         else:
             source = "supplied occupation counts"
@@ -525,7 +528,11 @@ class QSCIResult(Result):
     With `solver="measured_space"`, the answer can lie above the lowest
     eigenvalue of `H` restricted to all candidate determinants, because the
     correction need not solve that restriction. The nested core is kept
-    beside it.
+    beside it. With spin-string enrichment, the default, the final Ritz
+    solve has one direction for the corrected measured-space vector and one
+    for each added determinant (`FrontierEnrichment.trial_dimension`), so
+    the answer can also lie above the lowest eigenvalue of `H` restricted to
+    the returned determinants.
 
     Attributes:
         eigenvalue: The energy, in the Problem's unit.

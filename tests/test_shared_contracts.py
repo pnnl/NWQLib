@@ -47,8 +47,6 @@ def test_root_import_stays_lazy() -> None:
         "    module = getattr(nwqlib, name)\n"
         "    if name in nwqlib._SCIENTIST_OPERATIONS:\n"
         "        assert module.__module__ == 'nwqlib.scientist' and module.__name__ == name\n"
-        "    elif name in nwqlib._SEARCH_OPERATIONS:\n"
-        "        assert module.__module__ == 'nwqlib.search' and module.__name__ == name\n"
         "    elif name in nwqlib._SCIENTIFIC_INPUTS:\n"
         "        assert isinstance(module, type)\n"
         "        assert module.__module__ == 'nwqlib.problems.records' and module.__name__ == name\n"

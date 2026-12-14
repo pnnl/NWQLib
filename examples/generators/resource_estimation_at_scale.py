@@ -1,7 +1,7 @@
 # %% [markdown]
 # # Quantum resource estimates at up to 100 qubits in seconds: linear systems, ODEs, eigenvalues and optimization
 #
-# In seconds, this notebook plans five quantum algorithms at up to 100 qubits. No state-vector simulator can hold 100 qubits, whose amplitudes alone occupy $2\times10^{31}$ bytes. The notebook builds and simulates no circuit for these algorithms and labels every count as exact, an upper bound, an estimate or unavailable.
+# This notebook estimates the resources of five quantum algorithms at up to 100 system qubits. The amplitudes of a dense complex128 state vector on 100 qubits alone take about $2\times10^{31}$ bytes. Planning uses the circuit descriptions and allocates no state vector.
 #
 # The five algorithms are:
 #
@@ -13,13 +13,13 @@
 #
 # Install with `python -m pip install "nwqlib[aer,notebook]"`. To work on NWQLib itself, run `python -m pip install -e ".[aer,notebook]"` in a clone of the repository instead.
 #
-# The planned circuits reach 109 logical qubits. Separate cells build and compile circuits of up to 25 qubits for comparison. A full run executes these cells, but you can skip them when you only need the planning numbers. The full notebook, including those cells, took 22 s in the recorded run with Python 3.12.14, Qiskit 2.6.0 and Aer 0.18.0 on macOS arm64.
+# The planned circuits reach 109 logical qubits. Separate cells build and compile circuits of up to 25 qubits for comparison. A full run executes these cells, but you can skip them when you only need the planning numbers. The full notebook, including those cells, took 22 s in a timed run with Python 3.12.14, Qiskit 2.6.0 and Aer 0.18.0 on macOS arm64. The saved cell outputs use Python 3.14.10, Qiskit 2.6.2 and Aer 0.18.4.
 #
 # > **How to read this notebook.** The overview and "Before committing" come first, and the explanation starts at Section 1.
 # >
 # > - Overview and Before committing: one QLS call at 100 qubits, the result card with its cost, the labels, compiled checks of the gate-count formulas, each plan's quantum and classical cost, and a refusal at a construction-work limit
 # > - Sections 1 to 5 and the summary: tune a linear solve, budget heat-flow errors, compare two Hamiltonians and the two QHD encodings, count the measurements of a GCiM trial basis
-# > - Appendices A to F: formulas with independent checks, evidence labels, the capacity assessment, limits at this scale, the full compiled comparison, and cells for your own problem
+# > - Appendices A to F: formulas with independent checks, evidence labels, state-vector memory, limits at this scale, the full compiled comparison, and cells for your own problem
 #
 # ## Overview
 
@@ -484,47 +484,7 @@ show_accuracy_summary(compiled_checks, compile_seconds)
 #
 # Construction work is NWQLib's upper bound on the classical work of building each circuit. It is counted in work units, a nominal measure of classical computation that NWQLib derives from the problem sizes by formula ([work units](../docs/glossary.md#work-units)). Its units combine estimates of arithmetic and of circuit construction, and they are neither a uniform count of scalar operations nor a time.
 #
-# The memory and the planning and estimation seconds are measured here.
-
-# %% jupyter={"source_hidden": true}
-# The illustrative one-pebibyte allocation that `assess` compares a state vector with, and the function that
-# calls `assess`, which the next visible cell and Appendix C use. The cell itself plans and runs nothing.
-## Setup: imports and the fixed assessment date
-from datetime import datetime, timedelta, timezone
-
-from nwqlib.backends import AER_STATEVECTOR_TARGET, assess
-from nwqlib.backends.profiles import Allocation, DeviceConfiguration, DeviceProfile
-from nwqlib.core import Limit, Source, Unit
-from nwqlib.evidence import Evidence
-
-assessed_at = datetime(2026, 9, 26, tzinfo=timezone.utc)  # fixed, so that the stored assessment is reproducible
-
-## NWQLib: describe an illustrative 1 PiB allocation for an unpartitioned complex128 state vector
-illustration = Source(name="illustrative one-PiB allocation", version="1",
-                      domain="unpartitioned complex128 capacity illustration", reference="16 bytes per amplitude times 2**n")
-configuration = DeviceConfiguration(
-    name="capacity illustration", version="1", target=AER_STATEVECTOR_TARGET, hardware=illustration, build=illustration,
-    runtime=Source(name=AER_STATEVECTOR_TARGET.name, version="illustration", domain="declared runtime",
-                   reference="no runtime invoked"),
-    precision="complex128", representation="statevector")
-declared = Evidence(kind="external_specification", source=illustration)
-profile = DeviceProfile(configuration=configuration, recorded_at=assessed_at - timedelta(days=1),
-                        valid_until=assessed_at + timedelta(days=1), evidence=declared)
-allocation = Allocation(
-    name="illustrative 1 PiB grant", configuration_id=configuration.content_id, locations=("logical_device",),
-    topology="single_device", recorded_at=profile.recorded_at, valid_until=profile.valid_until, evidence=declared,
-    limits=(Limit(stage="execution", metric="memory", unit=Unit(symbol="byte", dimension="bytes"), kind="capacity_stock",
-                  value=2**50, scope="logical_device"),))
-
-
-## Setup: assess the last experiment of a plan against the allocation with assess
-def state_vector_assessment(selected_plan):
-    """Assess the last experiment of a plan against the allocation: (state-vector bytes, status, evidence kind)."""
-    assessment = assess(selected_plan, selected_plan.resolve(selected_plan.experiments[-1].name), profile=profile,
-                        allocation=allocation, context=ResourceContext(basis="cx", batch_schedule="serial"),
-                        assessed_at=assessed_at)
-    body = next(detail for detail in assessment.capacity.details if detail.quantity == "native state body")
-    return float(body.fact.value.numerator), assessment.capacity.status, body.fact.evidence.kind
+# The table reports the measured peak memory of this Python process and the time spent planning and estimating. For comparison, `statevector_bytes` gives a lower bound on the memory for one dense complex128 state vector at the planned circuit width.
 
 # %%
 ## NWQLib: read the qubits, CX gates, shots and construction work of each 100-qubit plan, with its seconds
@@ -542,12 +502,10 @@ ledger = [(name, logical_qubits(folded),
                 for model in ("Ising", "Heisenberg")),
               ("GCiM", gcim_cx[100], gcim_cx[100], (("GCiM plan", 100), ("GCiM CX", 100))))]
 
-## NWQLib: assess the QLS state vector against the 1 PiB allocation, and add it as a row
-body_bytes, status, evidence = state_vector_assessment(qls[100])  # calls assess (hidden cell above)
-ledger.append(("Simulating the QLS circuit instead", logical_qubits(qls_cx[100]), "none", "none",
-               f"{body_bytes:.3g} bytes of state vector, {status} for a 1 PiB allocation, "
-               f"{'a proven relation' if evidence == 'proved_relation' else evidence}",
-               "none", "not run"))
+## NWQLib: read the memory bound for a dense simulation of the QLS circuit
+body_bytes = number(qls_cx[100].quantity("statevector_bytes", location="logical_device"))
+ledger.append(("Simulating the QLS circuit", logical_qubits(qls_cx[100]), "none", "none",
+               f"at least {body_bytes:.3g} bytes for one complex128 state vector", "none", "not run"))
 
 ## Display only: the cost table
 show_table(ledger, headers=("Plan at q = 100", "Logical qubits", "CX gates", "Shots", "Classical memory",
@@ -1057,6 +1015,8 @@ show_qhd_table(QHD_GRID_POINTS,
 
 # %% [markdown]
 # ## 5. Eigenvalues with GCiM: a fixed trial basis for a parity Hamiltonian
+#
+# The six settings here use 1,024 shots each. Calling `run.measure_extra` for one setting repeats its full request, bringing the total from 6,144 to 7,168 shots. The [H₂ example](gcim_qfd_shallow_workflows.ipynb) uses `PencilSampling`, which lets you choose how many shots to add to a main measurement.
 #
 # A fixed GCiM trial basis of two product states needs six measurement settings at every size from 80 to 100 qubits. The generator-coordinate-inspired method (GCiM) approximates eigenvalues of a Hamiltonian $A$ by projecting it onto the span of a few trial states $\phi_i$ ([Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3)).
 #
@@ -1721,7 +1681,7 @@ show_table([(q, *(f"{formula:,} / {format_value(record)}" for formula, record in
 # | GCiM CX | `estimate` with `basis="cx"`, `upper_bound` | Upper bound | All settings at all shots, before optimization and routing |
 # | Depth and T gates of the QLS and LCHS plans | No resource formula of these constructions (table below) | Unavailable | Never reported as zero |
 # | Time | Local wall-clock observations | None | Measured planning and estimation time, not an execution forecast |
-# | State-vector body | `proved_relation` in the capacity assessment (Appendix C) | Exact count | Exact representation-specific body requirement |
+# | State-vector memory | `statevector_bytes` (Appendix C) | Lower bound | One dense complex128 state vector, excluding workspace |
 #
 # The LCHS component bounds carry `numerical_estimate` evidence. That label is weaker than the exact real-arithmetic theorems behind the formulas and correctly leaves the rounding of the circuit implementation outside the claim.
 
@@ -1743,29 +1703,23 @@ show_table([("Python", platform.python_version()), ("NumPy", np.__version__), ("
            headers=("Software", "Version"), details="Environment of this execution")
 
 # %% [markdown]
-# ### C. The capacity assessment
+# ### C. State-vector memory
 #
-# NWQLib's `assess` compares a planned experiment with a declared device allocation. The collapsed cell of "Before committing" declares an illustrative single-device allocation of one pebibyte ($2^{50}$ bytes) for a complex128 state vector. The next cell assesses the last experiment of each 100-qubit plan against that allocation.
+# Compare the estimate with the memory you have. One unpartitioned complex128 state vector on $n$ qubits stores $2^n$ amplitudes at 16 bytes each. The table uses an example budget of 1 PiB ($2^{50}$ bytes). A larger vector alone rules out this representation on that device. A smaller one leaves the simulator workspace and any simultaneous copies to check.
 #
-# The collapsed cell declares no device inventory or timing model beyond this allocation.
-#
-# The assessment proves that the state-vector body does not fit by comparing integer bit lengths, and it allocates no state. Unknown additional workspace stays unknown, and it cannot make an oversized body fit. The result does not depend on scientific accuracy and does not claim that every kind of simulator needs a full vector.
+# When branches use different numbers of qubits, NWQLib uses only a width that every path reaches to compute the lower bound.
 
 # %%
-## NWQLib: assess the last experiment of each 100-qubit plan against the 1 PiB allocation, timed
+budget_bytes = 2**50
 capacity = []
-for family, selected_plan, folded in (("QLS", qls[100], qls_cx[100]), ("LCHS", lchs[100], lchs_cx[100]),
-                                      ("QPE, Ising", qpe["Ising", 100], qpe_fold["Ising", 100])):
-    # timed runs state_vector_assessment(selected_plan), which calls assess, and records its seconds.
-    body_bytes, status, evidence = timed((family, "assess"), state_vector_assessment, selected_plan)
-    capacity.append((family, logical_qubits(folded), body_bytes, status, evidence, SECONDS[family, "assess"]))
+for family, folded in (("QLS", qls_cx[100]), ("LCHS", lchs_cx[100]), ("QPE, Ising", qpe_fold["Ising", 100])):
+    body_bytes = number(folded.quantity("statevector_bytes", location="logical_device"))
+    capacity.append((family, logical_qubits(folded), float(body_bytes), body_bytes > budget_bytes))
 
-## Display only: the assessment of each plan
-show_table(capacity, headers=("Plan", "Circuit width n", "State-vector body, bytes", "Capacity",
-                              "Evidence", "assess, s"))
+show_table(capacity, headers=("Plan", "Logical qubits", "State-vector lower bound, bytes", "Exceeds 1 PiB"))
 
 # %% [markdown]
-# Each body equals $16\cdot2^n$ bytes for its circuit width $n$. Each assessment reports `infeasible` with `proved_relation` evidence for the body. The other memory details stay unknown.
+# These bounds apply to a dense state vector. Compressed representations have different memory requirements.
 #
 # ### D. Limits at this scale
 #

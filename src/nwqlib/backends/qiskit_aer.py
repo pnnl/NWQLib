@@ -713,38 +713,27 @@ def _admit_aer_saved_buffers(observation, *, width, memory_mb, state_threads, in
     used = 0
 
     def charge(amount, what):
+        # The refusal gives the amount of the first array that does not fit and,
+        # after earlier arrays, the total so far, which is a lower bound on the need.
         nonlocal used
-        remaining = limit - used
-        if amount > remaining:
-            raise ValueError(
-                f"{what}: counted={used}, requested={amount}, "
-                f"remaining={remaining}, minimum={used + amount} bytes; "
-                f"simulator_memory_mb={memory_mb} ({limit} bytes)"
-            )
-        used += amount
+        total = used + amount
+        if total > limit:
+            part = f"its {what}" if not used else f"its {what} of {amount} bytes with the arrays counted before"
+            raise ValueError(f"the simulation needs at least {total} bytes ({-(-total >> 20)} MiB) for {part}, more "
+                             f"than simulator_memory_mb={memory_mb} ({limit} bytes)")
+        used = total
 
-    def charge_power(coefficient, exponent, what):
-        amount = coefficient << exponent
-        if amount > limit - used:
-            raise ValueError(
-                f"{what}: counted={used}, requested={coefficient}*2**{exponent}, "
-                f"remaining={limit - used}, "
-                f"minimum={used}+{coefficient}*2**{exponent} bytes; "
-                f"simulator_memory_mb={memory_mb} ({limit} bytes)"
-            )
-        charge(amount, what)
-
-    charge_power(16, width, "live complex128 state")
+    charge(16 << width, "live complex128 state")
     if injected:
         # The set_statevector parameter and Aer's copy of it.
-        charge_power(32, width, "directly set initial state")
+        charge(32 << width, "directly set initial state")
     # Everything charged below is a kept save.
     simulation = used
     if observation.kind != "trajectory":
         if observation.kind == "amplitudes":
-            charge_power(16, width, "saved amplitudes")
+            charge(16 << width, "saved amplitudes")
         elif observation.kind == "probabilities":
-            charge_power(8, len(observation.qubits), "saved probabilities")
+            charge(8 << len(observation.qubits), "saved probabilities")
         return used - simulation
     state_positions = set()
     probability_saves = set()
@@ -757,7 +746,7 @@ def _admit_aer_saved_buffers(observation, *, width, memory_mb, state_threads, in
             raise ValueError(f"Aer executes a readout view only for a Pauli or probability point, not {point.id!r}")
         if point.kind in {"amplitudes", "reduction"}:
             if point.position not in state_positions:
-                charge_power(16, width, f"saved state for point {point.id!r}")
+                charge(16 << width, f"saved state for point {point.id!r}")
                 state_positions.add(point.position)
         elif point.kind == "probabilities":
             identity = (point.position, point.qubits, view)
@@ -766,7 +755,7 @@ def _admit_aer_saved_buffers(observation, *, width, memory_mb, state_threads, in
             k = len(point.qubits)
             if not 1 <= k <= width or any(q >= width for q in point.qubits):
                 raise ValueError("probability wires must belong to the native layout")
-            charge_power(8, k, f"saved probabilities for point {point.id!r}")
+            charge(8 << k, f"saved probabilities for point {point.id!r}")
             probability_saves.add(identity)
             full_sorted = k == width and all(q == j for j, q in enumerate(point.qubits))
             if not full_sorted:
@@ -781,8 +770,7 @@ def _admit_aer_saved_buffers(observation, *, width, memory_mb, state_threads, in
             raise ValueError(f"unsupported trajectory point kind {point.kind!r}")
     kept = used - simulation
     if largest_general_marginal is not None:
-        charge_power(16 * state_threads, largest_general_marginal,
-                     "temporary probability and uint64 index arrays")
+        charge(16 * state_threads << largest_general_marginal, "temporary probability and uint64 index arrays")
     return kept
 
 
@@ -1352,14 +1340,16 @@ def _prepare_aer_execution(
     )
 
 
-def _submit_aer_execution(prepared: _PreparedAerExecution) -> BackendRunResult:
+def _submit_aer_execution(prepared: _PreparedAerExecution, run_options=None) -> BackendRunResult:
     """Submit the already translated Aer circuit, with no further translation, counting or readout edits.
 
     A row of a translated template binds its values to a copy of the shared
     circuit here and runs with its own seed, which overrides the seed of the
-    template's simulator.
+    template's simulator. ``run_options``, such as the simulator memory of
+    the Run that submits the circuit (``AerBackend.execution_options``),
+    apply to this job alone, so the prepared simulator object is unchanged.
     """
-    circuit, options = prepared.circuit, {}
+    circuit, options = prepared.circuit, dict(run_options or {})
     if prepared.values is not None:
         by_name = {parameter.name: parameter for parameter in circuit.parameters}
         circuit = circuit.assign_parameters(
@@ -1372,6 +1362,10 @@ def _submit_aer_execution(prepared: _PreparedAerExecution) -> BackendRunResult:
     # the selected shot budget.
     job = prepared.simulator.run(circuit, shots=prepared.shots or 1, **options)
     result = job.result()
+    if not result.success:
+        # Aer reports a refused simulation, such as one whose state exceeds
+        # max_memory_mb, in the result's status instead of raising.
+        raise RuntimeError(f"Aer did not run the circuit: {result.status}")
     if prepared.trajectory is not None:
         # Values are keyed by point, and a Pauli value by (point, label):
         # the same label at two points is two values.

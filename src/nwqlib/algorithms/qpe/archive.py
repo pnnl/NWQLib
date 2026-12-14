@@ -30,7 +30,7 @@ def save(method, plan, files):
             elif constructor is powers.construct_phase:
                 item = dict(kind="phase", gate=payload)
             elif constructor is powers.construct_dense_power:
-                matrix, tau, power = payload
+                matrix, tau, power, _ = payload
                 if not _same_storage(matrix, data.spectral._data):
                     raise ValueError("QPE power differs from its bound base data")
                 item = dict(kind="dense_power", tau=tau, power=power)
@@ -103,7 +103,7 @@ def load(method_type, saved, files):
                 if kind == "preparation"
                 else item["gate"]
                 if kind == "phase"
-                else (data.spectral._data, item["tau"], item["power"])
+                else (data.spectral._data, item["tau"], item["power"], problem.dimension)
                 if kind == "dense_power"
                 else (r.pauli_terms, item["step_time"])
                 if kind == "suzuki_step"

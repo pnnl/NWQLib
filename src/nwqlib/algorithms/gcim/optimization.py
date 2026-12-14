@@ -385,8 +385,9 @@ def optimize_product(*, options, execution, selected, starting, evaluate, comple
     evaluation. Circuit modes supply the measured gradient from the
     generalized or Pauli insertion shift rule of each selected generator.
     ``options.optimize_rounds_n`` caps the BFGS iterations. The caller's
-    ``evaluate`` counts every new parameter point against the global
-    evaluation limit and raises when the limit is reached. Analytic gradients bound neither the number
+    ``evaluate`` counts every input that it has not evaluated before against
+    the global evaluation limit, also one measured in advance, and raises
+    when the limit is reached. Analytic gradients bound neither the number
     of BFGS iterations nor the number of objective points.
     """
     initial = np.asarray(starting, dtype=float)
@@ -403,12 +404,12 @@ def optimize_product(*, options, execution, selected, starting, evaluate, comple
         insertion rule gives ``sum_k c_k (E_k(+) - E_k(-))``, where
         ``E_k(+-)`` is the energy with the Pauli factor
         ``exp(+-i pi/4 P_k)`` inserted after the ``j``-th exponential. Every
-        energy comes from ``evaluate``, which reuses an already collected
-        point and counts only new ones.
+        energy comes from ``evaluate``, which reuses an input already
+        evaluated and counts only new ones.
         """
-        # ``evaluate`` charges only points that are not yet collected.
+        # ``evaluate`` counts only inputs that it has not evaluated before.
         # Reserving the full shift count in advance would reject a derivative
-        # whose points were all collected already.
+        # whose inputs were all evaluated already.
         derivatives = []
         for position, generator in enumerate(selected):
             rule = rules[generator.pool_index]

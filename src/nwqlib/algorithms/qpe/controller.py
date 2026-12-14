@@ -17,9 +17,10 @@ processed-step count (numerical.rwpe_scale). A restart reads the checkpoint
 and resumes at the saved step with the saved point and seed. It never
 replays earlier observations or reconstructs the trajectory, and a
 completed observation updates the mean exactly once. Each step is scalar
-arithmetic with no array of its own, so the loop checks no limits. The
-algorithm parameter max_steps bounds the number of steps, and the Run
-charges their execution.
+arithmetic with no array of its own, so the loop checks no work or memory
+limit. The algorithm parameter max_steps bounds the number of steps, and
+the Run checks the next shot against its limits before preparing that step.
+A cancellation before the first step returns the prior without a shot.
 
 The loop has no consistency checks or unwinding, which the paper adds in
 Algorithm 2. numerical.rwpe_estimate states what that omission means for
@@ -37,9 +38,8 @@ from nwqlib.execution import ObservationChunk, ObservationView, PendingPreparati
 from nwqlib.core.planning import RuntimeOptions
 from nwqlib.ir import Binding
 from nwqlib._prepared_execution import prepare_experiment, restore_prepared, submit_experiment
-from nwqlib._counts import CountsSources
 from . import numerical
-from .records import RWPEGaussian, query_at, validate_selection
+from .records import query_at, validate_selection
 
 
 class Pending(Record):
@@ -88,18 +88,20 @@ class Checkpoint(Record):
 def _state(plan, run):
     """Load or initialize the iteration state and check it against the Plan.
 
-    A new Run saves the Gaussian prior before any work. A Run that has events
-    but no checkpoint is rejected, because reconstructing the adaptive path
-    would replay sampling decisions. A saved pending point must match
-    the power and feedback that the Plan resolves for it.
+    A Run without a checkpoint saves the Gaussian prior with no processed
+    step. Its attempts, if any, were made directly: a step's preparation and
+    attempt name the checkpoint that saved its pending point
+    (``Run.preparation_for_checkpoint``, ``Run.attempt_for_checkpoint``),
+    and a Run accepts only the number of a saved checkpoint. Such
+    measurements stay counted and readable and update nothing
+    (``applied_observations``). A saved pending point must match the power
+    and feedback that the Plan resolves for it.
     """
     validate_selection(plan)
     if run.plan is not plan or plan.method.estimator != "rwpe":
         raise ValueError("RWPE requires its exact original selected Plan and Run")
     saved = run.checkpoint_state
     if saved is None:
-        if run.trace.events:
-            raise ValueError("RWPE cannot infer missing controller state from observations")
         state = Checkpoint(plan_id=plan.content_id, mean=plan.method.prior_mean, processed=0)
         run.checkpoint(state)
     else:
@@ -118,6 +120,23 @@ def _state(plan, run):
         if power != state.pending.power or feedback != state.pending.feedback:
             raise ValueError("RWPE pending point differs from its actual query")
     return state
+
+
+def _admit(plan, run, state):
+    """Check the next one-shot update. A saved or in-flight preparation has already been charged."""
+    if plan.execution != "quantum":
+        return
+    prepared = 0
+    if (pending := state.pending) is not None:
+        identity = run.preparation_for_checkpoint(pending.checkpoint_sequence)
+        if identity is not None:
+            prepared = int(run._state["preparation_charges"][identity].prepared_id is not None
+                           or identity in run._state["remote_preparations"])
+            if not prepared and not run._state["rebuild_requested"]:
+                from nwqlib._prepared_execution import _not_rebuilt
+
+                raise _not_rebuilt(f"RWPE step {state.processed + 1}")
+    run.check_capacity(preparations=1 - prepared, circuits=1, shots=1)
 
 
 def _checkpoint(run, state):
@@ -149,7 +168,7 @@ def _pending(plan, run, state):
     if query.power != power:
         raise ValueError("RWPE continuous time differs from its planned Gaussian scale")
     # Persist the actual backend draw and selected point before preparation.
-    seed = run.rng.next_seed()
+    seed = run._next_seed()
     return _checkpoint(
         run,
         state.revise(
@@ -180,16 +199,23 @@ def _prepare(plan, run, state):
     )
     identity = run.preparation_for_checkpoint(pending.checkpoint_sequence)
     if identity is None:
-        return prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=pending.seed))
+        return prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=pending.seed),
+                                  checkpoint_sequence=pending.checkpoint_sequence)
     charge = run._state["preparation_charges"][identity]
     if charge.prepared_id is None:
-        if identity not in run._state["remote_preparations"]:
-            raise RuntimeError(
-                "original RWPE preparation was interrupted; no replacement was built"
-            )
-        from nwqlib._remote_preparation import refresh_preparation
+        if identity in run._state["remote_preparations"]:
+            from nwqlib._remote_preparation import refresh_preparation
 
-        return refresh_preparation(identity, run=run)
+            return refresh_preparation(identity, run=run)
+        # The rebuild that Run.resume(rebuild_preparations=True) requests takes a
+        # new charge under the same checkpoint, which then names it, with the
+        # step's saved feedback and seed. The first charge stays counted.
+        if not run._state["rebuild_requested"] or run.checkpoint_sequence != pending.checkpoint_sequence:
+            from nwqlib._prepared_execution import _not_rebuilt
+
+            raise _not_rebuilt(f"RWPE step {state.processed + 1}")
+        return prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=pending.seed),
+                                  checkpoint_sequence=pending.checkpoint_sequence)
     prepared = run._state["handles"].get(charge.prepared_id) or restore_prepared(
         charge.prepared_id, run=run, for_submission=True
     )
@@ -201,12 +227,56 @@ def _prepare(plan, run, state):
     return prepared
 
 
+def _starts_work(run, state):
+    """Whether the next step of ``state`` chooses a new query or prepares and submits the pending one."""
+    return state.pending is None or run.attempt_for_checkpoint(state.pending.checkpoint_sequence) is None
+
+
 def prepare_rwpe(plan, *, run):
-    """Return the preparation of the next RWPE query, or None when all steps are done."""
-    state = _pending(plan, run, _state(plan, run))
+    """Return the preparation of the next RWPE query, or None when all steps are done.
+
+    Check the next step's remaining work before drawing its seed.
+    """
+    state = _state(plan, run)
+    if state.processed < plan.method.max_steps and _starts_work(run, state):
+        _admit(plan, run, state)
+    state = _pending(plan, run, state)
     if state.pending is not None:
         return _prepare(plan, run, state)
     return None
+
+
+def applied_observations(plan, observations, trace, state):
+    """Return the collected observations of the updates that ``state`` has applied, in step order.
+
+    Four sets of a Run's RWPE steps differ. A step's attempt is reserved when
+    it is submitted, its observation is returned when the Run saves it,
+    collected when run_rwpe takes it for the step, and applied when the
+    checkpoint with the new mean saves it as ``last_attempt``. run_rwpe
+    collects each step's one observation just before that checkpoint, so a
+    process that stops between the two leaves one observation collected and
+    not applied, and a caller can collect data of attempts that serve no step.
+
+    Each step's attempt carries the checkpoint sequence of its pending
+    choice, and the sequences increase with the steps, so the attempts of the
+    first ``state.processed`` sequences are the applied steps, in query
+    order. Each must have completed, its collected observation must measure
+    that step's query of the Plan, and the last must be
+    ``state.last_attempt``. Any other record raises ValueError.
+    """
+    steps = sorted((event for event in trace.events if event.checkpoint_sequence is not None),
+                   key=lambda event: event.checkpoint_sequence)[:state.processed]
+    if len(steps) != state.processed or (steps and steps[-1].attempt != state.last_attempt):
+        raise ValueError("RWPE checkpoint differs from its recorded step attempts")
+    collected = {chunk.attempt: chunk for chunk in observations.chunks}
+    chunks = tuple(collected.get(event.attempt) for event in steps)
+    queries = plan.reconstruction.queries
+    if any(event.status != "completed" or chunk is None or chunk.experiment != queries[index].experiment
+           for index, (event, chunk) in enumerate(zip(steps, chunks))):
+        raise ValueError("RWPE update requires the collected observation of each processed step's query")
+    every = len(chunks) == len(observations.chunks) and all(
+        mine is theirs for mine, theirs in zip(chunks, observations.chunks))
+    return observations if every else ObservationView(chunks=chunks)
 
 
 def run_rwpe(plan, *, run):
@@ -214,21 +284,29 @@ def run_rwpe(plan, *, run):
 
     Planning/reporting never replays the update history. The current mean, pending seed and point, and Run RNG states stay unchanged
     until the corresponding new checkpoint has been saved.
+
+    The independence of count data is checked through the Run's own index
+    of sampling streams (``Run._count_sources``), which each commit updates
+    and which a reopened Run builds once. Before a step's preparation is
+    submitted, ``QPE.before_submit`` admits it against that index. Before a
+    returned observation is applied, the index must have accepted every
+    returned observation, this one included, so the last step is checked
+    as well. No call reads the earlier observations again. The selected
+    Method's ``analyze`` reports the Result from the saved state, and the
+    built-in one names only the applied observations
+    (``applied_observations``).
     """
-    from .method import _samples, _analysis
+    from .method import _samples
 
     state = _state(plan, run)
-    sources = CountsSources(
-        run.prepared_artifact, run._acquisition, max_bytes=run.limits.max_data_bytes
-    )
-    for chunk in run.observations.chunks:
-        if chunk.observation.kind == "counts":
-            sources.require_independent(chunk)
     # Advance one saved query at a time, preserving its chosen power, feedback
     # and seed through preparation, submission and collection.
     while state.processed < plan.method.max_steps:
         if run.cancel_requested is not None:
             break
+        if _starts_work(run, state):
+            # An existing attempt only needs collection and the update.
+            _admit(plan, run, state)
         state = _pending(plan, run, state)
         pending = state.pending
         event = run.attempt_for_checkpoint(pending.checkpoint_sequence)
@@ -236,8 +314,6 @@ def run_rwpe(plan, *, run):
             prepared = _prepare(plan, run, state)
             if isinstance(prepared, PendingPreparation):
                 return None
-            if prepared.record.observation.kind == "counts":
-                sources.admit_preparation(prepared.record.content_id, provider=run.backend.kind)
             chunk = submit_experiment(
                 prepared, run=run, checkpoint_sequence=pending.checkpoint_sequence
             )
@@ -253,7 +329,7 @@ def run_rwpe(plan, *, run):
         if event is None or event.status != "completed" or event.attempt == state.last_attempt:
             raise ValueError("RWPE update requires one distinct completed acquisition")
         if chunk.observation.kind == "counts":
-            sources.require_independent(chunk)
+            run._count_sources()
         view = ObservationView(chunks=(chunk,))
         trace = SimpleNamespace(
             plan_id=plan.content_id,
@@ -302,17 +378,10 @@ def run_rwpe(plan, *, run):
     )
     run.terminate(reason=stop)
     run.progress("analyze", 0, 1)
-    data = run.data
-    samples = _samples(plan, data.observations, data.trace, receipts=data.receipts)
-    result = _analysis(
-        plan,
-        data.observations,
-        samples,
-        receipts=data.receipts,
-        gaussian=RWPEGaussian(mean=state.mean,
-            standard_deviation=numerical.rwpe_scale(plan.method.prior_std, state.processed)),
-        processed=state.processed,
-        stop_reason=stop,
-    )
+    # The selected Method reports the Result, as Result.analyze does. The
+    # built-in analyze reads the mean, the processed count and the stop
+    # reason saved above from the checkpoint and the trace, and replays no
+    # update.
+    result = plan.method.analyze(plan, run.data, settings={})
     run.progress("analyze", 1, 1)
     return result

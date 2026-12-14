@@ -42,7 +42,7 @@ Replace `A` and `b` to solve your own system. Select `execution="classical"` to 
 
 The linear system notebook (`examples/qls_linear_system_intro.ipynb`) solves a discretized steady heat equation and reports its physical solution, condition number, polynomial degree, success probability and resources. It also estimates a quadratic form of the solution from finite shots, compares the Dalzell kernel shortcut for several norm guesses and shows how the requested accuracy sets the CX count.
 
-The QLS scientific notebook (`examples/qls_scientific.ipynb`) builds a 15-coordinate history system from single-node D1Q3 collision. Running its cells performs one solve with the Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) on ten qubits. The notebook supplies the norm guess `t=4`, an estimate of the encoded solution norm made before the run (the norm itself is 4.18). It compares the computed unit direction with an Euler reference and a no-evolution baseline. The notebook is generated from `examples/generators/qls_scientific.py`. The example notebooks simulate at most 12 qubits.
+The QLS scientific notebook (`examples/qls_scientific.ipynb`) builds a 15-coordinate history system from single-node D1Q3 collision. Running its cells performs one solve with the Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) on ten qubits. The notebook supplies the norm guess `t=4`, an estimate of the encoded solution norm made before the run (the norm itself is 4.18). It compares the computed unit direction with an Euler reference and a no-evolution baseline. The notebook is generated from `examples/generators/qls_scientific.py`.
 
 ## Inspect the plan before running {#inspect-the-plan-before-running}
 
@@ -80,7 +80,6 @@ A Run saves its phases together with the record of the first preparation that us
 
 - When an interruption stops that first preparation before its record is saved, the reopened Run holds no phases. `run.resume()` refuses to continue, and `run.resume(rebuild_preparations=True)` computes the phases again and builds the circuit with them.
 - When a later setting is rebuilt in a Run that has already saved its phases, the rebuild reads those phases and computes none ([Rebuild an interrupted preparation](../run_archives.md#rebuild-an-interrupted-preparation)).
-- If saved phases that a preparation record names cannot be read again, for example because the Run has no folder, the next preparation is refused before its circuit is built.
 
 A Result contains its `Plan` and the data of its run. `result.save(path)` saves the plan and the observations, `load_result(path)` restores them, and `result.analyze()` analyzes those observations again. Saving the Run or the Result keeps the phases, and loading either computes none. Loading runs no QSP phase synthesis, eigendecomposition, polynomial construction or reference solve.
 

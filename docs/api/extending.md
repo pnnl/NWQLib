@@ -29,7 +29,7 @@ The entries on this page import from these modules:
 - `PreparedHandle`, `ObservationChunk`, `Histogram`, `PreparedArtifact` and `ReducedValues` from `nwqlib.execution`
 - `AmplitudeReadout` from `nwqlib.amplitudes`
 - `InputRef` from `nwqlib.core.records`
-- `MethodCase` and `check_method` from `nwqlib.algorithms.authoring`
+- `FixedCircuitArchive`, `MethodCase` and `check_method` from `nwqlib.algorithms.authoring`
 - the registry entries from `nwqlib.algorithms.registry`
 
 A new Method provides a `case()` function that returns a `MethodCase`, and `check_method` runs it.
@@ -50,6 +50,7 @@ From a shell, `python -m nwqlib check-method my_methods:case` runs the same chec
 | Task | Entries |
 | --- | --- |
 | Write the Method class | [`Method`](#nwqlib.algorithms.protocol.Method), [`AlgorithmDescriptor`](#nwqlib.algorithms.protocol.AlgorithmDescriptor), [`ApplicabilityError`](#nwqlib.algorithms.protocol.ApplicabilityError), [`ResourceLimitError`](#nwqlib._limits.ResourceLimitError) |
+| State the shots that a run of your Plan requests | [`Method.measurements`](#nwqlib.algorithms.protocol.Method.measurements), [`measurement_count`](#nwqlib.resources.records.measurement_count) |
 | Tie a [Plan](../glossary.md#plan) and a [Result](../glossary.md#result) to their inputs and data | [`Plan._bind`](#nwqlib.core.planning.Plan._bind), [`Result._attach`](#nwqlib.core.analysis.Result._attach), [`Result.validate_plan`](#nwqlib.core.analysis.Result.validate_plan) |
 | Inspect a prepared circuit and its resources | [`PreparedHandle`](#nwqlib._prepared_execution.PreparedHandle) |
 | Check a Method against its case | [`MethodCase`](#nwqlib.algorithms.authoring.MethodCase), [`check_method`](#nwqlib.algorithms.authoring.check_method) |
@@ -58,7 +59,7 @@ From a shell, `python -m nwqlib check-method my_methods:case` runs the same chec
 | Give a Program named parameters and expressions | [`Parameter`](#nwqlib.ir.expressions.Parameter), [`Expression`](#nwqlib.ir.expressions.Expression) |
 | Make the blocks a Program calls and build the Qiskit circuit | [`select_preparation`](#nwqlib.blocks.selection.select_preparation), [`transform_block`](#nwqlib.blocks.selection.transform_block), [`SelectedConstruction`](#nwqlib.blocks.records.SelectedConstruction), [`lower_qiskit`](#nwqlib.blocks.lowering.lower_qiskit) |
 | Request readouts and read the observations | [`Experiment`](#nwqlib.core.planning.Experiment), [`ObservationSpec`](#nwqlib.core.planning.ObservationSpec), [`ObservationChunk`](#nwqlib.execution.ObservationChunk), [`Histogram`](#nwqlib.execution.Histogram) |
-| Save and reload a Method's data | [`ArchiveFiles`](#nwqlib._choice_archive.ArchiveFiles), [`write_blocks`](#nwqlib.blocks._archive.write_blocks), [`read_blocks`](#nwqlib.blocks._archive.read_blocks) |
+| Save and reload a Method's data | [`FixedCircuitArchive`](#nwqlib.algorithms.authoring.FixedCircuitArchive), [`ArchiveFiles`](#nwqlib._choice_archive.ArchiveFiles), [`write_blocks`](#nwqlib.blocks._archive.write_blocks), [`read_blocks`](#nwqlib.blocks._archive.read_blocks) |
 
 ## Implement a method
 
@@ -73,6 +74,7 @@ A Method's Result type overrides `validate_plan`, and a new [Problem](../glossar
       heading_level: 3
       show_bases: false
       members:
+        - options
         - plan
         - analyze
         - prepare
@@ -80,6 +82,7 @@ A Method's Result type overrides `validate_plan`, and a new [Problem](../glossar
         - has_row_templates
         - row_templates
         - query_catalog_reason
+        - measurements
         - execute
         - error_model
         - verify
@@ -92,6 +95,11 @@ A Method's Result type overrides `validate_plan`, and a new [Problem](../glossar
 ::: nwqlib.algorithms.protocol.AlgorithmDescriptor
     options:
       heading_level: 3
+
+::: nwqlib.resources.records.measurement_count
+    options:
+      heading_level: 3
+      show_root_full_path: true
 
 ::: nwqlib.algorithms.protocol.RowTemplate
     options:
@@ -153,6 +161,8 @@ A Method's Result type overrides `validate_plan`, and a new [Problem](../glossar
     options:
       heading_level: 3
       show_root_full_path: true
+
+Submit a prepared circuit in the Run that prepared or restored it. The same rule applies to each member of a batch. See [Settings submitted directly](../run_archives.md#settings-submitted-directly).
 
 ::: nwqlib._prepared_execution.PreparedHandle
     options:
@@ -567,7 +577,14 @@ A Plan's experiments name the readout each circuit returns. Reducers that turn a
 
 ## Save and restore a method's data
 
-A Method whose [Runs](../glossary.md#run) or Results are saved implements `save_archive(plan, files)` and `load_archive(saved, files)` and names its Result class in `result_type`. Both hooks receive an `ArchiveFiles` object. `save_archive` reads the bound blocks from `plan.blocks`. [When the archive hooks are required](../own_circuit.md#when-the-archive-hooks-are-required) shows both hooks for a small Method. Import `write_blocks` and `read_blocks` from `nwqlib.blocks`.
+A Method whose [Runs](../glossary.md#run) or Results are saved implements `save_archive(plan, files)` and `load_archive(saved, files)` and names its Result class in `result_type`. `FixedCircuitArchive` provides both hooks for a Plan that its record, the built-in Problems and outputs, the Method's own Records and the blocks that `write_blocks` saves describe, and whose Method fields hold no operator or state input. [When the archive hooks are required](../own_circuit.md#when-the-archive-hooks-are-required) shows it on a small Method. A Method that writes the hooks itself receives an `ArchiveFiles` object in both, reads the bound blocks from `plan.blocks` in `save_archive` and imports `write_blocks` and `read_blocks` from `nwqlib.blocks`.
+
+::: nwqlib.algorithms.authoring.FixedCircuitArchive
+    options:
+      heading_level: 3
+      members:
+        - save_archive
+        - load_archive
 
 ::: nwqlib._choice_archive.ArchiveFiles
     options:

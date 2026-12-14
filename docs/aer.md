@@ -18,7 +18,9 @@ print(result.value)  # 1.0: |0> is an eigenstate of Z with eigenvalue 1
 
 ## Shots, seeds and limits
 
-A Plan from `nwqlib.plan` fixes the output, shot count and randomness, and passing it to `solve` executes that same choice. Changing them requires a new Plan. `shots` counts samples per elementary measurement [setting](glossary.md#setting), while the run adds up the circuits, shots and attempts it executes. Exact readouts use `shots=None` where the method supports them. In an exact readout, the simulator computes probabilities, Pauli expectations or amplitudes from the state without shot sampling, subject to numerical rounding. Sampling and adaptive methods apply their own documented defaults for how many circuits and shots they run.
+A Plan from `nwqlib.plan` fixes the output, sampling rule and randomness, and passing it to `solve` executes that same choice. Changing them requires a new Plan. The [Method determines what `shots` counts](scientist.md#exact-and-sampled-execution). In the example above, `ExpectationMethod` requests 128 shots per measurement [setting](glossary.md#setting). Guided QSCI distributes the requested shots across its circuits. The Run counts the circuits, shots and attempts it executes.
+
+In an exact readout, Aer computes probabilities, Pauli expectations or amplitudes from the state without shot sampling, subject to numerical rounding. Many Methods select this readout by default when you omit `shots`.
 
 The method and the backend draw from separate random streams of the Plan. `seed=None` records the entropy it resolved, and an integer seed records a reproducible choice. Fixed Aer seeds can repeat the same samples, so they do not establish independent samples. Reanalysis and reporting draw no new seed.
 
@@ -33,6 +35,8 @@ Before a request for an output other than counts is counted against the Run's li
 - $8\cdot 2^k$ bytes for probabilities on $k$ wires
 
 A counts readout runs with the simulation method that Aer chooses, and Aer checks its memory itself. These limits do not constrain planning and are not a bound on process memory.
+
+Aer uses the Run's current `simulator_memory_mb` for each circuit. The limit can change if you increase it or reopen the Run on a computer with a different default. For outputs other than counts, NWQLib checks the circuit against the new limit before submission. Aer checks a counts simulation itself after the attempt is counted ([Checks just before submission](prepared_execution.md#checks-just-before-submission)).
 
 ### Circuits that differ only in angles
 
@@ -159,7 +163,7 @@ A nonempty `transpile_options` requests an extra compilation of a copy of the pr
 
 `prepared.circuits` returns copies of all prepared circuits for display, and `prepared.circuit(index)` one copy. Changing a copy cannot change what runs, and both inspection operations require an open run.
 
-The run's preparation records and its trace (`run.trace`) record preparation, submission and completed work separately. A resource estimate or an operation count alone does not show that any of these later steps took place. See [Estimate resources](resources.md) and [Check device fit and run time](profiles.md) for the difference between formulas, counts of prepared circuits and device predictions.
+The run's preparation records and its trace (`run.trace`) record preparation, submission and completed work separately. A resource estimate or an operation count alone does not show that any of these later steps took place. See [Estimate resources](resources.md) for the distinction between planned counts and prepared circuits.
 
 ## Circuit instructions and caching {#native-instruction-semantics}
 

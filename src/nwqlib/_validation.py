@@ -5,9 +5,10 @@ from __future__ import annotations
 import math
 from numbers import Real
 import operator
-from typing import Any, Iterable
+from typing import Annotated, Any, Iterable
 
 import numpy as np
+from pydantic import BeforeValidator
 
 
 # Dimensionless input convention, not a forward-error bound. It is the admitted
@@ -523,7 +524,12 @@ def reanalysis_settings(settings: dict, accepted: tuple[str, ...], method: str) 
 
 
 def finite_real(value: Any, name: str) -> float:
-    """Return a finite real scalar without accepting booleans or strings."""
+    """Return a finite real scalar as a Python float, without accepting booleans or strings.
+
+    `float()` converts it, which keeps every binary32 and binary64 value and
+    rounds another real, such as an integer above 2**53, to the nearest
+    binary64 value.
+    """
 
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
         raise ValueError(f"{name} must be a finite real number")
@@ -534,3 +540,39 @@ def finite_real(value: Any, name: str) -> float:
     if not math.isfinite(resolved):
         raise ValueError(f"{name} must be a finite real number")
     return resolved
+
+
+def overlap_cutoff(value: Any) -> float:
+    """Return the overlap cutoff of an analysis as a finite positive float.
+
+    The Lanczos, FixedGCIM, QFD and ADAPT analyses, and their reanalysis
+    with `overlap_cutoff=`, read it here (`finite_real`), so
+    `numpy.float32(0.1)` keeps its binary32 value, not 0.1, and a boolean is
+    refused before any analysis work. A route whose own default chooses the
+    cutoff, as Lanczos does for `None`, passes `None` through itself.
+    """
+    resolved = finite_real(value, "overlap_cutoff")
+    if resolved <= 0:
+        raise ValueError("overlap_cutoff must be finite and positive")
+    return resolved
+
+
+def _setting_real(value: Any, info) -> float:
+    """Check a Method field that reanalysis also accepts as a setting, as ``finite_real`` checks the setting."""
+    return finite_real(value, info.field_name)
+
+
+# The shared Real field type turns numpy.bool_(True) into 1.0, which the
+# reanalysis of the same setting refuses. Real stays as it is, because a
+# check of every value it validates, statevector tuples included, measured
+# about three times its present cost per value.
+AnalysisReal = Annotated[float, BeforeValidator(_setting_real)]
+"""A Method field that the Method's `result.analyze(...)` also accepts as a setting.
+
+The Lanczos, FixedGCIM, QFD and ADAPT constructors use it for
+`overlap_cutoff`, and Lanczos for `noise_multiplier` and
+`overlap_fail_prob`. It accepts, converts and refuses what their
+reanalysis does (`finite_real`), so `numpy.float32(0.1)` keeps its binary32
+value and a Python or NumPy boolean is refused. Each field adds its own
+bounds with `Field`.
+"""

@@ -420,9 +420,8 @@ class QLS(Method):
 
     schema_version: Literal[2] = 2
     result_type: ClassVar[type] = QLSAnalysis
+    _independent_points: ClassVar[bool] = True
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
-    # Each experiment has exactly one collected acquisition (`quantum._acquisitions`, `_analyze_classical`).
-    _one_acquisition_per_point: ClassVar[bool] = True
     solver: Literal["qsvt_inverse", "shortcut_native_svp", "shortcut_dilation"] = "qsvt_inverse"
     epsilon_inv: Annotated[Real, Field(gt=0, lt=1)] = 0.01
     phase_tol: Annotated[Real, Field(gt=0)] | None = None
@@ -602,7 +601,7 @@ class QLS(Method):
     def load_archive(cls, data, files):
         from .archive import load
 
-        return load(data, files)
+        return load(cls, data, files)
 
     def verify(self, plan, result, *, checks):
         from .verification import verify
@@ -640,8 +639,7 @@ class QLS(Method):
     def load_run_context(self, data, files):
         """Restore the ``qls_phases`` records and the ``qls_base_gates`` cache written by ``save_run_context``.
 
-        The phases are read by ``quantum._saved_phase_records``, which a
-        live Run also uses to read a committed record again. JSON stores an
+        ``quantum._saved_phase_records`` reads the phases. JSON stores an
         adjoint key ``(base_id, "adjoint", native_ucg)`` as a list, so it is
         turned back into a tuple.
         """

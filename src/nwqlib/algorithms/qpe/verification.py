@@ -292,16 +292,16 @@ def _verify(plan, result, choice):
     # beside the stored arrays, and the steps run one after another, so
     # their bytes are not added. A matching stored eigensystem or reference
     # is reused without a charge. An eigendecomposition is charged
-    # numerical.nominal_eigensystem_work(D) and 80*D**2 bytes, as in
+    # numerical.nominal_eigensystem_work on the original block and 80*D**2 bytes, as in
     # method._host_construction, and a generated reference direction 16*D
     # bytes. A supplied preparation is checked by prepare_qiskit.
     dimension = data.target.basis.dimension
-    spectrum_work = 0 if reused else numerical.nominal_eigensystem_work(dimension, kind=kind)
+    spectrum_work = 0 if reused else numerical.nominal_eigensystem_work(plan.problem.dimension, kind=kind)
     spectrum_bytes = (0 if reused else 80 * dimension**2) + (
         16 * dimension if not (reference_reused or supplied) else 0)
     _admit(choice, "eigendecomposition and reference direction", spectrum_work, spectrum_bytes)
     (values, vectors), _ = _eigensystem(
-        spectral.reference, spectral.dense_array(), kind=kind, context=context
+        spectral.reference, spectral.dense_array(), kind=kind, context=context, dimension=plan.problem.dimension
     )
     if not reference_reused:
         if supplied:
@@ -314,6 +314,9 @@ def _verify(plan, result, choice):
             reference, occupation = _reference_data(state)
         context.update(preparation=state.preparation, reference=(reference, occupation))
     reference, occupation = context["reference"]
+    # _eigensystem keeps the original modes first, even if a physical
+    # eigenvalue coincides with the padding. Its prepared weight may be zero.
+    values = values[:plan.problem.dimension]
     # The CDF threshold targets the lowest spectral component. A dominant
     # component reference would assess a different quantity in a mixed state.
     group_atol, resolved = _group_tolerance(values, tau=data.tau, atol=choice.group_atol)
@@ -343,20 +346,40 @@ def _verify(plan, result, choice):
     threshold = choice.minimum_overlap
     if threshold is None:
         threshold = plan.method.overlap_lower_bound if lowest else .9
-    # Use circular distance for phase turns and ordinary absolute distance
-    # for energy, so a phase crossing zero is not a spurious large error.
-    if isinstance(plan.output, Eigenphase):
-        reference_value = (
-            (-data.tau * value / (2 * pi)) % 1.0
-            if data.tau is not None
-            else (value / (2 * pi)) % 1.0
-        )
-        difference = abs(result.phase - reference_value)
-        error = min(difference, 1 - difference)
+    phase = isinstance(plan.output, Eigenphase)
+
+    def output_value(value):
+        if not phase:
+            return value
+        angle = value if data.tau is None else -data.tau * value
+        return (angle / (2 * pi)) % 1.0
+
+    # Use the projector windows as a numerical resolution estimate, not
+    # an eigenvector error bound. A cluster can be largest if its upper
+    # endpoint reaches the largest lower endpoint of any cluster.
+    ambiguity = None
+    overlap_uncertain = False
+    if not lowest:
+        lower = max(w - r for w, _, r, _, _ in candidates)
+        possible = [output_value(x) for w, _, r, x, _ in candidates if w + r >= lower]
+        if len(possible) > 1:
+            locations = ", ".join(map(str, possible[:8]))
+            if len(possible) > 8:
+                locations += f" (showing 8 of {len(possible)})"
+            ambiguity = ("No unique largest prepared overlap within projector roundoff. "
+                         f"Possible reference values in the output unit are {locations}.")
+            upper = max(w + r for w, _, r, _, _ in candidates)
+            overlap_uncertain = max(0., lower) < threshold <= upper
+    if ambiguity:
+        reference_value = error = cluster_size = None
     else:
-        reference_value = value
-        error = abs(result.eigenvalue - value)
-    deficit = max(0.0, threshold - weight)
+        reference_value = output_value(value)
+        if phase:
+            difference = abs(result.phase - reference_value)
+            error = min(difference, 1 - difference)
+        else:
+            error = abs(result.eigenvalue - reference_value)
+    deficit = None if overlap_uncertain else max(0.0, threshold - weight)
     items = dict(
         component_error=error,
         overlap_deficit=deficit,
@@ -369,9 +392,9 @@ def _verify(plan, result, choice):
         cluster_count=len(groups),
         method_resolution=_resolution(result),
         component_threshold=choice.tolerance,
-        component_within_tolerance=float(error <= choice.tolerance),
+        component_within_tolerance=None if error is None else float(error <= choice.tolerance),
         overlap_threshold=threshold,
-        overlap_sufficient=float(deficit == 0),
+        overlap_sufficient=None if deficit is None else float(deficit == 0),
         group_tolerance=group_atol,
         estimated_resolved=float(resolved),
     )
@@ -383,21 +406,16 @@ def _verify(plan, result, choice):
     facts = []
     for name, value in items.items():
         frame = _frame(plan, name)
-        facts.append(
-            FramedFact(
-                frame=frame,
-                bindings=(),
-                fact=Fact(
-                    quantity=name,
-                    unit=frame.unit,
-                    scope=frame.scope,
-                    availability="concrete",
-                    value=Float64(value=float(value)),
-                    evidence=Evidence(kind="numerical_estimate", source=choice.source),
-                    assumptions=unresolved if name == "estimated_resolved" else (),
-                ),
-            )
-        )
+        fields = dict(quantity=name, unit=frame.unit, scope=frame.scope)
+        if value is None:
+            reason = ("The minimum overlap lies within the numerical resolution of the maximum weight."
+                      if name in ("overlap_deficit", "overlap_sufficient") else ambiguity)
+            fields.update(availability="unknown", reason=reason)
+        else:
+            fields.update(availability="concrete", value=Float64(value=float(value)),
+                          evidence=Evidence(kind="numerical_estimate", source=choice.source),
+                          assumptions=unresolved if name == "estimated_resolved" else ())
+        facts.append(FramedFact(frame=frame, bindings=(), fact=Fact(**fields)))
     arguments = dict(
         eigensystems=int(not reused),
         spectral_reuses=int(reused),

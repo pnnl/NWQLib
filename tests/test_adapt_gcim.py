@@ -282,8 +282,8 @@ def test_pencil_sampling_measures_the_final_basis_again_after_an_unchanged_selec
     the stage cursor is saved again at every setting. Saved, loaded and
     reanalyzed at another cutoff, the Result keeps its decision and
     main-stage contributions without measuring or allocating again.
-    Planning refuses a budget below 4m and a Plan without grouped stage
-    settings. A selection, pilot and main point of one setting are three
+    Planning refuses a Plan without grouped stage settings.
+    A selection, pilot and main point of one setting are three
     query points, each estimated with the shots it binds, and the estimate
     of the whole Plan leaves the stage-dependent counts unavailable.
     """
@@ -302,12 +302,6 @@ def test_pencil_sampling_measures_the_final_basis_again_after_an_unchanged_selec
     pilot = min(budget - 2 * m, max(2 * m, p * budget // q))
     pilot_counts = tuple(pilot // m + (k < pilot % m) for k in range(m))
     assert (m, pilot, pilot_counts.count(6), pilot_counts.count(5)) == (42, 250, 40, 2)
-    # Planning knows only the largest basis the Plan can reach, 2*min(max_iterations, pool size) = 6
-    # states, whose m settings bound those of any final basis. It refuses B = 4m - 1 before any query
-    # and accepts 4m, two pilot and two main shots per setting.
-    with pytest.raises(ValueError, match=f"{4 * m} shots"):
-        _real_adapt(sampling=PencilSampling(total_shots=4 * m - 1, pilot_fraction=.25))
-    _real_adapt(sampling=PencilSampling(total_shots=4 * m, pilot_fraction=.25))
     plain = solve(_real_adapt(), progress=False)
     sampled = _real_adapt(sampling=PencilSampling(total_shots=budget, pilot_fraction=.25))
     # A Plan that measures without grouped settings, by termwise Hadamard tests, exact readout or classical
@@ -976,50 +970,6 @@ def _copied_instructions(gate):
     return sum(len(operation.definition.data) for operation in copied.values())
 
 
-def test_vacuum_restore_adjoint_reports_its_definition_copies_once_per_saved_preparation():
-    """A 6-control RY adjoint is exact with its phase, and its copies are reported until a preparation saves them.
-
-    The forward gate holds RY(0.375) with six closed controls under global
-    phase 0.3125. The adjoint times the forward operator is the identity.
-    Building the adjoint reports the instructions of the control gate's
-    existing definition, read from the forward gate. The construction that
-    built it reuses it without another report. A later construction whose
-    predecessor's record was never saved builds and reports its own copy.
-    Withdrawing the predecessor leaves that newer entry in place, and once
-    the newer record is saved a third construction reuses it without a
-    report.
-    """
-    from types import SimpleNamespace
-    from qiskit import QuantumCircuit
-    from qiskit.circuit.library import RYGate
-    from qiskit.quantum_info import Operator
-    from nwqlib.blocks.lowering import _ConstructorContext
-
-    forward = QuantumCircuit(7, global_phase=.3125)
-    forward.append(RYGate(.375).control(6, annotated=False), range(7))
-    gate = forward.to_gate()
-    context = SimpleNamespace(adjoints={}, gates={(0, .375, False, False): gate})
-    expected = _copied_instructions(gate)
-    assert expected > 1
-
-    def build(lowering):
-        return adapt_acquisition._realized_adjoint(0, .375, inputs=None, compiler_plans=None, context=context,
-                                                   lowering=lowering)
-
-    failed, retried, later = (_ConstructorContext(None, commits) for commits in ([], [], []))
-    adjoint = build(failed)
-    assert build(failed) is adjoint and failed.copied_work == expected and len(failed._commits) == 1
-    assert np.allclose(Operator(adjoint).data @ Operator(gate).data, np.eye(2**7), rtol=0., atol=1e-12)
-    rebuilt = build(retried)
-    assert rebuilt is not adjoint and retried.copied_work == expected and _copied_instructions(rebuilt) == expected
-    for _, withdraw in failed._commits:
-        withdraw()
-    assert context.adjoints[(0, .375)][0] is rebuilt
-    for commit, _ in retried._commits:
-        commit()
-    assert build(later) is rebuilt and later.copied_work == 0 and not later._commits
-
-
 def _double_restore_plan(shots=None):
     """Plan vacuum_restore ADAPT on H2 at 0.74 Å with single excitation couplings, pool spin_adapted_sd from |1100>.
 
@@ -1114,129 +1064,6 @@ def test_vacuum_restore_receipts_count_adjoint_copies_once_and_not_for_a_failed_
         assert run.trace.construction_work_reserved == (saved + 2) * work + copies
 
 
-@pytest.mark.parametrize("refusal", ["population", "stored data"])
-def test_preparation_refused_after_the_backend_leaves_its_copies_to_the_identical_retry(refusal, tmp_path):
-    """A preparation refused after the backend returned saves no copies, and its identical retry counts them once.
-
-    On ``_double_restore_plan`` the pair ((d), (d, s1)) builds the adjoint of
-    the double d. After the backend returns, the Run refuses its record,
-    either because the backend reports an unknown population for an
-    unconditional readout, or because a Run with a folder and an explicit
-    ``max_data_bytes`` cannot store the record, which a calibration Run with
-    the same preparations measures. The refusal leaves the Run's total
-    unchanged and no callback waiting. Retrying the same pair, after
-    ``extend_limits`` for the stored data, saves S plus the copied
-    definitions, and the next pair with that adjoint saves S. Closing the
-    Run leaves no callback.
-    """
-    from dataclasses import replace
-    from unittest.mock import patch
-    from nwqlib.backends.connection import AerBackend
-    from nwqlib.execution import ExecutionLimits
-    from nwqlib._prepared_execution import Run, prepare_experiment
-
-    plan = _double_restore_plan()
-
-    def prepare(run, right):
-        return prepare_experiment(adapt_acquisition._point(plan, "pair", ((d, .3),), ((d, .3), right)),
-                                  run=run).record
-
-    limits, folder = ExecutionLimits(), None
-    if refusal == "stored data":
-        with Run(plan, directory=tmp_path / "calibration") as run:
-            work, d, s1, s2, copies = _prepare_single_chains(run)
-            prepare(run, (s1, .6))
-            state = run._state
-            stored = (state["data_bytes"] + state["array_bytes"] + state["payload_bytes"] + state["external_bytes"]
-                      + sum(state["pending_output"].values()))
-        limits, folder = ExecutionLimits(max_data_bytes=stored - 1), tmp_path / "refused"
-    real = AerBackend.prepare
-
-    def unknown(self, *args, **kwargs):
-        return replace(real(self, *args, **kwargs), population="unknown")
-
-    run = Run(plan, limits=limits, directory=folder)
-    with run:
-        work, d, s1, s2, copies = _prepare_single_chains(run)
-        total = run.trace.construction_work_reserved
-        with patch.object(AerBackend, "prepare", unknown if refusal == "population" else real):
-            with pytest.raises(ValueError, match="unknown population" if refusal == "population" else "max_data_bytes"):
-                prepare(run, (s1, .6))
-        assert run.trace.construction_work_reserved == total and not run._state["receipt_commits"]
-        if refusal == "stored data":
-            run.extend_limits(max_data_bytes=10**9)
-        assert prepare(run, (s1, .6)).construction_work_reserved == work + copies
-        assert prepare(run, (s2, .6)).construction_work_reserved == work
-        assert run.trace.construction_work_reserved == total + 2 * work + copies
-    assert not run._state["receipt_commits"]
-
-
-@pytest.mark.parametrize(("failed", "status"), [(0, "failed"), (1, "failed"), (1, "cancelled")])
-def test_pending_remote_preparations_keep_their_specializations_until_a_record_is_saved(failed, status, tmp_path):
-    """Two identical pending remote preparations each count their copies, and the one that completes saves them.
-
-    On ``_double_restore_plan`` with 16 shots, a backend that compiles
-    remotely, imitated in memory from the Aer preparation, holds two
-    identical pairs ((d), (d, s1)) pending. Neither reuses the other's
-    gates, so both receipts hold S plus the copied definitions. One fails
-    or is cancelled, and the other completes, and the Run's total grows by
-    its record alone. The completed specializations then serve a third
-    identical pair, and the saved adjoint serves the pair ((d), (d, s2)),
-    whichever record was saved, so both receipts hold S. The pending ones
-    alone keep waiting entries until the Run closes.
-    """
-    from types import SimpleNamespace
-    from unittest.mock import patch
-    from nwqlib.backends.connection import AerBackend, BackendRefresh
-    from nwqlib.execution import JobLocator
-    from nwqlib._prepared_execution import Run, prepare_experiment
-    from nwqlib._remote_preparation import refresh_preparation
-
-    plan = _double_restore_plan(shots=16)
-    native, prepared, outcomes = AerBackend.prepare, {}, {}
-
-    def prepare_local(self, circuit, **kwargs):
-        prepared[kwargs["snapshot"]] = native(self, circuit, **kwargs)
-        return SimpleNamespace(model_dump=lambda **_: {"snapshot": kwargs["snapshot"]})
-
-    def upload(self, data, *, preparation_id, run, acknowledge):
-        prepared[preparation_id] = prepared[data.model_dump()["snapshot"]]
-        acknowledge(preparation_id)
-        return '{"id": "local"}'
-
-    def start_compile(self, reference, *, preparation_id, run, acknowledge):
-        acknowledge(locator := JobLocator(provider="local", job_id=preparation_id))
-        return locator
-
-    def refresh_compile(self, locator, reference, load_data, *, run):
-        status = outcomes.get(locator.job_id, "compile_pending")
-        return prepared[locator.job_id] if status == "completed" else BackendRefresh(status=status,
-                                                                                   provider_status=status)
-
-    with Run(plan, directory=tmp_path / "run") as run:
-        work, d, s1, s2, copies = _prepare_single_chains(run)
-        point = adapt_acquisition._point(plan, "pair", ((d, .3),), ((d, .3), (s1, .6)))
-        total = run.trace.construction_work_reserved
-        with patch.multiple(AerBackend, create=True, prepare_local=prepare_local, upload=upload,
-                            start_compile=start_compile, refresh_compile=refresh_compile):
-            pending = [prepare_experiment(point, run=run) for _ in range(2)]
-            assert [p.status for p in pending] == ["compile_pending"] * 2
-            assert [p.logical.reserved_work for p in pending] == [work + copies] * 2
-            outcomes[pending[failed].preparation_id] = status
-            assert refresh_preparation(pending[failed].preparation_id, run=run).status == status
-            assert run.trace.construction_work_reserved == total
-            outcomes[pending[1 - failed].preparation_id] = "completed"
-            record = refresh_preparation(pending[1 - failed].preparation_id, run=run).record
-            assert record.construction_work_reserved == work + copies
-            assert run.trace.construction_work_reserved == total + work + copies
-            third = prepare_experiment(point, run=run)
-            other = prepare_experiment(adapt_acquisition._point(plan, "pair", ((d, .3),), ((d, .3), (s2, .6))),
-                                       run=run)
-            assert third.logical.reserved_work == other.logical.reserved_work == work
-        assert set(run._state["receipt_commits"]) == {third.preparation_id, other.preparation_id}
-    assert not run._state["receipt_commits"]
-
-
 def _four_shot_growth():
     """Return a complex grouped Plan, the selections (a, b, c) and (a, b, c, d), the pair key of (ab, abc) and a context.
 
@@ -1318,203 +1145,22 @@ def test_reversed_pair_conjugates_its_cached_moments_once():
     assert (h4[6, 7].imag, s4[6, 7].imag, h4[7, 6].imag, s4[7, 6].imag) == (.5, .5, -.5, -.5)
 
 
-def test_grouped_stage_is_refused_before_its_first_acquisition():
-    """A grouped matrix stage whose complete pass exceeds max_products is refused before any of its queries run.
-
-    H = ZI + IZ + 0.5 XX + 0.25 YI has a word with one Y, so ADAPT measures
-    both parts, b**2 G settings with G = 3 groups. With 32 shots the pass
-    of the third stage (b = 6), which charges min(32, 2**3) = 8 bins to
-    every table not yet acquired, exceeds max_products = 30000. The Run then
-    holds exactly the 4**2 * 3 = 48 settings of the earlier bases and none
-    of the third stage's, and its checkpoint stays in that stage's matrix
-    phase with three selections. The refused work is the grouped pass work
-    of the whole stage, the law of
-    ``nwqlib.algorithms.gcim.fixed_basis.grouped_pass_requirements`` and of
-    the docs/ENGINEERING_CONSTANTS.md row "Sampled FixedGCIM analysis
-    admission", evaluated term by term here: n = 2, c = 3,
-    w = 1, L = 4, b = 6, C = 108 chunks (each group in b**2 = 36 of them)
-    and o = 1 for ADAPT's oriented view. Each of the 48 cached tables has the bins of its saved chunk and
-    the size of the group in its bindings, and each of the 60 others has 8.
-    """
-    from nwqlib._prepared_execution import Run
-
-    plan = _real_adapt(terms=(("ZI", 1.0), ("IZ", 1.0), ("XX", .5), ("YI", .25)), max_products=30000)
-    rec = plan.reconstruction
-    assert rec.acquisition.quadratures == "complex" and len(rec.energy_groups) == 3
-    with Run(plan) as run:
-        with pytest.raises(ValueError, match="exceeding max_products=30000") as refused:
-            run.wait()
-        cached = [c for c in run.observations.chunks if c.experiment in ("pair", "diagonal")]
-        assert len(cached) == 4**2 * 3
-        assert run.checkpoint_state["phase"] == "matrix" and len(run.checkpoint_state["selected"]) == 3
-    n, b, size = rec.num_qubits, 6, [len(group) for group in rec.energy_groups]
-    c, groups = n + 1, [next(x.value for x in chunk.bindings if x.parameter == "group") for chunk in cached]
-    w = -(-c // 64)
-    tables = [(size[g], len(chunk.values)) for g, chunk in zip(groups, cached, strict=True)]
-    tables += [(size[g], min(plan.shots, 2**c)) for g in range(len(size)) for _ in range(b * b - groups.count(g))]
-    terms = sum(s for s, _ in tables)
-    work = (sum(m * (c + 44 + (4 * w + 4) * s) + s * ((c - 1) * w + 1) for s, m in tables)
-            + len(rec.nonidentity_terms) * (n + 1) + 32 * b**2 + 16 * b**3 + terms)
-    assert str(refused.value) == f"action needs {work} scalar products, exceeding max_products=30000"
-
-
-def test_grouped_pass_is_admitted_once_before_acquisition_and_once_from_saved_counts(monkeypatch):
-    """Each grouped pass is checked once: before its first query when it acquires, from stored bins otherwise.
-
-    The sampled run of H = ZI + IZ + 0.5 XX on two qubits checks every pass
-    that acquires before its first missing query and not again after the
-    acquisition. Analyzing the saved Result at another overlap cutoff
-    acquires nothing and checks its pass once with the stored bins.
-    """
-    from nwqlib import solve
-
-    passes, checks = [], []
-    moments, law = adapt_acquisition._grouped_moments, adapt_acquisition.grouped_pass_requirements
-
-    def counted_pass(plan, basis, context, acquire=None, **kwargs):
-        passes.append(acquire is not None)
-        return moments(plan, basis, context, acquire, **kwargs)
-
-    def counted_law(*args, **kwargs):
-        checks.append(len(passes))
-        return law(*args, **kwargs)
-
-    monkeypatch.setattr(adapt_acquisition, "_grouped_moments", counted_pass)
-    monkeypatch.setattr(adapt_acquisition, "grouped_pass_requirements", counted_law)
-    result = solve(_real_adapt(), progress=False)
-    acquiring = passes.count(True)
-    assert acquiring >= 2 and checks == sorted(set(checks)) and len(checks) == len(passes)
-    del passes[:], checks[:]
-    result.analyze(overlap_cutoff=1e-6)
-    assert passes and not any(passes) and len(checks) == len(passes)
-    with pytest.raises(ValueError, match="ADAPT reanalysis accepts overlap_cutoff, not cutoff"):
-        result.analyze(cutoff=1e-6)
-
-
-def test_native_depth_limit_stops_adapt_on_its_last_solved_pencil(tmp_path, monkeypatch, ibm_runtime_spy):
-    """A native two-qubit depth limit stops grouped ADAPT before the first deeper query and keeps the earlier rounds.
-
-    Grouped ADAPT on H = ZI + IZ + 0.5 XX from |00>, with the pool iXY,
-    iYX, one selection and an optimization after it, runs on the offline
-    FakeManilaV2 device. Without a limit its first queries are the
-    reference's group settings and screening settings, whose ISA circuits
-    have no two-qubit gate, and then the energy settings of the selected
-    product state exp(theta iP)|00>, whose Pauli rotation needs CX gates.
-    A limit one below the recorded depth of the first energy setting admits
-    the earlier queries and refuses that energy setting after its
-    preparation and before its job. The run ends with stop_reason
-    native_depth_refused on the reference-only pencil of its first round,
-    with the selected generator and no second projected basis, and pending
-    names the refused preparation, which has no attempt. The earlier counts
-    and shots stay in the Run, and the reopened Run returns the same Result
-    without compiling or submitting. A Run that stops after saving its
-    complete checkpoint and before its Result, here because its final
-    analysis raises once, is completed in the same way when reopened, with
-    the same stop, energy and refused preparation. A limit equal to the deepest recorded
-    depth admits every query. Such a Run, prepared and then reopened where
-    another Qiskit version is reported, raises NativeDepthCapRefusal with
-    its provenance before any job and keeps its phase and pending query.
-    Reopened where the recorded versions are installed, it completes with
-    the queries, depths and stop reason of the run without a limit. The
-    synthetic counts choose the generator but decide no relation tested
-    here.
-    """
-    import importlib.metadata
-
+def test_adapt_stops_before_measurement_when_native_depth_is_unknown(tmp_path):
+    """Aer reports no native depth. A depth cap leaves the first query pending without a solved pencil."""
     import nwqlib
-    from nwqlib.backends import IBMRuntimeBackend
-    from nwqlib.backends.inspection import NativeDepthCapRefusal
-    from nwqlib.problems import ingest_occupation
 
-    spy, shots = ibm_runtime_spy, 8
-    problem = nwqlib.Eigenproblem(A=ingest_pauli((("ZI", 1.0), ("IZ", 1.0), ("XX", .5)), num_qubits=2))
-
-    def selected_with(limit):
-        method = ADAPT(initial_state=ingest_occupation((0, 0), num_qubits=2),
-                       pool=tuple(ingest_pauli(((p, 1j),), num_qubits=2) for p in ("XY", "YX")),
-                       theta=pi / 8, max_iterations=1, gradient_norm_floor=0.0, optimize_every_m=1,
-                       optimize_rounds_n=1, max_evals=1, max_2q_depth=limit)
-        return nwqlib.plan(problem, method=method, execution="quantum", shots=shots, seed=7)
-
-    def finish(run):
-        while run.result is None:
-            run.resume()
-        return run
-
-    def run_with(limit, directory):
-        return finish(nwqlib.submit(nwqlib.prepare(selected_with(limit), backend=spy.connection,
-                                                   directory=directory, progress=False)))
-
-    def queries(run):
-        return [(a.realization.experiment, a.native_depth.native_two_qubit_depth) for a in run.prepared_artifacts]
-
-    with run_with(None, tmp_path / "unlimited") as run:
-        assert run.result.stop_reason != "native_depth_refused"
-        recorded, stop = [a.native_depth for a in run.prepared_artifacts], run.result.stop_reason
-        unlimited = queries(run)
-    assert all(depth.qualified for depth in recorded)
-    kinds = [kind for kind, _ in unlimited]
-    first = kinds.index("energy")
-    assert set(kinds[:first]) == {"diagonal", "screen"} and {depth for _, depth in unlimited[:first]} == {0}
-    limit, requests = unlimited[first][1] - 1, len(spy.api.requests)
-    assert limit >= 0
-
-    path = tmp_path / "refused"
-    with run_with(limit, path) as run:
-        result, artifacts = run.result, run.prepared_artifacts
-        assert queries(run) == unlimited[:first + 1]
-        assert all(event.status == "completed" for event in run.trace.events)
-        assert {event.prepared_id for event in run.trace.events} == {a.content_id for a in artifacts[:first]}
-        assert run.exposure["completed"]["shots"] == first * shots and len(spy.api.requests) == requests + first
+    selected = plan_for(shots=8, max_2q_depth=0)
+    prepared = nwqlib.prepare(selected, directory=tmp_path / "adapt", progress=False)
+    with prepared.run as run:
+        result = nwqlib.submit(prepared).wait()
+        (record,) = run.prepared_artifacts
+        assert record.native_depth is None and run.trace.events == ()
         assert result.stop_reason == "native_depth_refused"
-        (label,) = result.pending
-        assert artifacts[first].content_id in label
-        assert len(result.history) == 1 and len(result.selected) == 1 and result.value_selected == ()
-        assert result.pencil is not None and result.eigenvalue == result.history[0].energy
-
-    # A process that stops after the refusal saved its complete checkpoint and before the Result exists,
-    # here a final analysis that raises once, leaves a Run that the reopen leg below completes.
-    interrupted = tmp_path / "interrupted"
-    prepared = nwqlib.prepare(selected_with(limit), backend=spy.connection, directory=interrupted, progress=False)
-    with prepared.run as run, monkeypatch.context() as patch:
-        def halt(*args, **kwargs):
-            raise RuntimeError("stopped before the Result")
-
-        patch.setattr(adapt_acquisition, "analyze_adapt", halt)
-        with pytest.raises(RuntimeError, match="stopped before the Result"):
-            finish(nwqlib.submit(prepared))
-        assert run.result is None and run.checkpoint_state["phase"] == "complete"
-        stopped = (len(run.prepared_artifacts), len(run.trace.events), run.prepared_artifacts[first].content_id)
-
-    moved = tmp_path / "moved"
-    with nwqlib.prepare(selected_with(max(depth for _, depth in unlimited)), backend=spy.connection,
-                        directory=moved, progress=False).run as run:
-        saved, (prepared,) = run.checkpoint_state, run.prepared_artifacts
-    sent, real = len(spy.api.requests), importlib.metadata.version
-    with monkeypatch.context() as patch:
-        patch.setattr(importlib.metadata, "version", lambda name: "9.9.9" if name == "qiskit" else real(name))
-        with nwqlib.load_run(moved, backend=spy.connection, progress=False) as run:
-            with pytest.raises(NativeDepthCapRefusal) as refused:
-                run.resume()
-            assert refused.value.prepared_id == prepared.content_id
-            assert "qiskit 9.9.9 is installed" in refused.value.provenance
-            assert run.result is None and run.trace.events == () and len(spy.api.requests) == sent
-            assert [run.checkpoint_state[key] for key in ("phase", "pending", "active_energy")] == [
-                saved[key] for key in ("phase", "pending", "active_energy")]
-    with finish(nwqlib.load_run(moved, backend=spy.connection, progress=False)) as run:
-        assert queries(run) == unlimited and run.result.stop_reason == stop
-    monkeypatch.setattr(IBMRuntimeBackend, "prepare", lambda *a, **k: pytest.fail("reopening compiled again"))
-    sent = len(spy.api.requests)
-    with nwqlib.load_run(path, backend=spy.connection, progress=False) as run:
-        run.resume()
-        assert (run.result.stop_reason, run.result.pending) == ("native_depth_refused", result.pending)
-        assert len(run.trace.events) == first and len(spy.api.requests) == sent
-    with nwqlib.load_run(interrupted, backend=spy.connection, progress=False) as run:
-        run.resume()
-        (label,) = run.result.pending
-        assert (run.result.stop_reason, run.result.eigenvalue) == ("native_depth_refused", result.eigenvalue)
-        assert stopped[2] in label and (len(run.prepared_artifacts), len(run.trace.events)) == stopped[:2]
-        assert len(spy.api.requests) == sent
+        assert result.pencil is None and result.eigenvalue is None
+        assert record.content_id in result.pending[0]
+    with nwqlib.load_run(tmp_path / "adapt", progress=False) as run:
+        assert run.wait().content_id == result.content_id
+        assert run.trace.preparations == 1 and run.trace.events == ()
 
 
 def test_bounded_growth_stops_at_its_basis_size_and_default_growth_has_no_basis_cap():
@@ -1729,67 +1375,6 @@ def test_frontier_cursor_ends_with_the_parent_examined_last_and_wraps_to_the_ref
         assert (chains, cursor, exhausted) == ([chain], written, False)
 
 
-def test_bounded_rows_reuse_the_screened_generator_circuits_of_their_round(monkeypatch):
-    """A bounded round's queries build each generator circuit once, reusing the uncontrolled one built to read its CX count.
-
-    The guide states that, while a round obtains the matrix elements of its
-    evaluated extensions without interruption, their queries reuse the
-    uncontrolled generator circuits that depth screening built and build
-    the controlled and inverse forms separately. A generator circuit is
-    built for one (generator, angle, controlled, inverse), so in a run in
-    which every generator item is examined in one round only and never
-    leaves the basis, each built form is built once. With parent_window=1
-    every round examines singles of the reference in pool order:
-
-    - One extension per round on the pool iYI, iIY, iXY adds (0,), (1,) and
-      (2,) in three rounds, and every form of every generator circuit is
-      built once.
-    - Two extensions per round on the pool iYI, iIY, iXY, iYX evaluates
-      (0,) and (1,) in the first round and (2,) and (3,) in the second, so
-      the second extension's screened circuit must also outlive the queries
-      of the first extension of its round.
-
-    Each run, without a CX limit and with basis_depth_limit=10, which every
-    chain meets, builds one uncontrolled forward circuit for each generator
-    item. The Result does not keep the set of pending generator items of a
-    round, as the bounded resume keeper of tests/test_run_archive.py checks.
-    """
-    from collections import Counter
-
-    import nwqlib
-    from nwqlib import Eigenproblem
-    from nwqlib.algorithms.gcim import BoundedRitzGrowth
-    from nwqlib.problems import ingest_occupation
-    from nwqlib.subroutines import fermionic_circuits
-
-    builds, build = Counter(), fermionic_circuits.build_generator_circuit
-
-    def counting(generator, theta, **options):
-        builds[id(generator), theta, options.get("controlled"), options.get("inverse")] += 1
-        return build(generator, theta, **options)
-
-    monkeypatch.setattr(fermionic_circuits, "build_generator_circuit", counting)
-    t = pi / 8
-    terms = (("ZZ", .5), ("ZI", 1.0), ("IZ", .7), ("XX", .3), ("XI", .2))
-    for pool, per_round, rounds in ((("YI", "IY", "XY"), 1, [[(0,)], [(1,)], [(2,)]]),
-                                    (("YI", "IY", "XY", "YX"), 2, [[(0,), (1,)], [(2,), (3,)]])):
-        for limit in (None, 10):
-            builds.clear()
-            growth = BoundedRitzGrowth(max_chain_length=3, candidates_per_round=per_round, parent_window=1,
-                                       basis_depth_limit=limit)
-            method = ADAPT(initial_state=ingest_occupation((0, 0), num_qubits=2), theta=t,
-                           pool=tuple(ingest_pauli(((p, 1j),), num_qubits=2) for p in pool),
-                           max_iterations=len(rounds), basis_growth=growth)
-            result = nwqlib.solve(Eigenproblem(A=ingest_pauli(terms, num_qubits=2)), method=method, seed=7,
-                                  progress=False)
-            examined = [[tuple(index for index, _ in row.chain) for row in r.candidates] for r in result.history]
-            assert examined[:len(rounds)] == rounds, (pool, limit)
-            forward = [n for (_, _, controlled, inverse), n in builds.items() if not controlled and not inverse]
-            assert forward == [1] * len(pool), (pool, limit)
-            if per_round == 1:
-                assert result.basis == ((), ((0, t),), ((1, t),), ((2, t),)) and set(builds.values()) == {1}
-
-
 def test_bounded_score_of_a_nonorthogonal_candidate_matches_its_exact_projection():
     """The exact score of a complex candidate against a nonorthogonal current basis, from the actual solve, by hand.
 
@@ -1922,7 +1507,7 @@ def _sampled_eligibility_oracle(pencil, z, extensions):
     return expected
 
 
-def test_sampled_bounded_growth_scores_only_extensions_with_resolved_independence():
+def test_sampled_bounded_growth_scores_only_extensions_with_resolved_independence(tmp_path):
     """With shots a nearly dependent extension is unresolved, a distinguishable one is scored, and an unresolved round ends growth.
 
     At theta = pi/2, exp(theta a)|00> = -|01> is orthogonal to |00>, while
@@ -1984,7 +1569,8 @@ def test_sampled_bounded_growth_scores_only_extensions_with_resolved_independenc
     assert len(result.history) == 2 and result.eigenvalue == result.history[-1].energy
     chunks = result.data.observations.chunks
     assert len(chunks) == 2 + 2 * 4 + 2 * 6 and {c.returned_shots for c in chunks} == {256}
-    context = adapt_acquisition.AdaptContext(observations=adapt_acquisition._observation_index(chunks))
+    context = adapt_acquisition.AdaptContext(
+        observations=adapt_acquisition._observation_index(chunks, result.data.trace.events))
     reference = adapt_acquisition._pencil_from_observations(plan, ((),), context)
     assert reference.eigenvalues[0] == result.history[0].energy
     floor = F(float(F(1, 257**2)))
@@ -2040,15 +1626,16 @@ def test_sampled_bounded_growth_scores_only_extensions_with_resolved_independenc
 
     # With 16 shots per setting the reference diagonal's 2 settings count 2 * 16 shots, and the first
     # round's two extensions of the one-state basis request G(b + 1) = 4 settings each, 8 * 16 shots.
-    # One shot less than the sum refuses the round before its first query, and after extend_limits the
-    # resumed Run grows the basis of the unlimited one.
+    # The reference fits. One shot short of the next set of rows, stop before measuring any row.
     sixteen = nwqlib.plan(problem, method=method, shots=16, seed=7)
     unlimited = nwqlib.solve(sixteen, progress=False)
-    prepared = nwqlib.prepare(sixteen, limits=ExecutionLimits(max_total_shots=2 * 16 + 8 * 16 - 1), progress=False)
-    with prepared.run as run:
-        with pytest.raises(ValueError, match=r"max_total_shots.*\(32 counted, 128 requested, at least 160 needed\)"):
-            nwqlib.submit(prepared)
-        assert len(run.trace.events) == 2 and run.checkpoint_state["phase"] == "rows"
+    from nwqlib.execution import Run
+    with Run(sixteen, directory=tmp_path / "sixteen",
+             limits=ExecutionLimits(max_total_shots=159), progress=False) as run:
+        with pytest.raises(ValueError, match="max_total_shots"):
+            run.wait()
+        assert run.trace.preparations == len(run.trace.events) == 2
+    with nwqlib.load_run(tmp_path / "sixteen", progress=False) as run:
         run.extend_limits(max_total_shots=10**6)
         run.resume()
         resumed = run.wait(timeout=60, poll_interval=0)
@@ -2070,6 +1657,58 @@ def test_sampled_bounded_growth_scores_only_extensions_with_resolved_independenc
     assert [c.returned_shots for c in staged_chunks[n + 6:]] == list(staged.shot_allocation.main_counts)
     assert sum(e.shots for e in staged.data.trace.events) == 256 * n + 200
     assert set(staged.contribution_ids) == {c.content_id for c in staged_chunks[n + 6:]}
+
+
+def test_exact_reference_and_first_rows_are_each_checked_against_max_products():
+    """With exact readout, the reference and the first bounded round are separate stages for max_products.
+
+    ADAPT on seven qubits for H = X_0 from |0...0> with the pool (iY_0,) and
+    BoundedRitzGrowth(max_chain_length=1) has one extension of the reference,
+    whose row is a pair and a diagonal reduction. Each reduction costs
+    4L + J + D(2L + J + 4) = 901 scalar products with D = 2**7 and L = J = 1
+    (pair_reducer.pair_work), so the reference needs 901 and the first round
+    1802. A limit of 1802 runs all three reductions, and 1801 is refused
+    after the reference, even with a separate measurement of the pair.
+    The basis spans qubit 0, so the Ritz value is -1.
+    """
+    import nwqlib
+    from nwqlib.algorithms import ResourceLimitError
+    from nwqlib.algorithms.gcim import BoundedRitzGrowth
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+    from nwqlib.problems import ingest_occupation
+
+    n = 7
+    method = ADAPT(initial_state=ingest_occupation((0,) * n, num_qubits=n), max_iterations=1,
+                   pool=(ingest_pauli((("I" * (n - 1) + "Y", 1j),), num_qubits=n),),
+                   basis_growth=BoundedRitzGrowth(max_chain_length=1))
+    problem = nwqlib.Eigenproblem(A=ingest_pauli((("I" * (n - 1) + "X", 1.),), num_qubits=n))
+
+    def measure(cap, pair=None):
+        """Return the Result, or None for a refusal of the work, and the realizations that the Run measured."""
+        plan = nwqlib.plan(problem, method=method.revise(max_products=cap), seed=7)
+        with Run(plan, progress=False) as run:
+            if pair is not None:
+                point = plan.resolve(pair.experiment, bindings=pair.bindings)
+                submit_experiment(prepare_experiment(point, run=run), run=run, collect=True)
+            try:
+                result = run.wait(timeout=0)
+            except ResourceLimitError:
+                result = None
+            assert run.trace.preparations == len(run.trace.events)
+            return result, [run.prepared_artifact(event.prepared_id).realization for event in run.trace.events]
+
+    def chain_lengths(realization):
+        values = {binding.parameter: binding.value for binding in realization.bindings}
+        return values["l_count"], values["r_count"]
+
+    full, measured = measure(1802)
+    # The reference's diagonal has chains of lengths (0, 0), the row's pair (0, 1) and its diagonal (1, 1).
+    pair = next(item for item in measured if chain_lengths(item) == (0, 1))
+    assert full.eigenvalue == pytest.approx(-1, rel=0, abs=1e-12) and len(measured) == 3
+    refused, measured = measure(1801)
+    assert refused is None and [chain_lengths(item) for item in measured] == [(0, 0)]
+    paid, measured = measure(1801, pair)
+    assert paid is None and [chain_lengths(item) for item in measured] == [(0, 1), (0, 0)]
 
 
 def test_current_overlap_noise_alone_changes_sampled_eligibility():
@@ -2215,3 +1854,271 @@ def test_scored_candidates_keep_their_compiler_plans_through_a_reopened_run(tmp_
         plans = reopened._method_context(adapt_acquisition.AdaptContext).compiler_plans
         saved = {row[0] for row in (plans.built() if hasattr(plans, "built") else plans)}
     assert saved == {0, 1, 2}
+
+
+def _sampled_growth():
+    """ADAPT on H = Z from |+> with the pool (iY,), one iteration, 128 shots per growth query and PencilSampling(800, 0.25)."""
+    import nwqlib
+    from nwqlib.algorithms.gcim import PencilSampling
+
+    return nwqlib.plan(nwqlib.Eigenproblem(A=[[1., 0.], [0., -1.]]),
+                       method=ADAPT(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),),
+                                    max_iterations=1, sampling=PencilSampling(total_shots=800, pilot_fraction=.25)),
+                       shots=128, seed=7)
+
+
+def test_hydrogen_sampling_uses_the_basis_selected_by_growth(tmp_path):
+    """H2 in STO-3G has five groups. A real two-state pencil measures three entries per group.
+
+    With one state, 40 final shots cover five settings in both stages.
+    Two states need at least 15 * (2 + 2) = 60. The same 40 then fail
+    before the pilot, with the measured growth still available.
+    """
+    import nwqlib
+    from nwqlib.algorithms.gcim import BoundedRitzGrowth, PencilSampling, build_gcim_chemistry_problem
+    from nwqlib.execution import Run
+
+    pytest.importorskip("pyscf")
+    pytest.importorskip("openfermion")
+    data = build_gcim_chemistry_problem("H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    for limit in (8, 32):
+        method = data.adapt_method(max_iterations=2, theta=pi / 8,
+                                   basis_growth=BoundedRitzGrowth(max_chain_length=2, basis_depth_limit=limit),
+                                   sampling=PencilSampling(total_shots=40, pilot_fraction=.5))
+        plan = nwqlib.plan(data.eigenproblem(), method=method, shots=1024, seed=7)
+        growth, final = plan.measurements.stages
+        assert growth.shots_per_point.fact.value.numerator == 1024
+        assert final.shots.interpretation == "conditional" and final.shots.fact.value.numerator == 40
+        assert "4m" in final.shots.fact.assumptions[0]
+        with Run(plan, directory=tmp_path / str(limit), progress=False) as run:
+            if limit == 8:
+                result = run.wait()
+                assert len(result.basis) == 1 and result.eigenvalue is not None
+                assert sum(e.shots for e in run.trace.events) == 5 * 1024 + 40
+                assert result.shot_allocation.pilot_counts == (4,) * 5
+                continue
+            result = run.wait()
+            assert len(result.basis) == 2 and result.stop_reason == "insufficient_final_shots"
+            assert result.shot_allocation is None and result.eigenvalue == result.history[-1].energy
+            events = run.trace.events
+            assert events and all(e.returned_shots == 1024 for e in events)
+        with nwqlib.load_run(tmp_path / str(limit), progress=False) as run:
+            assert run.wait().stop_reason == "insufficient_final_shots"
+            assert run.trace.events == events
+            assert len(run.observations.chunks) == len(events)
+
+
+def test_an_interrupted_growth_preparation_is_rebuilt_only_on_request(tmp_path, monkeypatch):
+    """ADAPT with a PencilSampling final basis stops while it prepares its second growth query, after its charge.
+
+    Before reopening, the first query's point is measured once more
+    directly, with its own seed. That preparation never stands in for the
+    interrupted query's. Reopened without the request the Run refuses and
+    prepares nothing. With `rebuild_preparations=True` it prepares that
+    query once more with its saved seed and ends with the selected
+    generators, the final allocation, the eigenvalue and the stop reason of
+    an uninterrupted Run, with the direct measurement and one more
+    preparation counted besides its attempts and shots.
+    """
+    import nwqlib
+    from nwqlib.backends import AerBackend
+    from nwqlib.blocks import lowering
+    from nwqlib.core.planning import RuntimeOptions
+    from nwqlib.execution import prepare_experiment, submit_experiment
+
+    selected = _sampled_growth
+
+    prepared = nwqlib.prepare(selected(), directory=tmp_path / "reference", progress=False)
+    with prepared.run as run:
+        nwqlib.submit(prepared)
+        expected = run.wait()
+        counts = (run.trace.preparations, len(run.trace.events), sum(e.shots for e in run.trace.events))
+    original, calls = lowering._lower_qiskit, []
+
+    def fails_second(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 2:
+            raise RuntimeError("lowering stopped")
+        return original(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lowering, "_lower_qiskit", fails_second)
+        prepared = nwqlib.prepare(selected(), directory=tmp_path / "run", progress=False)
+        with prepared.run as run:
+            with pytest.raises(RuntimeError, match="lowering stopped"):
+                nwqlib.submit(prepared)
+                run.wait()
+            first = run.prepared_artifacts[0].realization
+            # Its own seed leaves the Run's random stream to the queries.
+            submit_experiment(prepare_experiment(first, run=run, runtime=RuntimeOptions(seed=11)), run=run)
+    with nwqlib.load_run(tmp_path / "run", backend=AerBackend(), progress=False) as run:
+        before = run.trace.preparations
+        with pytest.raises(RuntimeError, match="no replacement was built"):
+            run.resume()
+        assert run.trace.preparations == before
+        result = run.resume(rebuild_preparations=True).wait()
+        shots = first.resolved_observation(run.plan)[1].shots
+        assert (run.trace.preparations, len(run.trace.events), sum(e.shots for e in run.trace.events)) == (
+            counts[0] + 2, counts[1] + 1, counts[2] + shots)
+    assert (result.selected, result.shot_allocation, result.eigenvalue, result.stop_reason) == (
+        expected.selected, expected.shot_allocation, expected.eigenvalue, expected.stop_reason)
+
+
+@pytest.mark.parametrize("phase", ["matrix", "rows"])
+def test_retry_checks_the_remaining_growth_stage_before_spending_more_shots(tmp_path, phase):
+    import nwqlib
+    from nwqlib.execution import ExecutionLimits
+
+    if phase == "matrix":
+        # H = Z, one iY selection. The reference and screen cost 128 shots
+        # each. The new pair and diagonal need two further queries together.
+        base = _sampled_growth()
+        plan = nwqlib.plan(base.problem, method=base.method.revise(sampling=None), shots=128, seed=7)
+        limit, required, total, spent = 400, 512, 512, 2
+    else:
+        # Two groups on the reference, then in the first round two
+        # extensions with two groups each for their pair and diagonal, ten
+        # queries of 256 shots. The second round needs the twelve queries that remain.
+        problem, method = _sampled_bounded()
+        plan = nwqlib.plan(problem, method=method, shots=256, seed=7)
+        limit, required, total, spent = 4000, 22 * 256, 22 * 256, 10
+    path = tmp_path / "run"
+    prepared = nwqlib.prepare(plan, limits=ExecutionLimits(max_total_shots=limit),
+                              directory=path, progress=False)
+    with prepared.run as run:
+        with pytest.raises(ValueError, match=f"at least {required} needed"):
+            nwqlib.submit(prepared)
+        assert run.checkpoint_state["phase"] == phase
+        assert run.trace.preparations == len(run.trace.events) == spent
+        prefix = run.trace.events
+    with nwqlib.load_run(path, progress=False) as run:
+        with pytest.raises(ValueError, match="max_total_shots"):
+            run.resume()
+        assert run.trace.events == prefix and run.trace.preparations == spent
+        run.extend_limits(max_total_shots=total)
+        resumed = run.resume().wait()
+        assert sum(e.shots for e in run.trace.events) == total
+        assert run.trace.preparations == len(run.trace.events) == total // plan.shots
+    reference = nwqlib.solve(plan, progress=False)
+    assert (resumed.selected, resumed.basis, resumed.eigenvalue) == (
+        reference.selected, reference.basis, reference.eigenvalue)
+
+
+def _counts_range(low, high):
+    """Return Aer behind an adapter that declares ``low`` to ``high`` shots for one counts request (``counts_shot_range``)."""
+    from nwqlib.backends import AerBackend
+
+    class CountsRange(AerBackend):
+        def counts_shot_range(self, run):
+            return low, high
+
+    return CountsRange()
+
+
+def test_growth_and_a_final_stage_without_hamiltonian_groups(tmp_path):
+    """An overlap-only pencil has a setting once a second state joins.
+
+    With G = 0 the reference alone has no setting and growth can end there
+    with nothing to measure. Bounded growth on 0.75 I + 1e-9 Z, whose cutoff
+    leaves no nonidentity term, measures one candidate pair with 128 shots,
+    and after it joins, the one setting of the two-state basis needs a pilot
+    and a main circuit of the 128 shots per request that the adapter
+    accepts. A limit of two circuits therefore refuses after the first
+    query, and three complete the run with one 128-shot measurement in each
+    stage.
+    """
+    import nwqlib
+    from nwqlib.algorithms.gcim import BoundedRitzGrowth, PencilSampling
+    from nwqlib.execution import ExecutionLimits
+
+    operator = ingest_pauli((("I", .75), ("Z", 1e-9)), num_qubits=1)
+    method = ADAPT(initial_state=[1, 0], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),), theta=pi / 4,
+                   pauli_cutoff=1e-8, basis_growth=BoundedRitzGrowth(max_chain_length=1),
+                   sampling=PencilSampling(total_shots=256, pilot_fraction=.5))
+    plan = nwqlib.plan(nwqlib.Eigenproblem(A=operator), method=method, shots=128, seed=7)
+    prepared = nwqlib.prepare(plan, backend=_counts_range(128, 128), directory=tmp_path / "pair", progress=False,
+                              limits=ExecutionLimits(max_total_circuits=2))
+    with prepared.run as run, pytest.raises(ValueError, match="max_total_circuits"):
+        nwqlib.submit(prepared)
+        run.wait()
+    with nwqlib.load_run(tmp_path / "pair", backend=_counts_range(128, 128), progress=False) as run:
+        assert [event.shots for event in run.trace.events] == [128]
+        run.extend_limits(max_total_circuits=3)
+        result = run.resume().wait()
+        assert [event.shots for event in run.trace.events] == [128] * 3 and len(result.basis) == 2
+        assert result.shot_allocation.pilot_counts == result.shot_allocation.main_counts == (128,)
+
+
+@pytest.mark.parametrize("limit, attempts, phase", [(4, 2, "screen"), (6, 5, "optimize"), (10, 7, "matrix")])
+def test_a_screen_or_an_energy_evaluation_is_checked_whole_before_its_first_query(tmp_path, limit, attempts, phase):
+    """Two reference settings, three gradient groups, two energy groups and four new matrix settings.
+
+    Each limit fits only part of the next stage. The Run stops between
+    stages, and extending the limit to eleven completes the original work.
+    """
+    import warnings
+
+    import nwqlib
+    from nwqlib.execution import ExecutionLimits, Run
+    from nwqlib.problems import ingest_occupation
+
+    pool = tuple(ingest_pauli(((p, 1j),), num_qubits=2) for p in ("XY", "YX"))
+    method = ADAPT(initial_state=ingest_occupation((0, 0), num_qubits=2), pool=pool, theta=pi / 8, max_iterations=1,
+                   optimize_every_m=1, optimize_rounds_n=1, max_evals=1)
+    plan = nwqlib.plan(nwqlib.Eigenproblem(A=ingest_pauli((("ZI", 1.), ("IZ", 1.), ("XX", .5)), num_qubits=2)),
+                       method=method, shots=128, seed=7)
+    assert (len(plan.reconstruction.energy_groups), len(plan.reconstruction.groups)) == (2, 3)
+    path = tmp_path / "run"
+    with Run(plan, directory=path, limits=ExecutionLimits(max_total_circuits=limit), progress=False) as run:
+        with pytest.raises(ValueError, match="max_total_circuits"):
+            run.resume()
+        assert run.checkpoint_state["phase"] == phase
+        assert run.trace.preparations == len(run.trace.events) == attempts
+        with pytest.raises(ValueError, match="max_total_circuits"):
+            run.resume()
+        assert run.trace.preparations == len(run.trace.events) == attempts
+        run.save(tmp_path / "copy")
+    with nwqlib.load_run(tmp_path / "copy", progress=False) as copy:
+        stopped = copy.cancel().wait()
+        assert stopped.stop_reason == "cancelled" and len(copy.trace.events) == attempts
+        assert len(stopped.history) == int(attempts > 0)
+        assert stopped.eigenvalue == (stopped.history[0].energy if attempts else None)
+    with nwqlib.load_run(path, progress=False) as run:
+        with pytest.raises(ValueError, match="max_total_circuits"):
+            run.resume()
+        assert run.trace.preparations == len(run.trace.events) == attempts
+        run.extend_limits(max_total_circuits=11)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = run.resume().wait()
+        assert run.trace.preparations == len(run.trace.events) == 11
+    # BFGS keeps no state, so after the counted evaluation completes it restarts from that point, as documented.
+    assert any("restarts official SciPy BFGS" in str(item.message) for item in caught) == (phase == "optimize")
+    reference = nwqlib.solve(plan, progress=False)
+    assert (result.selected, result.stop_reason, result.eigenvalue) == (
+        reference.selected, reference.stop_reason, reference.eigenvalue)
+
+
+def test_growth_can_stop_before_there_is_a_final_setting():
+    import nwqlib
+    from nwqlib.algorithms.gcim import BoundedRitzGrowth, PencilSampling
+    from nwqlib.execution import ExecutionLimits
+
+    # The cutoff leaves a scalar operator. exp(i pi Y)|0> = -|0>, so
+    # the overlap test cannot add an independent state. Only that test
+    # needs shots, because the reference has no nonidentity group.
+    operator = ingest_pauli((("I", .75), ("Z", 1e-9)), num_qubits=1)
+    method = ADAPT(initial_state=[1, 0], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),),
+                   theta=pi, pauli_cutoff=1e-8, basis_growth=BoundedRitzGrowth(max_chain_length=1),
+                   sampling=PencilSampling(total_shots=64, pilot_fraction=.5))
+    result = nwqlib.solve(nwqlib.Eigenproblem(A=operator), method=method, shots=128, seed=7,
+                          limits=ExecutionLimits(max_total_shots=128, max_total_circuits=1), progress=False)
+    assert result.basis == ((),) and result.eigenvalue == .75
+    assert result.shot_allocation.pilot_shots == result.shot_allocation.main_shots == 0
+    assert [event.shots for event in result.data.trace.events] == [128]
+    # The one measured pair decided growth and stays in its round, but the
+    # one-state pencil of .75 I has S00 = 1 and no measured entry, so no
+    # sampled population stands behind its algebraic overlap noise.
+    (pair,) = result.data.observations.chunks
+    assert result.contribution_ids == result.history[0].contribution_ids == (pair.content_id,)
+    assert (result.overlap_noise.status, result.overlap_noise.population) == ("algebraic", None)

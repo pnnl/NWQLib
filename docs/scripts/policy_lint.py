@@ -16,6 +16,26 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _BACKTICKED = re.compile(r"`([^`]+)`")
+_REPOSITORY_LINK = re.compile(
+    r"https?://(?:(?:github\.com|colab\.research\.google\.com/github)/pnnl/NWQLib/(?:blob|tree|raw|edit)"
+    r"|raw\.githubusercontent\.com/pnnl/NWQLib)/(?:refs/heads/)?"
+    r"""(?P<ref>[^/\s#?"'<>`\])]+)(?:/(?P<path>[^\s#?"'<>`\])]*))?""",
+    re.IGNORECASE,
+)
+
+
+def _check_repository_links(failures: list[str], path: Path, text: str) -> None:
+    """Resolve links to main against the checkout so unpublished files can be checked offline."""
+    for match in _REPOSITORY_LINK.finditer(text):
+        if match["ref"] != "main":
+            reason = "link to NWQLib on main using the path the file will have after merge"
+        else:
+            target = (REPO_ROOT / unquote(match["path"] or "")).resolve()
+            if target.is_relative_to(REPO_ROOT) and target.exists():
+                continue
+            reason = "the path after main does not exist in this checkout"
+        line = text.count("\n", 0, match.start()) + 1
+        failures.append(f"{path.relative_to(REPO_ROOT)}:{line}: {reason}: {match.group()!r}")
 
 
 def _python_sources(*relative_roots: str) -> list[Path]:
@@ -96,7 +116,6 @@ def _local_dataclass_fields(node: ast.ClassDef) -> set[str]:
 PUBLIC_DATACLASS_OWNERS = {
     "nwqlib._prepared_execution": ("Run", "Prepared", "PreparedHandle"),
     "nwqlib.scientist": ("Comparison", "ComparisonRow"),
-    "nwqlib.search": ("Candidate", "SearchResult"),
     "nwqlib.algorithms.qhd.constrained": ("ConstrainedQHDResult",),
     "nwqlib.artifacts": ("ArtifactHandle",),
     "nwqlib.core.analysis": ("RunData",),
@@ -378,6 +397,7 @@ def _check_citations_resolve(failures: list[str], paths: list[Path]) -> None:
     for path, (segments, declared) in files.items():
         relative = path.relative_to(REPO_ROOT)
         source = path.read_text(encoding="utf-8")
+        _check_repository_links(failures, path, source)
         has_paper = bool(_PAPER_IDENTIFIER.search(source))
         for first_line, segment in segments:
 
@@ -557,8 +577,9 @@ def check_internal_markdown_links_resolve(failures: list[str]) -> None:
     for path in paths:
         if not path.is_file():
             continue
-        text = _strip_fenced_blocks(path.read_text(encoding="utf-8"))
-        for target in _markdown_link_targets(text):
+        source = path.read_text(encoding="utf-8")
+        _check_repository_links(failures, path, source)
+        for target in _markdown_link_targets(_strip_fenced_blocks(source)):
             link = urlsplit(_markdown_link_path(target))
             base = unquote(link.path)
             if link.scheme or link.netloc or not base or Path(base).suffix.lower() == ".pdf":

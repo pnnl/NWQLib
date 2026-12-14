@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -9,7 +10,7 @@ import numpy as np
 from qiskit import QuantumCircuit
 from qiskit.quantum_info import SparsePauliOp
 
-from nwqlib._validation import integer
+from nwqlib._validation import finite_real, integer
 from nwqlib.reporting import ReportSection
 from nwqlib.subroutines._registry_utils import package_versions
 
@@ -28,8 +29,13 @@ class GCIMChemistryProblemData:
     """Molecular Hamiltonian, reference state and integrals from `build_gcim_chemistry_problem`.
 
     `build_gcim_chemistry_problem` returns it. `eigenproblem()` gives the
-    `Eigenproblem`, and `adapt_method(...)` an `ADAPT` method with the
-    matching reference state. The fields below are read-only.
+    `Eigenproblem` of `hamiltonian`, `reference_state()` the reference
+    determinant for `ADAPT`, `Lanczos`, `QFD` or `Expectation`, and
+    `adapt_method(...)` an `ADAPT` method with that reference.
+    `active_space_problem()` gives the `ActiveSpaceProblem` of the same
+    integrals with fixed alpha and beta electron numbers, and
+    `qsci_method(...)` a `QSCI` method with the matching reference modes.
+    The fields below are read-only.
 
     The record uses these conventions:
 
@@ -57,7 +63,8 @@ class GCIMChemistryProblemData:
         reference_preparation: Computational-basis circuit preparing the recorded
             closed-shell occupations from zero. Inspecting it runs no chemistry solve.
         reference_occupations: Zero/one occupation per qubit in interleaved spatial-orbital
-            alpha/beta order, which `adapt_method` uses as the reference state.
+            alpha/beta order, which `reference_state()` prepares. Its positions
+            holding 1 are the occupied modes of `qsci_method()`.
         n_spatial_orbitals: Number of selected spatial orbitals, reduced to the active
             orbital count when an active space was requested.
         num_qubits: Twice `n_spatial_orbitals` for the Jordan-Wigner spin-orbital register.
@@ -76,11 +83,17 @@ class GCIMChemistryProblemData:
         reference_panel: RHF energy and the energies or statuses of the explicitly
             requested MP2, CCSD and CASCI references. Unrequested or failed
             reference energies stay None with their status and reason.
-        metadata: Geometry and basis, charge, ordering, cutoff, active space
-            and dependency versions of this construction, and the reference
+        metadata: Geometry and basis, charge, ordering, active space and
+            dependency versions of this construction, `"coefficient_cutoff"`,
+            the Jordan-Wigner `"mapping"` of `hamiltonian`, and the reference
             panel under `"chemistry_reference_panel"`, which
-            `chemistry_reference_diagnostic` reads. The summary that `to_dict`
-            returns omits the large integral tensors.
+            `chemistry_reference_diagnostic` reads. `"orbital_frame_id"` is a
+            32-digit BLAKE2b digest of the geometry in Bohr, the atoms, the
+            AO basis order, the sign-fixed MO columns of the core and active
+            orbitals and the spin order, and `"orbital_basis"` names the
+            orbitals by the formula, basis, space and that digest, so another
+            geometry or orbital rotation gets another name. The summary that
+            `to_dict` returns omits the large integral tensors.
     """
 
     hamiltonian: SparsePauliOp
@@ -103,30 +116,124 @@ class GCIMChemistryProblemData:
 
         return Eigenproblem(A=self.hamiltonian, unit="Hartree")
 
+    def reference_state(self):
+        """Return the closed-shell reference determinant as a state on `num_qubits` qubits.
+
+        Qubit j holds spin orbital j, occupied when `reference_occupations[j]`
+        is 1, so the state is the computational basis state of these
+        occupations. Pass it as the `initial_state` of `ADAPT`, `Lanczos` or
+        `QFD`, or as the state of an `Expectation`, with `eigenproblem()` as
+        the target.
+
+        Returns:
+            state (StateInput): The occupation state from `ingest_occupation`.
+        """
+        from nwqlib.problems.inputs import ingest_occupation
+
+        return ingest_occupation(self.reference_occupations, num_qubits=self.num_qubits)
+
     def adapt_method(self, **settings):
         """Return an `ADAPT` method with this molecule's reference state and the spin-adapted pool.
 
         Args:
             **settings (object): Further `ADAPT` arguments. They override the defaults
-                set here: `initial_state` (the occupation state of
-                `reference_occupations`), `pool="spin_adapted_sd"` and
-                `n_spatial_orbitals`.
+                set here: `initial_state` (`reference_state()`),
+                `pool="spin_adapted_sd"` and `n_spatial_orbitals`.
 
         Returns:
             method (ADAPT): The configured method.
         """
-        from nwqlib.problems.inputs import ingest_occupation
         from .adapt import ADAPT
 
-        reference = ingest_occupation(self.reference_occupations, num_qubits=self.num_qubits)
         return ADAPT(
             **dict(
-                initial_state=reference,
+                initial_state=self.reference_state(),
                 pool="spin_adapted_sd",
                 n_spatial_orbitals=self.n_spatial_orbitals,
             )
             | settings
         )
+
+    def active_space_problem(self):
+        """Return the `ActiveSpaceProblem` of these integrals for `QSCI`, in Hartree.
+
+        The Hamiltonian H is built from `one_body_integrals`,
+        `two_body_integrals` and `constant_energy` with each call, without
+        another electronic-structure calculation and without
+        `hamiltonian`. The integrals of each spin give the terms
+
+            E_c + sum h_pq a_p^dagger a_q + 1/2 sum v_pqrs a_p^dagger a_q^dagger a_r a_s
+
+        over the interleaved modes, mode 2p for the alpha and 2p + 1 for the
+        beta spin orbital of spatial orbital p, with the factor 1/2 applied
+        once. The terms are normal ordered and equal monomials summed in
+        binary64. Stored integrals need not be exactly symmetric, so H is
+        the Hermitian part (C + C^dagger)/2 of that table C, in which each
+        pair of adjoint coefficients becomes their exact midpoint, rounded
+        once, and only exact zeros are removed. `coefficient_cutoff` and the
+        Jordan-Wigner mapping of `hamiltonian` do not enter H, so the lowest
+        energies of the two can differ by the terms that the cutoffs of
+        `hamiltonian` removed. The Problem's `assumptions` state the largest
+        adjoint difference of C and the total change of its coefficients.
+
+        `alpha_modes` are 0, 2, ..., `beta_modes` 1, 3, ..., and the Problem
+        holds `num_electrons/2` electrons of each spin with
+        `spin_orbitals="restricted"`. `orbital_basis` is the name that
+        `metadata["orbital_basis"]` records, which identifies these orbitals,
+        so counts measured in them are analyzed with this Problem. Counts
+        measured in other orbitals, such as those `QSCI` optimizes, need the
+        Problem of those orbitals (`plan.reconstruction.measurement_problem`).
+
+        Returns:
+            problem (ActiveSpaceProblem): The Problem, with unit `"Hartree"`.
+
+        Raises:
+            ValueError: If `metadata` has no `"orbital_basis"`, the electron
+                count is odd, or an integral is not real and finite.
+        """
+        from nwqlib.algorithms.gcim.pair_reducer import upward
+        from nwqlib.algorithms.qfd.chemistry import hermitian_table
+        from nwqlib.operators import ingest_fermion
+        from nwqlib.problems.records import ActiveSpaceProblem
+
+        orbital_basis = self.metadata.get("orbital_basis")
+        if not orbital_basis:
+            raise ValueError("the active-space Problem needs the orbital basis name that build_gcim_chemistry_problem "
+                             'records in metadata["orbital_basis"]')
+        if self.num_electrons % 2:
+            raise ValueError("the closed-shell active-space Problem needs an even electron count")
+        kept, table = hermitian_table(self, 0.0)
+        q, half = self.num_qubits, self.num_electrons // 2
+        statement = (
+            "H is the Hermitian part of the normal-ordered table C of the stored spatial integrals, each pair of "
+            "adjoint coefficients set to their exact midpoint rounded once to binary64. The largest difference "
+            f"between adjoint coefficients of C is {upward(table['skew'])!r} Hartree, and the coefficients of H "
+            f"differ from those of C by at most {upward(table['difference'])!r} Hartree in total. Only exact zeros "
+            "are removed.")
+        return ActiveSpaceProblem(
+            H=ingest_fermion([(value, key) for key, value in kept.items()], num_modes=q),
+            alpha_modes=tuple(range(0, q, 2)), beta_modes=tuple(range(1, q, 2)), n_alpha=half, n_beta=half,
+            spin_orbitals="restricted", orbital_basis=orbital_basis, unit="Hartree", assumptions=(statement,))
+
+    def qsci_method(self, **settings):
+        """Return a `QSCI` method whose reference is this molecule's closed-shell determinant.
+
+        The reference lists the occupied modes of `active_space_problem()`,
+        the positions of the ones in `reference_occupations`, such as (0, 1)
+        for two electrons in the lowest spatial orbital.
+
+        Args:
+            **settings (object): Further `QSCI` arguments, such as
+                `candidates` or `optimize_orbitals`. They override the
+                `reference` set here.
+
+        Returns:
+            method (QSCI): The configured method.
+        """
+        from nwqlib.algorithms.qsci import QSCI
+
+        occupied = tuple(mode for mode, bit in enumerate(self.reference_occupations) if bit)
+        return QSCI(**dict(reference=occupied) | settings)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-like summary of the fields, without the integral tensors.
@@ -134,7 +241,8 @@ class GCIMChemistryProblemData:
         The summary holds the orbital, qubit and electron counts, the
         nuclear-repulsion, constant and RHF energies, the reference panel,
         the reference occupations, the Pauli term count of `hamiltonian` and
-        `metadata`.
+        `metadata`. The reference panel and `metadata` are copies, so editing
+        the summary leaves this record unchanged.
         """
 
         return {
@@ -144,11 +252,40 @@ class GCIMChemistryProblemData:
             "nuclear_repulsion_energy": self.nuclear_repulsion_energy,
             "constant_energy": self.constant_energy,
             "rhf_energy": self.rhf_energy,
-            "reference_panel": dict(self.reference_panel),
+            "reference_panel": deepcopy(self.reference_panel),
             "reference_occupations": list(self.reference_occupations),
             "pauli_term_count": len(self.hamiltonian.paulis),
-            "metadata": dict(self.metadata),
+            "metadata": deepcopy(self.metadata),
         }
+
+
+def _coefficient_cutoff(value):
+    cutoff = finite_real(value, "coefficient_cutoff")
+    if cutoff < 0:
+        raise ValueError("coefficient_cutoff must be non-negative")
+    return cutoff
+
+
+def _coordinate_unit(unit):
+    # PySCF reads every unit that does not start with "B" or "AU" as
+    # Angstrom, so "nm" or "pm" would scale the geometry silently.
+    spelled = {"angstrom": "Angstrom", "bohr": "Bohr"}.get(unit.lower() if isinstance(unit, str) else None)
+    if spelled is None:
+        raise ValueError(f"unit must be 'Angstrom' or 'Bohr', not {unit!r}. Convert the coordinates to one of them.")
+    return spelled
+
+
+_REFERENCE_METHODS = ("mp2", "ccsd", "casci")
+
+
+def _reference_method_names(reference_methods):
+    names = (reference_methods,) if isinstance(reference_methods, str) else tuple(reference_methods)
+    methods = tuple(str(name).lower() for name in names)
+    unknown = [name for name, method in zip(names, methods) if method not in _REFERENCE_METHODS]
+    if unknown:
+        raise ValueError(f"reference_methods can name {', '.join(map(repr, _REFERENCE_METHODS))}, "
+                         f"not {', '.join(map(repr, unknown))}. No reference was computed.")
+    return methods
 
 
 def build_gcim_chemistry_problem(
@@ -161,7 +298,7 @@ def build_gcim_chemistry_problem(
     name: str | None = None,
     coefficient_cutoff: float = 1.0e-12,
     active_space: tuple[int, int] | None = None,
-    reference_methods: tuple[str, ...] = (),
+    reference_methods: str | tuple[str, ...] = (),
 ) -> GCIMChemistryProblemData:
     """Build a closed-shell molecular Hamiltonian for GCiM and ADAPT-GCiM from a geometry.
 
@@ -196,12 +333,16 @@ def build_gcim_chemistry_problem(
 
     Args:
         geometry: PySCF atom specification, for example `"H 0 0 0; H 0 0 0.74"`.
+            `metadata["geometry"]` keeps the parsed atom labels and coordinates
+            in `unit`, including when PySCF reads the geometry from a file.
         basis: PySCF basis name.
         charge: Total molecular charge.
         spin: `2S`. Only 0, closed-shell RHF, is supported.
-        unit: Unit of the coordinates, `"Angstrom"` or `"Bohr"`.
+        unit: Unit of the coordinates, `"Angstrom"` or `"Bohr"` in any
+            letter case. `metadata["unit"]` records it as `"Angstrom"` or
+            `"Bohr"`.
         name: Optional label stored in `metadata`.
-        coefficient_cutoff: NWQLib's explicit absolute cutoff, in Hartree.
+        coefficient_cutoff: Finite, nonnegative absolute cutoff in Hartree.
             Fermionic terms and final Pauli coefficients at or below it are
             dropped, and an imaginary part at or below it is set to zero.
             See `coefficient_cutoff` above.
@@ -210,17 +351,22 @@ def build_gcim_chemistry_problem(
             `(N - n_active_electrons)/2` RHF orbitals are frozen as doubly
             occupied core, and PySCF CASCI supplies the effective one- and
             two-body integrals and the core energy.
-        reference_methods: Any of `"mp2"`, `"ccsd"` and `"casci"` to run as
-            application context. `"casci"` needs `active_space`.
+        reference_methods: One of `"mp2"`, `"ccsd"` and `"casci"`, or a tuple
+            of them, in any letter case, to run as application context.
+            `reference_methods="mp2"` runs MP2 only. The default `()` runs
+            none. `"casci"` needs `active_space`.
 
     Returns:
         data (GCIMChemistryProblemData): The Hamiltonian, reference state and
             integrals of the selected full or active space.
 
     Raises:
-        ValueError: For an open-shell or odd-electron molecule, an invalid
-            active space, `"casci"` without
-            `active_space`, a negative cutoff or an unconverged RHF.
+        ValueError: For a `unit` other than Angstrom or Bohr, a reference
+            method other than the three above, an open-shell or odd-electron
+            molecule, an invalid active space, `"casci"` without
+            `active_space`, a negative or nonfinite cutoff or an unconverged
+            RHF. An unsupported unit or reference method is refused before
+            PySCF reads the geometry.
         ImportError: If PySCF or OpenFermion is not installed.
 
     Examples:
@@ -241,19 +387,19 @@ def build_gcim_chemistry_problem(
         -1.137284
     """
 
-    methods = tuple(str(method).lower() for method in reference_methods)
+    unit = _coordinate_unit(unit)
+    methods = _reference_method_names(reference_methods)
     if "casci" in methods and active_space is None:
         raise ValueError("CASCI reference method requires active_space")
     if spin != 0:
         raise ValueError("GCiM chemistry input currently supports closed-shell RHF only (spin=0)")
-    if coefficient_cutoff < 0.0:
-        raise ValueError("coefficient_cutoff must be non-negative")
+    coefficient_cutoff = _coefficient_cutoff(coefficient_cutoff)
     if active_space is not None:
         active_space = _active_space_counts(active_space)
     extras = _require_chemistry_extras()
 
     mol = extras.gto.M(
-        atom=geometry,
+        atom=deepcopy(geometry),
         basis=basis,
         charge=charge,
         spin=spin,
@@ -263,7 +409,10 @@ def build_gcim_chemistry_problem(
     if mol.nelectron % 2:
         raise ValueError("closed-shell RHF chemistry input requires an even electron count")
     if active_space is not None:
-        _validate_active_space(active_space, total_electrons=int(mol.nelectron))
+        # The RHF orbitals span at most the AO space. Linear dependence
+        # can reduce its dimension, so check the actual count after RHF too.
+        _validate_active_space(active_space, total_electrons=int(mol.nelectron),
+                               system_spatial_orbitals=int(mol.nao_nr()))
 
     mean_field = extras.scf.RHF(mol)
     rhf_energy = float(mean_field.kernel())
@@ -341,13 +490,20 @@ def build_gcim_chemistry_problem(
         n_spatial_orbitals=n_spatial_orbitals,
         num_electrons=num_electrons,
     )
+    n_core = (int(mol.nelectron) - num_electrons) // 2
+    frame_id = _orbital_frame_id(mol, basis, mo_coefficients[:, :n_core + n_spatial_orbitals], n_core,
+                                 n_spatial_orbitals)
+    space = ("all RHF orbitals" if active_space_metadata is None else
+             f"active space ({num_electrons}, {n_spatial_orbitals}) above {n_core} core orbitals")
+    orbital_basis = f"RHF canonical orbitals of {_formula(mol)}/{basis}, {space}, frame {frame_id}"
     reference_circuit = QuantumCircuit(num_qubits, name="RHF")
     for mode, occupied in enumerate(occupations):
         if occupied:
             reference_circuit.x(mode)
     metadata = {
         "name": name or f"{mol.atom_symbol(0)}.../{basis} GCiM chemistry input",
-        "geometry": geometry,
+        "geometry": [[mol.atom_symbol(i), coordinates] for i, coordinates in
+                     enumerate(mol.atom_coords(unit=unit).tolist())],
         "basis": basis,
         "charge": int(charge),
         "spin": int(spin),
@@ -357,6 +513,10 @@ def build_gcim_chemistry_problem(
             "RHF molecular orbitals before reference calculations; each orbital's first AO "
             f"coefficient above {ORBITAL_PHASE_RELATIVE_THRESHOLD:g} of its largest magnitude is positive"
         ),
+        "orbital_frame_id": frame_id,
+        "orbital_basis": orbital_basis,
+        "coefficient_cutoff": coefficient_cutoff,
+        "mapping": "Jordan-Wigner by OpenFermion, spin orbital j on qubit j, alpha 2p and beta 2p + 1",
         "fermion_operator_term_count": len(fermion_operator.terms),
         "pauli_term_count": len(hamiltonian.paulis),
         "nuclear_repulsion_energy": nuclear_repulsion,
@@ -605,21 +765,17 @@ def _validate_active_space(
     active_space: tuple[int, int],
     *,
     total_electrons: int,
-    system_spatial_orbitals: int | None = None,
+    system_spatial_orbitals: int,
 ) -> tuple[int, int]:
     """Check an active space against the molecule and return its counts.
 
-    The active electrons cannot exceed the molecule's electrons. Once the
-    RHF orbital count is known, the ``(total_electrons -
-    n_active_electrons)/2`` doubly occupied core orbitals plus the active
-    orbitals must fit in it, as PySCF CASCI places the core below the active
-    orbitals.
+    PySCF CASCI places the doubly occupied core below the active
+    orbitals. Their combined count must fit the AO space before RHF
+    and the computed molecular orbital space afterwards.
     """
     n_active_electrons, n_active_orbitals = _active_space_counts(active_space)
     if n_active_electrons > total_electrons:
         raise ValueError("active_space active electrons cannot exceed the molecule electron count")
-    if system_spatial_orbitals is None:
-        return n_active_electrons, n_active_orbitals
     if n_active_orbitals > system_spatial_orbitals:
         raise ValueError("active_space active orbitals exceed the molecular orbital count")
     n_core_orbitals = (total_electrons - n_active_electrons) // 2
@@ -645,7 +801,7 @@ def qubit_operator_to_sparse_pauli(
     Args:
         qubit_operator: The OpenFermion `QubitOperator`.
         num_qubits: Positive number of qubits.
-        coefficient_cutoff: Nonnegative absolute cutoff on coefficients.
+        coefficient_cutoff: Finite, nonnegative absolute cutoff on coefficients.
 
     Returns:
         operator (SparsePauliOp): The converted operator, or the zero
@@ -653,13 +809,12 @@ def qubit_operator_to_sparse_pauli(
 
     Raises:
         ValueError: If `num_qubits` is not positive, `coefficient_cutoff` is
-            negative, or a term acts on a qubit outside `num_qubits`.
+            negative or nonfinite, or a term acts on a qubit outside `num_qubits`.
     """
 
     if num_qubits < 1:
         raise ValueError("num_qubits must be positive")
-    if coefficient_cutoff < 0.0:
-        raise ValueError("coefficient_cutoff must be non-negative")
+    coefficient_cutoff = _coefficient_cutoff(coefficient_cutoff)
 
     pauli_terms: list[tuple[str, complex | float]] = []
     for term, coefficient in qubit_operator.terms.items():
@@ -853,6 +1008,41 @@ def _reference_energy(
             f"e_{key}": None,
             key: {"status": "failed", "failure_reason": str(exc)},
         }
+
+
+def _formula(mol: Any) -> str:
+    """Return the atom symbols of ``mol`` with their counts, in the order of first appearance, such as LiH."""
+    counts: dict[str, int] = {}
+    for index in range(mol.natm):
+        symbol = mol.atom_pure_symbol(index)
+        counts[symbol] = counts.get(symbol, 0) + 1
+    return "".join(symbol + (str(count) if count > 1 else "") for symbol, count in counts.items())
+
+
+def _orbital_frame_id(mol: Any, basis: str, columns: np.ndarray, n_core: int, n_active: int) -> str:
+    """Return a 32-digit BLAKE2b identifier of the spin-orbital coordinates of chemistry data.
+
+    The digest covers what fixes those coordinates: the basis name, charge,
+    atom symbols, coordinates in Bohr, the AO labels in PySCF's order, the
+    sign-fixed MO columns of the core and active orbitals, the core and
+    active counts and the interleaved spin order. Two molecules that differ
+    in geometry, or orbitals that differ by a rotation or a reordering, get
+    different identifiers. A rebuild of the same geometry gets the same
+    identifier only when it reproduces these coefficients bit for bit,
+    which another rotation of degenerate orbitals or another library,
+    solver or computer can prevent, so counts are reanalyzed with the
+    measurement Problem saved with them. The orbital names of `QSCI` use
+    the same digest (``qsci.orbitals``).
+    """
+    from hashlib import blake2b
+
+    digest = blake2b(digest_size=16)
+    header = (basis, int(mol.charge), [mol.atom_pure_symbol(i) for i in range(mol.natm)], list(mol.ao_labels()),
+              n_core, n_active, "interleaved alpha beta")
+    digest.update(repr(header).encode())
+    digest.update(np.asarray(mol.atom_coords(unit="Bohr"), dtype="<f8").tobytes())
+    digest.update(np.ascontiguousarray(columns, dtype="<f8").tobytes())
+    return digest.hexdigest()
 
 
 def _fixed_orbital_phase(mo_coefficients: np.ndarray) -> np.ndarray:

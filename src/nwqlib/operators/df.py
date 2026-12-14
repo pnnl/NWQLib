@@ -217,8 +217,7 @@ class DFConversion:
             with the input and output metadata and the counts.
         work_fact: A `Fact` with quantity `planning_work`, equal to
             `receipt.work`, in work units, the abstract operation count that
-            NWQLib's work limits use. Pass it in the `prior_work` of a
-            [`Candidate`][nwqlib.search.Candidate] to count the conversion.
+            NWQLib's work limits use.
 
     Raises:
         ValueError: If the operator, conversion record and work fact describe

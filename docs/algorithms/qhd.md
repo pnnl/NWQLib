@@ -49,7 +49,7 @@ For this example the defaults run a two-qubit Aer circuit with two grid points p
     - With a limit set to a complete amount, one reported without “at least”, the run passes that check.
     - An amount reported as “at least” is a lower bound, because counting may have stopped early. The run can be rejected again with a limit set to it, so raise that limit further, for example to twice the amount.
 - Instead of raising a limit, or after a rejection of another kind, follow the remedy that the error message gives. Recheck the model and its accuracy when the remedy changes the grid, schedule or objective scale. Explicit verification has separate limits in `QHDVerification`.
-- Add constraints by passing a `ConstrainedOptimization` to [`solve_augmented_lagrangian`](#constrained-problems). Repeat QHD on shrinking boxes with [`refine_box`](#box-refinement) or the constrained solver's `refinement` option. Read feasibility, complementarity and `termination` alongside the objective. Neither procedure establishes a continuous global optimum.
+- Add constraints by passing a `ConstrainedOptimization` to [`solve_augmented_lagrangian`](#constrained-problems). Repeat QHD on shrinking boxes with [`refine_box`](#box-refinement) or the constrained solver's `refinement` option. Read feasibility, complementarity and `termination` alongside the objective. Neither procedure establishes a continuous global optimum. Both take only an instance of the built-in `QHD` class, because their results and resume rebuild it from its saved settings, and they refuse a subclass before they create a folder or run a round. Run a subclass one Plan at a time with `solve`, whose Run and Result save and reopen with that class.
 - Save a [Result](../glossary.md#result) with `result.save(path)` and reopen it with [`load_result`](../run_archives.md). Reopen a constrained result with `load_augmented_lagrangian` and a standalone refinement result with [`load_box_refinement`](#box-refinement). To continue constrained or refinement work after an interruption, run it with `directory=path` and resume it with [`resume_augmented_lagrangian`](#durable-constrained-runs) or [`resume_box_refinement`](#durable-refinement). Resuming depends on the recorded inner [Run](../glossary.md#run) being recoverable.
 
 Each measured comparison, default, timing and bound figure in this guide gives its settings where it appears. [Measured evidence](#measured-evidence) gives the environment and the remaining settings and limits.
@@ -488,7 +488,7 @@ The chain stops after the register's last positive amplitude, because every late
 The other two options are:
 
 - `"qiskit_state_preparation"` appends one Qiskit `StatePreparation` per register with the one-hot embedding of that register's amplitudes, a vector of $2^K$ entries. The `Plan` then records no CX count.
-- `"none"` plans a resource-only construction and builds no circuit. Such a `Plan` has no measurement to run, so `solve` raises `ValueError`, and classical execution rejects the option.
+- `"none"` estimates the resources of the evolution alone. You can inspect its gate counts and register widths with `nwqlib.estimate(plan)`. Without initial-state preparation there is no complete run, so `plan.measurements` leaves the shot and visit counts unavailable. Both `prepare` and `solve` raise `ApplicabilityError` before creating a Run folder. To run QHD, plan again with a preparation supported by your encoding and initial state. Classical execution rejects `"none"`.
 
 ## Binary encoding
 
@@ -1453,7 +1453,7 @@ Every Run that the resume call creates or continues reports to its `progress` ca
 
 The directory covers process interruption and does not synchronize files with `fsync` for power-loss recovery. The Run keeps the interrupted step counted against its limits and records an interrupted attempt as uncertain. See [Continue an interrupted run](../run_archives.md) for its recovery rules.
 
-An unfinishable Run normally raises an error with a recovery note. With `end_at_unfinishable=True`, a handled unfinishable case after a completed round or level can return `termination="inner_failed"` with the completed results and counted work. If no round or level has completed, the error is still raised. A Run folder without a saved run-log header raises an error when it is reopened, and this option does not convert that error to a terminal result.
+If the backend can still look up a request, resume the saved run to check it again. A missing reply leaves that request open even with `end_at_unfinishable=True`. This option applies when an interrupted local calculation cannot return its answer or a preparation needs to be rebuilt. After a completed round or level, the option ends the run with `termination="inner_failed"` and the completed results. Before any round or level finishes, the error propagates.
 
 For a headerless Run folder, follow the error's instruction about removing that named inner folder before retrying. Resume does not remove it or recreate it automatically. When an existing run log cannot be read, keep the folder and retry when it is readable. Its resource counts can be unknown.
 
@@ -1813,7 +1813,7 @@ This guide, the augmented-Lagrangian layer, box refinement and their docstrings 
 
 **layer, round, level.** Layer has a second sense. In the circuit construction of the one-hot kinetic step, a layer is a set of disjoint links applied as one commuting factor. A round consists of its QHD solve or refinement with the multiplier and penalty update that follows. The transform level count `ell_tr` of `theory_flavor="split_step"`, `ceil(log2 K)` for the FFT, is a quantity unrelated to a refinement level (`split_step.transform_levels`).
 
-**layer work.** Preprocessing includes a nominal expansion-term count, support-table work $K^r (N+r)$ and original summand scans, with a whole-term scan when needed. A point evaluation with N tree nodes in $d$ original coordinates costs $N+d$ units. The layer checks these categories, together with the work set aside for the checks of every round, once for the run. The work and memory of arbitrary SymPy rewriting are outside this count. QHD planning and the trials of inequality representations have separate checks.
+**layer work.** Preprocessing includes a nominal expansion-term count, support-table work $K^r (N+r)$ and original summand scans, with a whole-term scan when needed. A point evaluation with N tree nodes in $d$ original coordinates costs $N+d$ units. The layer charges preprocessing once. Each round checks the remaining `max_work` for its point evaluations and optional derivatives. Further refinement levels and splits check the additional points when needed. The work and memory of arbitrary SymPy rewriting are outside this count. QHD planning and the trials of inequality representations have separate checks.
 
 **slack cap, slack box.** A Dirichlet slack box has upper end $U = U_0$. A periodic slack box uses the upward-rounded margin $U \ge K/(K-1) U_0$, so the ideal last node $U(1-1/K)$ reaches $U_0$. The cap conditions and the arithmetic qualification are in [Proposition 54](../mathematics.md#r54).
 

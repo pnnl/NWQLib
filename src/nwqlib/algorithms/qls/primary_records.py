@@ -645,6 +645,9 @@ class QLSAnalysis(Result):
     phase_record: Text | None = None
     phase_error: Nonnegative | None = None
 
+    def _has_estimate(self):
+        return self.unavailable is None
+
     def _summary_lines(self):
         """Return the report summary lines of this result.
 
@@ -868,15 +871,16 @@ def _phase_lines(rec, delta, missing=None):
 def validate_selection(plan):
     """Require a Plan whose reconstruction matches its original inputs and solver.
 
-    The reconstruction names the original ``A`` and ``b``, belongs to the
-    configured solver and keeps any supplied ``alpha`` and ``kappa``.
-    Classical execution plans one evaluation of the polynomial model.
+    The Method is QLS or a subclass of it. The reconstruction names the
+    original ``A`` and ``b``, belongs to the configured solver and keeps any
+    supplied ``alpha`` and ``kappa``. Classical execution plans one
+    evaluation of the polynomial model.
     """
     from .method import QLS
 
     if (
         type(plan) is not Plan
-        or type(plan.method) is not QLS
+        or not isinstance(plan.method, QLS)
         or not isinstance(plan.reconstruction, QLSReconstruction)
     ):
         raise ValueError("QLS requires its actual configured Method and selected reconstruction")

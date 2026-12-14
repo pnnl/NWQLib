@@ -1,4 +1,4 @@
-"""Finite binary populations, conditional inference and affine readout correction.
+"""Finite binary populations and conditional inference.
 
 A binary population records n0 zero and n1 one outcomes of a +/-1 variable, with sample
 mean z=(n0-n1)/n and unbiased sample-mean variance 4*n0*n1/[n^2(n-1)]. The
@@ -21,14 +21,11 @@ selectable inferences are:
   is unavailable, while the posterior mean and variance remain available.
 
 Here alpha=delta/F, with delta the options' failure_probability and F the
-number of predeclared binary populations: without mitigation the nonzero
-nonidentity Pauli labels, including labels that share a measurement setting,
-and with mitigation the science and calibration settings. Hoeffding
+number of predeclared binary populations. Each nonzero nonidentity
+Pauli label counts once, including labels in the same group. Hoeffding
 intervals give simultaneous coverage under their sampling assumptions.
 Beta intervals give posterior credibility under their likelihood
-assumptions. The affine readout model z=a*mu+b,
-a=(z0-z1)/2, b=(z0+z1)/2, with z0 and z1 the calibration means, is the
-standard single-bit model, derived in docs/algorithms/expectation.md.
+assumptions.
 
 These operations use only the supplied counts, which are sufficient statistics.
 They never take measurements, infer independence from identifiers, or turn a
@@ -44,7 +41,6 @@ References:
     doi:10.1080/01621459.1963.10500830
 """
 
-from itertools import product
 from math import exp, isfinite, log, nextafter, sqrt
 from typing import Annotated, Literal
 
@@ -87,10 +83,8 @@ class BinaryInferenceOptions(_ConstructorDisplay, Record):
 
     - n0 and n1, the numbers of zero and one outcomes of a population, with
       `n = n0 + n1`
-    - F, the number of predeclared binary populations. Without mitigation,
-      these are the nonzero nonidentity Pauli labels, including labels that
-      share a measurement setting. With mitigation, they are the science and
-      calibration settings.
+    - F, the number of nonzero nonidentity Pauli labels, including
+      those that share a measurement setting.
     - delta, which is `failure_probability`. Each interval uses
       `alpha = delta/F`.
 
@@ -112,12 +106,10 @@ class BinaryInferenceOptions(_ConstructorDisplay, Record):
     `independent_populations`. What the assumption covers depends on the
     inference:
 
-    - Without mitigation, the empirical variance uses joint counts within
-      each measurement group and this assumption between groups.
-    - With mitigation, the delta-method variance uses this assumption between
-      the science and calibration settings.
-    - A product Beta model, which is available only without mitigation,
-      requires independence of the binary populations, here the individual
+    - The empirical variance uses joint counts within each measurement
+      group and this assumption between groups.
+    - A product Beta model requires independence of the binary populations,
+      here the individual
       Pauli labels. Each label's marginal posterior mean can be computed
       without that assumption.
 
@@ -170,49 +162,6 @@ class BinaryInferenceOptions(_ConstructorDisplay, Record):
         if self.method != "point" and not 0 < 1.0 - self.failure_probability < 1:
             raise ValueError("selected interval probability must be representable strictly between zero and one")
         return self
-
-
-class BinaryReadoutMitigation(_ConstructorDisplay, Record):
-    """Readout calibration that corrects each measured parity with a fitted single-bit channel.
-
-    Build it with keyword arguments, for example
-    `BinaryReadoutMitigation(calibration_shots=512)`, and pass it as
-    `ExpectationMethod(mitigation=...)` together with positive shots.
-    `calibration_shots` is the only required argument.
-
-    Each non-identity term is then measured by its own parity circuit, the
-    science circuit, which collects the term's parity on its pivot, the
-    highest-index qubit on which the term acts. Each pivot gets two
-    calibration circuits, which prepare 0 and 1. For K terms and P distinct
-    pivots, a complete run uses `K + 2*P` circuits and
-    `K*shots + 2*P*calibration_shots` shots.
-
-    The model `z = a*mu + b` maps the parity mean mu to the observed pivot
-    mean z. The calibration means z0 and z1 give `a = (z0 - z1)/2` and
-    `b = (z0 + z1)/2`, and the corrected mean is `mu = (z - b)/a`.
-
-    The model makes these assumptions, which NWQLib does not verify:
-
-    - a stationary readout channel
-    - transfer of the calibration to the science circuits
-    - correct calibration preparation
-
-    Mitigation cannot be combined with Beta inference (`method="beta"`).
-
-    Attributes:
-        calibration_shots: Required. Positive number of shots of each zero
-            and each one calibration circuit. The `solve` function rejects a number above
-            `2**63 - 1`, the shots one measurement can request.
-        minimum_contrast: Default `0.05`, in (0, 1]. Lower limit on
-            `abs(a) = abs(z0 - z1)/2`. Below it the correction, and therefore
-            the result's `value`, is unavailable. A negative contrast of
-            larger magnitude is accepted. The default is an adjustable
-            conditioning threshold
-            ([Engineering constants](../../ENGINEERING_CONSTANTS.md#binary-inference-representation)).
-    """
-
-    calibration_shots: Annotated[Count, Field(gt=0)]
-    minimum_contrast: Annotated[Real, Field(gt=0, le=1)] = 0.05
 
 
 class BinaryPopulation(Record):
@@ -270,7 +219,7 @@ class BinaryPopulation(Record):
 class BinaryInterval(Record):
     """Interval for one binary mean, separate from its empirical variance and its point estimate.
 
-    `BinaryEstimate.interval` and `BinaryCorrection.interval` hold it.
+    See `BinaryEstimate.interval`.
     Binary64 evaluation is not a certified numerical enclosure. The fields
     below are read-only.
 
@@ -289,9 +238,8 @@ class BinaryInterval(Record):
             unavailable or empty.
         assumptions: The assumptions the interval depends on.
         family_size: Number F of predeclared binary populations, positive.
-            Without mitigation, these are the nonzero nonidentity Pauli
-            labels, including labels that share a measurement setting. With
-            mitigation, they are the science and calibration settings. Each
+            Count every nonzero nonidentity Pauli label, including those
+            that share a measurement setting. Each
             interval is evaluated at `alpha = delta/F`. Hoeffding coverage
             and Beta posterior credibility depend on their respective
             sampling and likelihood assumptions.
@@ -380,64 +328,6 @@ class BinaryEstimate(Record):
         return self
 
 
-class BinaryCorrection(Record):
-    """Readout-corrected mean of one science term from the affine calibration model, with its local derivatives.
-
-    `ExpectationStatistics.corrections` holds one per science term when
-    readout mitigation is used. The model is `z = a*mu + b` with
-    `a = (z0 - z1)/2` and `b = (z0 + z1)/2`, where z0 and z1 are the
-    calibration means ([Expectation guide](../../algorithms/expectation.md)).
-    The fields below are read-only.
-
-    Attributes:
-        science_id: Content hash of the science setting's binary population.
-        zero_id: Content hash of the zero-state calibration binary population.
-        one_id: Content hash of the one-state calibration binary population.
-        options_id: Content hash of the options used.
-        contrast: The contrast a, in [-1, 1], or `None`.
-        offset: The offset b, in [-1, 1], or `None`.
-        point: The corrected mean mu, a signed finite-sample estimator, not
-            a physical probability or a bounded Pauli mean. It can lie
-            outside [-1, 1].
-        derivatives: The Jacobian of `point` in `(z, z0, z1)`. Its use in a
-            variance is a delta-method approximation.
-        interval_image: Image, under the corrected-mean map, of the joint
-            rectangle of the science and the two calibration intervals,
-            before intersection with the physical mean domain [-1, 1].
-        interval: The intersection of `interval_image` with the physical mean
-            domain [-1, 1], a
-            [`BinaryInterval`][nwqlib.evidence.binary.BinaryInterval].
-        unavailable: Reasons for quantities that could not be formed.
-        assumptions: The assumptions of the correction.
-    """
-
-    science_id: ContentID
-    zero_id: ContentID
-    one_id: ContentID
-    options_id: ContentID
-    contrast: Annotated[Real, Field(ge=-1, le=1)] | None
-    offset: Annotated[Real, Field(ge=-1, le=1)] | None
-    point: Real | None
-    derivatives: tuple[Real, Real, Real] | None
-    interval_image: tuple[Real, Real] | None
-    interval: BinaryInterval | None
-    unavailable: tuple[Text, ...]
-    assumptions: tuple[Text, ...]
-
-    @model_validator(mode="after")
-    def _availability(self):
-        if (self.point is None) != (self.derivatives is None):
-            raise ValueError("available affine correction requires its complete local Jacobian")
-        if self.point is not None and (self.contrast is None or self.contrast == 0 or self.offset is None):
-            raise ValueError("available affine correction requires a nonzero contrast and finite offset")
-        if self.interval_image is not None and self.interval_image[0] > self.interval_image[1]:
-            raise ValueError("calibration box image endpoints must be ordered")
-        if self.interval is not None and self.interval.status == "conditional" and (
-                self.interval.lower < -1 or self.interval.upper > 1):
-            raise ValueError("corrected physical-mean parameter interval must lie in [-1,1]")
-        return self
-
-
 def _kind(options):
     """Return the BinaryInterval kind of an interval-producing inference method."""
     return {"hoeffding": "fixed_time", "anytime_hoeffding": "time_uniform", "beta": "bayesian"}[options.method]
@@ -467,8 +357,7 @@ def infer_binary(population, *, options, family_size, fixed_time, fixed_time_rea
 
     Every interval uses alpha=delta/F, with delta the options'
     failure_probability and F=family_size. The family consists of the nonzero
-    nonidentity Pauli labels without mitigation or the science and calibration
-    settings with mitigation. A union bound gives simultaneous coverage for
+    nonidentity Pauli labels. A union bound gives simultaneous coverage for
     the Hoeffding intervals under their sampling assumptions. Beta intervals
     describe posterior credibility under their likelihood assumptions. The ``hoeffding`` and ``anytime_hoeffding``
     radii and the Beta posterior are those of the module docstring.
@@ -643,131 +532,3 @@ def _float(value, *, side=None):
     elif side == "upper" and not (value <= exact(result)):
         result = nextafter(result, float("inf"))
     return result if isfinite(result) else None
-
-
-def correct_binary(science, zero, one, *, options, inference, applicability_reason):
-    """Correct one mean and propagate the joint rectangle of its three supplied intervals.
-
-    Model. A stationary single-bit readout channel maps a true +/-1 mean mu
-    to the observed mean z=a*mu+b. Preparing the pivot in zero (mu=+1) and
-    in one (mu=-1) gives the calibration means z0=a+b and z1=b-a, so
-    a=(z0-z1)/2 is the contrast and b=(z0+z1)/2 the offset.
-
-    The calibration fields keep the content hashes of distinct data even
-    when their values agree. Derivatives with respect to shared populations
-    are combined by ``statistics.linear_variance``, and this function never
-    assumes their independence. The recorded inference options and interval
-    families of the three estimates must agree before their rectangle is
-    formed. Correction never changes the statistical model.
-
-    The corrected point is mu=(z-b)/a=(2z-z0-z1)/(z0-z1), with derivatives
-    (2/d, -(1+mu)/d, (mu-1)/d) in (z, z0, z1) for d=z0-z1. mu is
-    linear-fractional, hence quasilinear wherever its denominator keeps one
-    sign. Once the joint rectangle's denominator interval excludes zero, the
-    extremes over the rectangle therefore lie at its eight corners. That
-    image is kept before its intersection with [-1,1].
-
-    Args:
-        science: BinaryEstimate of the science setting (mean z).
-        zero: BinaryEstimate of the zero calibration at the same pivot (z0).
-        one: BinaryEstimate of the one calibration at the same pivot (z1).
-        options: BinaryReadoutMitigation with the minimum contrast.
-        inference: BinaryInferenceOptions that produced the three estimates.
-        applicability_reason: Reason correction is unavailable, or None.
-
-    Returns:
-        BinaryCorrection with the contrast a, offset b, corrected point mu,
-        its three derivatives, the corner image of the joint rectangle, that
-        image intersected with [-1,1], and the reasons for any unavailable part.
-    """
-    if any(type(value) is not BinaryEstimate for value in (science, zero, one)):
-        raise TypeError("binary correction requires three actual binary estimates")
-    if type(inference) is not BinaryInferenceOptions:
-        raise TypeError("binary correction requires concrete inference options")
-    if type(options) is not BinaryReadoutMitigation or inference.method == "beta":
-        raise ValueError("binary affine mitigation has no selected Beta posterior model")
-    if any(value.options_id != inference.content_id for value in (science, zero, one)):
-        raise ValueError("binary correction inference options differ from its stored estimates")
-    intervals = tuple(value.interval for value in (science, zero, one))
-    if inference.method == "point":
-        compatible = all(interval is None for interval in intervals)
-    else:
-        compatible = all(interval is not None and interval.kind == _kind(inference)
-            and interval.probability == 1.0 - inference.failure_probability for interval in intervals)
-        compatible = compatible and len({interval.family_size for interval in intervals}) == 1
-    if not compatible:
-        raise ValueError("binary correction inference intervals differ in kind, probability or family")
-    assumptions = (
-        "same stationary affine readout channel transfers from zero/one calibration to the science pivot",
-        "calibration preparation and spectator/gate effects are unverified; fit bias is not removed by sampling intervals",
-        "Jacobian variance is a first-order delta-method approximation, not total physical variance",
-        "an explicit backend noise model or hardware calibration does not by itself establish error reduction",
-    )
-    point = contrast = offset = derivatives = interval = image = None
-    unavailable = []
-    missing = any(value.raw_mean is None for value in (science, zero, one))
-    reason = applicability_reason or ("missing nonempty science or calibration population" if missing else None)
-    if not missing:
-        z, z0, z1 = (exact(value.raw_mean) for value in (science, zero, one))
-        d = z0 - z1
-        a = d / exact(2)
-        b = (z0 + z1) / exact(2)
-        contrast, offset = _float(a), _float(b)
-        if not (exact(options.minimum_contrast) <= abs(a)):
-            reason = reason or "absolute calibration contrast is below the selected minimum"
-        if reason is None:
-            mu = (z - b) / a
-            jacobian = (exact(2) / d,
-                -(exact(1) + mu) / d,
-                (mu - exact(1)) / d)
-            values = tuple(_float(value) for value in (mu, *jacobian))
-            if any(value is None for value in values):
-                reason = "affine corrected point or Jacobian is unrepresentable in binary64"
-            else:
-                point, derivatives = values[0], values[1:]
-    if reason is not None:
-        unavailable.append(reason)
-    selected_interval = science.interval
-    if selected_interval is not None:
-        family = selected_interval.family_size
-        box = intervals
-        interval_reason = reason
-        if any(value is None or value.status != "conditional" for value in box):
-            interval_reason = interval_reason or "selected science/calibration joint rectangle is unavailable"
-        if interval_reason is None:
-            bounds = tuple((exact(value.lower), exact(value.upper)) for value in box)
-            # The union bound makes the three intervals hold jointly, so on that
-            # event d=z0-z1 lies in [z0_low-z1_high, z0_high-z1_low].
-            dlow = bounds[1][0] - bounds[2][1]
-            dhigh = bounds[1][1] - bounds[2][0]
-            if dlow <= 0 <= dhigh:
-                interval_reason = "joint calibration denominator interval contains zero"
-            else:
-                corners = []
-                for z, z0, z1 in product(*bounds):
-                    numerator = 2 * z - z0 - z1
-                    corners.append(numerator / (z0 - z1))
-                low = high = corners[0]
-                for corner in corners[1:]:
-                    if corner <= low:
-                        low = corner
-                    if high <= corner:
-                        high = corner
-                lo, hi = _float(low, side="lower"), _float(high, side="upper")
-                if lo is None or hi is None:
-                    interval_reason = "joint calibration interval image is unrepresentable in binary64"
-                else:
-                    image = (lo, hi)
-                    clipped = (max(-1.0, lo), min(1.0, hi))
-                    empty = clipped[0] > clipped[1]
-                    interval = _interval(inference, family,
-                        reason="joint rectangle image intersected with the physical mean domain [-1,1]",
-                        assumptions=(*selected_interval.assumptions, *assumptions),
-                        bounds=None if empty else clipped, empty=empty)
-        if interval_reason is not None:
-            interval = _interval(inference, family, reason=interval_reason,
-                assumptions=(*selected_interval.assumptions, *assumptions))
-    return BinaryCorrection(science_id=science.population.content_id,
-        zero_id=zero.population.content_id, one_id=one.population.content_id, options_id=options.content_id,
-        contrast=contrast, offset=offset, point=point, derivatives=derivatives,
-        interval_image=image, interval=interval, unavailable=tuple(unavailable), assumptions=assumptions)

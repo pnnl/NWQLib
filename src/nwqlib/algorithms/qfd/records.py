@@ -3,7 +3,7 @@
 from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import Field, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 
 from nwqlib.algorithms.gcim.fixed_basis import (
     FixedGCIMReconstruction,
@@ -15,7 +15,11 @@ from nwqlib.algorithms.gcim.fixed_basis import (
     ScalarEstimate,
     ShotAllocation,
     _check_shot_allocation,
+    _grouped,
+    analysis_cutoff,
+    confirm_moments,
     fixed_pencil_noise,
+    reanalysis_moments,
 )
 from nwqlib.core.analysis import Result
 from nwqlib.core.planning import Plan
@@ -326,6 +330,82 @@ class QFDResult(Result):
         "projected estimate in the fixed-V trial space; smallest full-space eigenvalue not established"
     )
     shot_allocation: ShotAllocation | None = None
+    _reduction: object = PrivateAttr(default=None)
+
+    def analyze(self, **settings):
+        """Solve the same run data again at another overlap cutoff.
+
+        The new Result keeps the Plan, the data and, under `PencilSampling`,
+        the shot allocation, and it recomputes `eigenvalue`,
+        `reference_energy` and `lowering`. For a Plan with shots, the cutoff
+        enters only the final solve, so `group_moments` are pooled and
+        solved again without reading any count histogram when this Result's
+        own analysis, `run.wait()`, `load_result` or `load_run` produced
+        them. For a Method that subclasses `QFD`, which can return moments
+        of its own, the moments of a loaded Result, of a reopened Run's
+        Result and of a Result whose moments the subclass changed are
+        computed again from the counts on its first reanalysis. When a
+        subclass overrides `analyze`, every reanalysis calls it and computes
+        the moments again from the counts, so its own settings, such as
+        another default cutoff, always apply. A copy made with `revise` carries no Plan or data, so
+        call this method on the Result that `solve`, `run.wait()` or
+        `load_result` returned, or on `run.result` of a reopened Run.
+        Nothing is measured, and this Result is unchanged.
+
+        Args:
+            **settings (object): `overlap_cutoff`, a finite positive cutoff
+                on the overlap eigenvalues, a Python or NumPy real number.
+                A boolean is refused. When it is omitted, the Method's
+                `overlap_cutoff` applies.
+
+        Returns:
+            result (QFDResult): The new Result, attached to the same Plan
+                and data.
+
+        Raises:
+            ValueError: If no Plan or run data is attached, a setting other
+                than `overlap_cutoff` is given, the cutoff is not finite and
+                positive, or the analysis needs more than the Method's
+                `max_bytes` or `max_analysis_work`.
+        """
+        from nwqlib.algorithms.qfd.method import QFD
+
+        moments = reanalysis_moments(self, QFD)
+        if moments is None:
+            return super().analyze(**settings)
+        method = self.plan.method
+        return method._analyze(self.plan, self.data, analysis_cutoff(method, settings, "QFD"), moments=moments)
+
+    def validate_data(self, data):
+        """Check, before the Result is saved, that `group_moments` are the reduction of the count data.
+
+        Moments produced by this Result's own analysis or by a load pass
+        without reading the counts. Other moments are computed again from
+        `data` and must be equal.
+
+        Args:
+            data (RunData): The attached run data.
+
+        Raises:
+            ValueError: If the moments differ from those of the counts.
+        """
+        confirm_moments(self, data, self.plan.reconstruction.pencil, "QFD")
+
+    def _restored(self):
+        # A saved Result had its moments confirmed when it was saved
+        # (validate_data), and the Run of a QFD Plan saves the Result of
+        # QFD's own analysis. A subclass can return other moments from
+        # execute, so its Results reduce the counts again when they are
+        # first reanalyzed.
+        from nwqlib.algorithms.qfd.method import METHOD, QFD
+
+        if (type(self.plan.method) is QFD and self.origin is not None and self.origin.analyzer == METHOD
+                and _grouped(self.plan, self.plan.reconstruction.pencil)):
+            self._reduction = self.group_moments
+        return self
+
+    def _has_estimate(self):
+        return self.eigenvalue is not None
 
     def _summary_lines(self):
         unit = self._unit_text()
@@ -347,9 +427,9 @@ class QFDResult(Result):
         elif self.pencil.failure_reason:
             lines.append("Analysis unavailable: " + self.pencil.failure_reason)
         if self.pencil is not None:
-            lines.extend(self.pencil._sampled_summary())
+            lines.extend(self.pencil._cutoff_summary() + self.pencil._sampled_summary())
         if self.shot_allocation is not None:
-            lines.append(self.shot_allocation._summary(self.pencil))
+            lines.append(self.shot_allocation._summary(self.pencil, self.group_moments))
         if self._plan is not None:
             lines.extend(self.overlap_noise._summary())
         return lines
@@ -396,7 +476,9 @@ class QFDResult(Result):
             raise ValueError("partial observations cannot produce a projected estimate")
         _check_shot_allocation(self.shot_allocation, self.missing, plan, "QFD")
         rec = plan.reconstruction.pencil
-        sampled = plan.shots is not None
+        from nwqlib.algorithms._eigen_support import sampled_counts
+
+        sampled = sampled_counts(plan)
         grouped = sampled and rec._nonidentity_count() > 0
         if grouped and (not rec.groups or tuple(e.name for e in plan.experiments) != tuple(
                 s[0] for s in rec.settings())):

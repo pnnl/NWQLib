@@ -190,6 +190,7 @@ class _Setup:
     stationarity_unavailable: str | None
     check_evaluations: int
     check_work: int
+    round_work: int
     slack_symbols: tuple
 
 
@@ -453,21 +454,11 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
     evaluating f and every kept constraint at one point,
     ``C = sum_t (N_t + d)`` over those terms t
     with ``N_t`` tree nodes, and ``a = 2`` for ``mode_or_mean`` and 1
-    otherwise. Without box refinement (``refinement`` None) a round evaluates
-    f, h and g at its point and, for ``mode_or_mean``, at the mean, and
-    reserves ``a C``. With box refinement each attempted level checks f, h
-    and g at the projection of its grid point and, for ``mode_or_mean``, of
-    its mean, each attempted stall split checks them at the projections of
-    its two scored points (``_level_check``), and the round evaluates them
-    once more at its point. At most L = ``refinement.max_levels`` levels are
-    attempted. A split is attempted only below the last allowed level and
-    while fewer than ``max_splits`` splits have been made, and a failed side
-    check ends the refinement, so at most
-    ``B = min(max_splits, max(L - 1, 0))`` splits are attempted with
-    ``stall_split="best_region"``, and B = 0 otherwise. A round therefore
-    reserves ``(a L + 2 B + 1) C``, and the stationarity diagnostic adds its
-    derivative evaluations. The check covers the grid of the preprocessed
-    box, the first level's grid, and not the grids of later levels.
+    otherwise. A round starts with a C for its grid point and optional
+    mean. With refinement it also needs C for the final chosen point.
+    Each further level costs a C, and a split checks two points. The
+    refinement checks those costs as it reaches them. The stationarity
+    diagnostic adds the work of the nonzero partial derivatives.
 
     ``stored``, for a resumed run saved in a directory, holds the
     preprocessing and the check counts that the first call saved in the
@@ -542,23 +533,16 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
     # Tree sizes are counted up to max_work + 1 nodes, so each count stays
     # within the work it admits.
     nodes = [node_count(expression, qhd.max_work) for _, expression, _ in named]
-    # Round work is a C without refinement and (a L + 2 B + 1) C with refinement,
-    # using the counts and derivation in _setup's docstring.
-    per_point, a = sum(n + d for n in nodes), 2 if options.inner_point == "mode_or_mean" else 1
-    if refinement is None:
-        round_work = a * per_point
-    else:
-        levels = refinement.max_levels
-        splits = (min(refinement.max_splits, max(levels - 1, 0)) if refinement.stall_split == "best_region"
-                  else 0)
-        round_work = (a * levels + 2 * splits + 1) * per_point
-    _admit_layer_work(qhd, options, 0, round_work)
+    per_point = sum(n + d for n in nodes)
+    a = 2 if options.inner_point == "mode_or_mean" else 1
+    round_work = (a + int(refinement is not None)) * per_point
+    _admit_layer_work(qhd, 0, round_work)
     unavailable, derivatives = _derivatives(named, supports, variables, options.stationarity)
     if unavailable is None:
         derivative_nodes = [[None if e is None else node_count(e, qhd.max_work) for e in row]
                             for row in derivatives]
         round_work += sum(n + d for row in derivative_nodes for n in row if n is not None)
-        _admit_layer_work(qhd, options, 0, round_work)
+        _admit_layer_work(qhd, 0, round_work)
     # Lambdify each term, and each needed derivative, once for the whole run.
     terms = []
     for position, (name, expression, scale) in enumerate(named):
@@ -583,11 +567,11 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
                 or preprocessing.equalities != tuple(range(len(problem.equalities)))):
             raise ValueError("the saved constraint preprocessing differs from the problem's bound absorption")
         check_work, check_evaluations = stored["check_work"], stored["check_evaluations"]
-        _admit_layer_work(qhd, options, check_work, round_work)
+        _admit_layer_work(qhd, check_work, round_work)
         count = len(preprocessing.equalities)
         symbols = _slack_symbols(problem)
         return _Setup(options, grid, terms[0], tuple(terms[1:1 + count]), tuple(terms[1 + count:]), preprocessing,
-                      feasibility, complementarity, unavailable, check_evaluations, check_work,
+                      feasibility, complementarity, unavailable, check_evaluations, check_work, round_work,
                       tuple(symbols[j] for j in kept))
     centers = expansion_centers(box)
     # Charge each expansion nominally, then admit support tables and requested scans with the
@@ -598,7 +582,7 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
         centered = centered_objective(term.expression, variables, centers)
         try:
             check_work += expansion_term_charge(centered,
-                                         lambda count: _admit_layer_work(qhd, options, check_work + count, round_work,
+                                         lambda count: _admit_layer_work(qhd, check_work + count, round_work,
                                                                          lower_bound=True))
         except ValueError as error:
             raise ValueError(f"expanding {term.name}: {error}") from error
@@ -616,10 +600,10 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
             width = sum(1 for v in variables if v in expression.free_symbols)
             tuples = k**width
             limit = (None if qhd.max_work is None
-                     else max(0, qhd.max_work - options.max_iterations * round_work - check_work) // tuples)
+                     else max(0, qhd.max_work - round_work - check_work) // tuples)
             check_work += tuples * (node_count(expression, limit) + width)
             check_evaluations += tuples
-            _admit_layer_work(qhd, options, check_work, round_work, lower_bound=True)
+            _admit_layer_work(qhd, check_work, round_work, lower_bound=True)
         # An uncovered restriction asks for a check of the original term, so every distinct supplied
         # summand of the term is scanned, since no summand has an original-evaluation certificate of its own.
         requested = tuple(records.values()) if uncovered else ()
@@ -627,9 +611,9 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
             tuples = k ** len(summand.support)
             check_work += tuples * (summand.nodes + len(summand.support))
             check_evaluations += tuples
-            _admit_layer_work(qhd, options, check_work, round_work)
+            _admit_layer_work(qhd, check_work, round_work)
         # The bytes of this term's support tables and requested scans, before any term is evaluated.
-        _admit_layer_work(qhd, options, check_work, round_work, grid=grid,
+        _admit_layer_work(qhd, check_work, round_work, grid=grid,
                           scans=((term, decomposer), *((summand, None) for summand in requested)))
         decompositions.append((decomposer, expressions, records, requested))
     lower, upper = [], []
@@ -645,7 +629,7 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
                 tuples = k ** len(summand.support)
                 check_work += tuples * (summand.nodes + len(summand.support))
                 check_evaluations += tuples
-                _admit_layer_work(qhd, options, check_work, round_work, grid=grid, scans=((summand, None),))
+                _admit_layer_work(qhd, check_work, round_work, grid=grid, scans=((summand, None),))
             for summand in missing:
                 maxima[summand.expression] = _domain_check(summand, variables, grid, qhd)
             # With one supplied summand its scan is already the whole-term scan, so the
@@ -656,7 +640,7 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
                 tuples = k ** len(term.support)
                 check_work += tuples * (term.nodes + len(term.support))
                 check_evaluations += tuples
-                _admit_layer_work(qhd, options, check_work, round_work, grid=grid, scans=((term, None),))
+                _admit_layer_work(qhd, check_work, round_work, grid=grid, scans=((term, None),))
                 _domain_check(term, variables, grid, qhd)
         if position > len(problem.equalities):
             low, high = _inequality_range(constant, tables, term.scale)
@@ -668,7 +652,7 @@ def _setup(problem, qhd, options, refinement=None, stored=None):
     count = len(preprocessing.equalities)
     symbols = _slack_symbols(problem)
     return _Setup(options, grid, terms[0], tuple(terms[1:1 + count]), tuple(terms[1 + count:]), preprocessing,
-                  feasibility, complementarity, unavailable, check_evaluations, check_work,
+                  feasibility, complementarity, unavailable, check_evaluations, check_work, round_work,
                   tuple(symbols[j] for j in kept))
 
 
@@ -1092,7 +1076,7 @@ def _inequality_range(constant, tables, scale):
     return _directed(low, False), _directed(high, True)
 
 
-def _admit_layer_work(qhd, options, check_work, round_work, *, lower_bound=False, grid=None, scans=()):
+def _admit_layer_work(qhd, check_work, round_work, *, lower_bound=False, grid=None, scans=()):
     """Check the layer's nominal work total and each requested evaluation's bytes against the QHD limits.
 
     The check of _setup uses the nominal expansion term count
@@ -1109,16 +1093,10 @@ def _admit_layer_work(qhd, options, check_work, round_work, *, lower_bound=False
     whole-term scan, counted as K**|S| (N + |S|) before it starts. A
     one-summand term has already received that scan.
 
-    Round work is ``a C`` without refinement and ``(a L + 2 B + 1) C``
-    with refinement, using the counts a, C, L and B defined and derived in
-    ``_setup``. For the stationarity diagnostic every nonzero partial
-    derivative is evaluated once per round. The checked total is the grid
-    check plus ``max_iterations`` rounds, the layer's work over the whole
-    run, counted as one operation, as QHD counts its table and compilation
-    work (``QHD._admit_symbolic_work``). QHD planning of each inner Plan and
-    the trials of automatic representation selection (``_round_problem``)
-    check their own work separately. With ``lower_bound`` a count may have
-    stopped early, so the reported work is a lower bound.
+    The grid checks and the first round's point evaluations must fit.
+    Later rounds check the remaining allowance against their own point
+    evaluations. Each inner Plan and representation trial checks its
+    work separately. With ``lower_bound`` a count may have stopped early.
 
     ``scans`` holds ``(term, decomposer)`` pairs on ``grid``: the support
     tables of a term's expansion about the box centers with its decomposer,
@@ -1130,13 +1108,12 @@ def _admit_layer_work(qhd, options, check_work, round_work, *, lower_bound=False
     The tables are held one term at a time, so each term is checked
     against the whole byte limit.
     """
-    total = check_work + options.max_iterations * round_work
+    total = check_work + round_work
     if exceeds(total, qhd.max_work):
         amount = f"at least {total}" if lower_bound else str(total)
         raise ValueError(f"the augmented-Lagrangian layer's own work needs {amount} work units, above "
                          f"qhd.max_work={qhd.max_work}: {check_work} to check f, h and g on the grid by their "
-                         f"support tables and original-expression scans and {round_work} per round for "
-                         f"{options.max_iterations} rounds")
+                         f"support tables and original-expression scans and {round_work} for the first round")
     for term, decomposer in scans:
         _evaluation_chunks(term, grid, qhd, decomposer)
 
@@ -1936,8 +1913,7 @@ def _level_check(setup, attempts):
     point or at a scored point ends the refinement. Each call appends to
     ``attempts``, whether it succeeds or not, and the round counts every
     attempt as one evaluation of f, h and g, as ``_point_cost`` counts it,
-    within the work ``(a L + 2 B + 1) C`` that ``_setup`` sets aside
-    (``_admit_layer_work``).
+    charged against the remaining allowance of this round.
     """
     d = setup.grid.num_variables
 
@@ -2351,7 +2327,8 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
     Args:
         problem (ConstrainedOptimization): The problem, with SymPy expressions that
             can be evaluated, not a saved problem description.
-        qhd (QHD): The QHD configuration of every round.
+        qhd (QHD): The QHD configuration of every round, an instance of the built-in
+            `QHD` class.
         options (AugmentedLagrangian): The options of the augmented-Lagrangian layer.
         refinement (BoxRefinement | None): Box refinement of every round's inner
             objective, L_k or L(x, s), or None for one QHD solve per round.
@@ -2387,6 +2364,9 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
             or if the first round fails as described above.
         FileExistsError: If `directory` exists. The message names
             `resume_augmented_lagrangian`, which continues it.
+        TypeError: If `qhd` is a subclass of `QHD`, before any folder or round. The
+            result and its resume rebuild the built-in class from the saved settings.
+            Run a subclass one Plan at a time with `nwqlib.solve`.
 
     Inequality representation:
         Under `options.inequality_form="slack"` or `"auto"` the round first fixes how its
@@ -2534,7 +2514,7 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
         raise ValueError(f"refinement.point_rule={refinement.point_rule!r} differs from options.inner_point="
                          f"{options.inner_point!r}. With refinement one rule reads every level, so set both "
                          "to the same rule")
-    execution, limits = check_arguments(qhd, execution, shots, seed, limits, backend=backend)
+    execution, shots, limits = check_arguments(qhd, execution, shots, seed, limits, backend=backend)
     if refinement is not None:
         check_refinement_options(refinement, qhd, execution)
     if directory is not None:
@@ -2626,7 +2606,7 @@ def plan_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), ex
     """
     import numpy as np
 
-    execution, _ = check_arguments(qhd, execution, shots, seed, None, executed=False)
+    execution, shots, _ = check_arguments(qhd, execution, shots, seed, None, executed=False)
     setup = _setup(problem, qhd, options)
     child = np.random.SeedSequence(seed).spawn(1)[0]
     lambda_bar, mu_bar, penalty, _, _ = _continuation(problem, setup, ())
@@ -2722,7 +2702,13 @@ def _rounds(problem, qhd, setup, refinement, backend, execution, shots, root, li
     termination = "iteration_limit"
     resumed = len(iterations)
     root.spawn(resumed)
+    layer_work = setup.check_work + sum(row.resources.layer_work for row in iterations)
     for k in range(resumed, options.max_iterations):
+        required = layer_work + setup.round_work
+        if exceeds(required, qhd.max_work):
+            termination = "budget_exhausted"
+            failure = f"The next round needs {setup.round_work} work units after {layer_work} of max_work={qhd.max_work}."
+            break
         lambda_bar, mu_bar, penalty, previous, used = _continuation(problem, setup, iterations)
         funded, reason = round_limits(limits, used, shots)
         if funded is None:
@@ -2758,8 +2744,11 @@ def _rounds(problem, qhd, setup, refinement, backend, execution, shots, root, li
                 frontier = Frontier(outer=outer, base=outer.path / "iterations" / str(k), levels=levels,
                                     results=level_results, blocked=blocked)
             attempts = []
+            count, cost = _point_cost(setup)
+            extra_points = None if qhd.max_work is None else (qhd.max_work - required) // cost
             refined = _refine(inner_problem, qhd, refinement, execution, shots, backend, child, limits, progress,
-                              used=used, completed=k, frontier=frontier, check=_level_check(setup, attempts))
+                              used=used, completed=k, frontier=frontier, check=_level_check(setup, attempts),
+                              extra_points=extra_points)
             base["refinement"] = refined
             results.append(refined.results)
             # The level checks of this round: those made in this call, and for each level that a resumed round
@@ -2769,7 +2758,6 @@ def _rounds(problem, qhd, setup, refinement, backend, execution, shots, root, li
             a = 2 if options.inner_point == "mode_or_mean" else 1
             restored = () if frontier is None else frontier.levels
             checks = sum(a + 2 * (level.split is not None) for level in restored) + len(attempts)
-            count, cost = _point_cost(setup)
             checked = (checks * count, checks * cost)
             if refined.best is None:
                 iterations.append(ALIteration(**base, resources=_refined_resources(refined, *checked, form)))
@@ -2850,7 +2838,7 @@ def _rounds(problem, qhd, setup, refinement, backend, execution, shots, root, li
                 try:
                     inner = run.wait() if reopened else submit(prepared).wait()
                 except Exception as error:
-                    if reopened and unrecoverable(error, outer.path, end=outer.end_at_unfinishable):
+                    if outer is not None and unrecoverable(error, outer.path, end=outer.end_at_unfinishable):
                         raise
                     error_text = inner_failure(error, k)
             # Read after the Run closed, the trace holds every charge, including
@@ -2904,6 +2892,7 @@ def _rounds(problem, qhd, setup, refinement, backend, execution, shots, root, li
             resources = _refined_resources(refined, evaluations + more + checked[0], work + extra + checked[1], form)
         iterations.append(ALIteration(**base, evaluation=evaluation, resources=resources))
         feasible = update["infeasibility"] <= setup.feasibility
+        layer_work += resources.layer_work
         if options.termination == "feasibility" and feasible:
             termination = "feasible"
             break

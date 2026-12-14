@@ -26,7 +26,7 @@ NOTEBOOK_TIMEOUT_SECONDS = 900
 CHECKS = {
     "quantinuum_nexus_run": """
 import sys
-assert ACCOUNT_ACTION is None and PROJECT_ACTION is None and project is None and not RUN_NEXUS
+assert ACCOUNT_ACTION is None and PROJECT_ACTION is None and project is None and not RUN_NEXUS and not REPEAT_QUERY
 assert "qnexus" not in sys.modules
 assert len(plan.experiments) == 6 and plan.shots == 2000
 assert np.all(recorded_counts.sum(axis=2) == plan.shots)
@@ -39,7 +39,7 @@ assert np.max(np.abs(means - np.column_stack((np.cos(0.4*powers), -np.sin(0.4*po
 import sys
 import numpy as _np
 # Run All reads the published counts and leaves the live paths unused.
-assert ACTION is None and restored is None and "nwqlib.backends.ionq" not in sys.modules
+assert ACTION is None and not ADD_SHOTS and restored is None and "nwqlib.backends.ionq" not in sys.modules
 assert len(plan.experiments) == 1 and plan.shots == sum(recorded_counts.values()) == 64
 # Outcome energies against the diagonal of H = 0.25 Z(x)I + 0.75 I(x)Z built from Kronecker products, whose left
 # factor acts on qubit 1, so the basis index int(key, 2) has qubit 0 as its lowest bit. The state |01> is index 1,
@@ -62,6 +62,11 @@ assert max(abs(lanczos_errors[-1]), abs(qcels_errors[-1])) < MILLIHARTREE * CHEM
 # In the Pauli-sum branch a two-state basis spans the H2 ground state, so both methods reach the
 # exact-diagonalization energy.
 assert max(abs(my_lanczos.eigenvalue - my_exact), abs(my_adapt.eigenvalue - my_exact)) < 1e-10
+# The occupied orbitals are q0 and q1, so row 3 gives the initial amplitude in the ground state.
+assert abs(np.linalg.eigh(my_H.to_matrix())[1][3, 0])**2 >= 0.4
+assert dict(combined.statistics)[3].shots == dict(original.statistics)[3].shots + 100
+assert counts.requested == 64 * counts.multiplicity
+assert counts.received == counts.selected_requested == 2 * counts.requested
 # The H2 circuits reproduce the exact evaluation. They are one circuit per pair of the two-state basis,
 # whose full-product circuits also give the gradients of both screenings.
 assert abs(h2_circuits.eigenvalue - h2_exact.eigenvalue) < 1e-10
@@ -92,6 +97,9 @@ labels = [label for label, _ in h2.hamiltonian.to_list() if set(label) != {"I"}]
 assert all(any(all(p in ("I", b) for p, b in zip(label, basis)) for basis in groups) for label in labels)
 assert [len(planned.experiments) for planned, _ in measured.values()] == [3 * G, 4 * G, 9 * G]
 assert [amount(estimate(planned), "shots") for planned, _ in measured.values()] == [4096 * k * G for k in (3, 4, 9)]
+# The pilot and main stages use 300 + 900 shots. Only the selected main setting gets another 100.
+assert [sum(e.shots for e in r.data.trace.events) for r in (original, combined)] == [1200, 1300]
+assert combined.shot_allocation == original.shot_allocation
 # H4 with exact matrix elements: Rayleigh-Ritz values lie at or above FCI up to rounding, bounded chains respect
 # max_chain_length, a QFD basis that contains another gives no higher value, and the default and L = 2 bases reach FCI.
 values = [run.eigenvalue for run in (*adapt_runs.values(), *qfd_runs.values())]
@@ -121,12 +129,13 @@ assert large_peak < 2**26
 """,
     # The notebook builds its references from the integrals with its own Jordan-Wigner action, without NWQLib.
     "ibm_hardware_run": """
+assert (base.data.trace.jobs, combined.data.trace.jobs) == (1, 2)
+# Z gives +1 on 0 and -1 on 1. Allow rounding in the two probabilities and their difference.
+_signed = sum((1 if i.bits == "0" else -1) * i.count for c in (source, extra) for i in c.values)
+assert abs(combined.value - _signed / (2 * my_shots)) < 1e-15
 import json as _json
-from contextlib import redirect_stdout as _redirect
-from io import StringIO as _StringIO
 from itertools import combinations as _combinations
 from math import atan2 as _atan2, cos as _cos, pi as _pi, sin as _sin, sqrt as _sqrt
-from types import SimpleNamespace as _Stub
 
 # Exact sector energy in the site basis, independent of the orbital rotation, the QSCI kernels and the data
 # module: hopping t = -1 on the 28 two-electron states of each spin (adjacent sites, so no fermion sign) as a
@@ -290,62 +299,10 @@ _saved_theta, dimer_theta = dimer_theta, 0.0
 exec(_recorded_cell)
 assert abs(recorded_difference - 0.1580339887498949) < 1e-12 and abs(exact_energy(dimer_theta) + 0.5) < 1e-12
 dimer_theta = _saved_theta
-# run_status of a Run whose one attempt returned an Estimator value reports zero shots counted by NWQLib and one
-# attempt whose sampling IBM chose.
-_zero = dict(jobs=0, circuits=0, shots=0, provider_managed_sampling=0)
-_estimator_run = _Stub(trace=_Stub(submissions=()), directory=Path("estimator-run"), result=None,
-                       exposure=dict(completed=dict(_zero, jobs=1, circuits=1, provider_managed_sampling=1),
-                                     reserved=_zero, uncertain=_zero))
-with _redirect(_StringIO()) as _shown:
-    run_status(_estimator_run, planned=1)
-assert "Shots counted by NWQLib: completed 0" in _shown.getvalue()
-assert "IBM chooses, as for the Estimator: completed 1" in _shown.getvalue()
 
 # Template: <Z> from 4000 shots of a binary outcome, within five standard deviations sqrt((1 - m^2)/N) of the
 # exact cos(2 theta).
 assert abs(my_result.value - my_exact) < 5 * _sqrt((1 - my_exact**2) / my_shots)
-
-# A reader who reuses this kernel, edits the angle of the Section 4 template, sets LIVE = "my_plan" and runs the
-# notebook again from Section 4 on sends only the edited Plan. A second edit with the same RUN_DIR is refused
-# before anything is sent, and that Run keeps its one submission. Local Aer stands in for the IBM connection.
-import nwqlib.backends as _backends
-from nwqlib.backends import AerBackend as _Aer
-from tempfile import mkdtemp as _mkdtemp
-_code = ["".join(cell["source"]) for cell in _committed["cells"] if cell["cell_type"] == "code"]
-_first = next(k for k, source in enumerate(_code) if "recorded_dimer = dict(" in source) + 1
-_last = next(k for k, source in enumerate(_code) if "live_run.wait(timeout=WAIT_SECONDS)" in source) + 1
-_angle_line = "my_theta, my_shots = np.pi / 8, 4000"
-assert sum(_angle_line in source for source in _code) == 1
-def _run_from_section_4(theta, run_dir):
-    for source in _code[_first:_last]:
-        exec(source.replace(_angle_line, f"my_theta, my_shots = {theta!r}, 4000"), globals())
-        if any(line.startswith("LIVE = None") for line in source.splitlines()):  # the reader's parameter cell
-            globals().update(LIVE="my_plan", DEVICE="fictitious_device", INSTANCE="crn:v1:fictitious-instance",
-                             ACCOUNT_NAME="fictitious-profile", RUN_DIR=run_dir)
-_before = my_plan.content_id
-_expected = {theta: nwqlib.plan(nwqlib.Expectation(state=[np.cos(theta), np.sin(theta)],
-                                                   observable=[[1.0, 0.0], [0.0, -1.0]]),
-                                method=ExpectationMethod(), shots=4000, seed=7).content_id
-             for theta in (np.pi / 5, np.pi / 3)}
-_edited_dir = Path(_mkdtemp(prefix="nwqlib-edited-plan-")) / "ibm-my_plan"
-_ibm = _backends.IBMRuntimeBackend
-_backends.IBMRuntimeBackend = lambda **options: _Aer()
-try:
-    _run_from_section_4(np.pi / 5, _edited_dir)
-    with nwqlib.load_run(_edited_dir, backend=_Aer(), progress=False) as _sent:
-        assert _sent.plan.content_id == my_plan.content_id == _expected[np.pi / 5] != _before
-        assert len(_sent.trace.submissions) == 1 and _sent.result is not None
-    try:
-        _run_from_section_4(np.pi / 3, _edited_dir)
-    except ValueError as _error:
-        assert "holds a Run of another Plan" in str(_error)
-    else:
-        raise AssertionError("a Run of the earlier Plan was continued after the problem changed")
-    with nwqlib.load_run(_edited_dir, backend=_Aer(), progress=False) as _kept:
-        assert _kept.plan.content_id == _expected[np.pi / 5] and len(_kept.trace.submissions) == 1
-finally:
-    _backends.IBMRuntimeBackend = _ibm
-assert "qiskit_ibm_runtime" not in sys.modules
 """,
     "qsci_active_space_intro": """
 # The orthogonal Hückel rotation leaves the sector spectrum unchanged. Both lowest eigenvalues come from
@@ -382,7 +339,10 @@ assert again.eigenvalue == spin_strings.eigenvalue
 # to the corrected state, with coupling sqrt(2)*t to the symmetric split-site pair.
 # For U=2, |t|=1 the two lower eigenvalues below follow to rounding on four determinants.
 assert abs(guided.eigenvalue - (1 - np.sqrt(5))) < 1e-12
-assert [row.shots for row in guided.settings] == [312, 313, 312, 313] * 320
+# Each group has only the double and window circuits. Both matchings are empty.
+assert [row.shots for row in guided.settings] == [(312 + 312 + 313) * 320, 313 * 320]
+assert sorted(pair for setting in preview.reconstruction.settings for pair in setting.guided_shots) == list(
+    enumerate([312, 313, 312, 313] * 320))
 assert recorded_shots(guided) == amount(preview_cost, "shots") == 400_000
 assert [row.shots for row in custom.settings] == [256, 256]
 for result in (custom, external):
@@ -820,156 +780,6 @@ def test_notebook_runs_and_matches_its_references(name):
     execute_in_fresh_kernel(document, nbformat, nbclient)
 
 
-def test_ionq_notebook_key_run_reopen_and_device_choices(tmp_path, monkeypatch):
-    """Exercise the reader's key sources, first submission, rerun, offline reopen and QPU refusal, with Aer for IonQ."""
-    import getpass
-    from unittest.mock import Mock
-    from nwqlib.backends import AerBackend
-    from nwqlib.backends import ionq
-
-    nbformat = pytest.importorskip("nbformat")
-    cells = [cell.source for cell in nbformat.read(EXAMPLES_DIR / "ionq_emulator_run.ipynb", as_version=4).cells
-             if cell.cell_type == "code"]
-    setup = next(cell for cell in cells if "ACTION = None" in cell)
-    action = next(cell for cell in cells if "nwqlib.submit(" in cell)
-    local_backend = Mock(side_effect=lambda **options: AerBackend())
-    monkeypatch.setattr(ionq, "IonQBackend", local_backend)
-    monkeypatch.delenv("NWQLIB_IONQ_API_KEY", raising=False)
-    namespace = {}
-    exec(cells[0], namespace)
-
-    def choose(act, source="environment", device="simulator", state=None):
-        exec(setup.replace("ACTION = None", f"ACTION = {act!r}")
-             .replace("my_state = [0.0, 1.0, 0.0, 0.0]", f"my_state = {state or [0.0, 1.0, 0.0, 0.0]!r}")
-             .replace('KEY_SOURCE = "environment"', f"KEY_SOURCE = {source!r}")
-             .replace('DEVICE, NOISE_MODEL = "simulator"', f"DEVICE, NOISE_MODEL = {device!r}")
-             .replace('Path.home() / "nwqlib-runs" / "ionq-forte-1-energy"', f"Path({str(tmp_path / 'run')!r})"),
-             namespace)
-
-    # Without a key the cell stops before building a connection, and reopening needs a saved Result.
-    choose("run")
-    with pytest.raises(ValueError, match="No IonQ API key found"):
-        exec(action, namespace)
-    choose("reopen")
-    with pytest.raises(FileNotFoundError, match="No saved Result"):
-        exec(action, namespace)
-    assert local_backend.call_count == 0
-
-    # With a key typed at the prompt, a QPU device is refused before any connection is built.
-    monkeypatch.setattr(getpass, "getpass", lambda prompt: "typed-placeholder")
-    choose("run", source="prompt", device="qpu.forte-1")
-    with pytest.raises(ValueError, match="only to IonQ's cloud simulator"):
-        exec(action, namespace)
-    assert local_backend.call_count == 0
-
-    # The first run submits the Plan to the named noise model, and a second run reopens it without submitting.
-    choose("run", source="prompt")
-    exec(action, namespace)
-    assert local_backend.call_args.kwargs["device"] == "simulator"
-    assert local_backend.call_args.kwargs["noise_model"] == "forte-1"
-    first_id = namespace["restored"].content_id
-    with monkeypatch.context() as repeat:
-        repeat.setattr(namespace["nwqlib"], "submit", Mock(side_effect=AssertionError("duplicate submission")))
-        exec(action, namespace)
-    assert namespace["restored"].content_id == first_id
-
-    # Waiting on the current Run timed out while a previous Result directory exists.
-    from nwqlib.execution import Run
-    with monkeypatch.context() as pending:
-        pending.setattr(Run, "wait", Mock(side_effect=TimeoutError))
-        pending.setattr(namespace["nwqlib"], "load_result", Mock(side_effect=AssertionError("read stale result")))
-        exec(action, namespace)
-    assert namespace["restored"] is None
-
-    # Reopening reads the saved Result without a key.
-    monkeypatch.delenv("NWQLIB_IONQ_API_KEY")
-    choose("reopen")
-    calls = local_backend.call_count
-    exec(action, namespace)
-    assert namespace["restored"].content_id == first_id and local_backend.call_count == calls
-
-    choose("reopen", state=[0.0, 0.0, 1.0, 0.0])
-    assert namespace["my_exact"] == 0.5 and namespace["energy"](namespace["recorded_counts"]) == -0.5
-    with pytest.raises(ValueError, match="holds another Result"):
-        exec(action, namespace)
-
-
-def test_nexus_notebook_project_and_submission_choices(tmp_path, monkeypatch):
-    """Exercise the reader's login, project creation, lookup, first submission and replay offline."""
-    from types import SimpleNamespace
-    from unittest.mock import Mock
-    from nwqlib.backends import AerBackend
-    from nwqlib.backends import nexus
-
-    nbformat = pytest.importorskip("nbformat")
-    cells = [cell.source for cell in nbformat.read(EXAMPLES_DIR / "quantinuum_nexus_run.ipynb", as_version=4).cells
-             if cell.cell_type == "code"]
-    account = next(cell for cell in cells if "ACCOUNT_ACTION = None" in cell)
-    select = next(cell for cell in cells if "PROJECT_ACTION = None" in cell)
-    submit = next(cell for cell in cells if "RUN_NEXUS = False" in cell)
-    ref = SimpleNamespace(id="example-uuid", annotations=SimpleNamespace(name="example-project"))
-    sdk = Mock()
-    sdk.projects.get_all.return_value = []
-    sdk.projects.create.return_value = sdk.projects.get.return_value = ref
-    monkeypatch.setitem(sys.modules, "qnexus", sdk)
-    local_backend = Mock(side_effect=lambda **options: AerBackend())
-    monkeypatch.setattr(nexus, "NexusBackend", local_backend)
-    namespace = {}
-    exec(cells[0], namespace)
-
-    for action in ("login", "switch"):
-        exec(account.replace("ACCOUNT_ACTION = None", f"ACCOUNT_ACTION = {action!r}"), namespace)
-        sdk.login.assert_called_with(force=action == "switch")
-    create = select.replace("PROJECT_ACTION = None", "PROJECT_ACTION = 'create'").replace(
-        'PROJECT_NAME = ""', f"PROJECT_NAME = {ref.annotations.name!r}")
-    exec(create, namespace)
-    sdk.projects.create.assert_called_once_with(name=ref.annotations.name)
-    sdk.projects.get_all.return_value = [ref]
-    with pytest.raises(ValueError, match="has this name"):
-        exec(create, namespace)
-    for field, lookup in (("PROJECT_NAME", {"name": ref.annotations.name}), ("PROJECT_ID", {"id": ref.id})):
-        existing = select.replace("PROJECT_ACTION = None", "PROJECT_ACTION = 'existing'").replace(
-            f'{field} = ""', f"{field} = {next(iter(lookup.values()))!r}")
-        exec(existing, namespace)
-        sdk.projects.get.assert_called_with(**lookup)
-        assert namespace["project"] is ref
-    assert sdk.projects.create.call_count == 1
-
-    live = submit.replace("RUN_NEXUS = False", "RUN_NEXUS = True").replace(
-        'Path.home() / "nwqlib-runs" / "nexus-qcels"', f"Path({str(tmp_path / 'run')!r})")
-    exec(live, namespace)
-    first_id = namespace["restored"].content_id
-    with monkeypatch.context() as repeat:
-        repeat.setattr(namespace["nwqlib"], "submit", Mock(side_effect=AssertionError("duplicate submission")))
-        exec(live, namespace)
-    assert namespace["restored"].content_id == first_id
-    assert local_backend.call_args.kwargs["project"] == ref.id
-
-
-def test_ibm_notebook_sends_the_readers_plan_from_a_fresh_kernel(tmp_path):
-    """With LIVE = "my_plan", a run from the top in a fresh kernel sends the Plan of Section 4, here to local Aer."""
-    nbformat = pytest.importorskip("nbformat")
-    nbclient = pytest.importorskip("nbclient")
-    pytest.importorskip("matplotlib")
-    document = nbformat.read(EXAMPLES_DIR / "ibm_hardware_run.ipynb", as_version=4)
-    parameters = next(
-        cell for cell in document.cells
-        if cell.cell_type == "code" and any(line.startswith("LIVE = None") for line in cell.source.splitlines())
-    )
-    parameters.source += ('\nLIVE, DEVICE, INSTANCE, ACCOUNT_NAME = "my_plan", "fictitious_device", '
-                          '"crn:v1:fictitious-instance", "fictitious-profile"\n'
-                          f'RUN_DIR = Path({str(tmp_path / "ibm-my_plan")!r})\n')
-    document.cells.insert(0, nbformat.v4.new_code_cell(
-        "import nwqlib.backends\nfrom nwqlib.backends import AerBackend\n"
-        "nwqlib.backends.IBMRuntimeBackend = lambda **options: AerBackend()   # local Aer in place of IBM\n"))
-    document.cells.append(nbformat.v4.new_code_cell(
-        "with nwqlib.load_run(RUN_DIR, backend=AerBackend(), progress=False) as sent:\n"
-        "    assert sent.plan.content_id == my_plan.content_id and len(sent.trace.submissions) == 1\n"
-        "assert nwqlib.load_result(RUN_DIR.with_name('ibm-my_plan-result')).content_id == live_result.content_id\n"
-        "assert 'qiskit_ibm_runtime' not in sys.modules\n"))
-    execute_in_fresh_kernel(document, nbformat, nbclient)
-
-
 def execute_in_fresh_kernel(document, nbformat, nbclient):
     """Clear the stored outputs and run `document` from the examples folder in a kernel of this interpreter."""
     for cell in document.cells:
@@ -1009,7 +819,6 @@ EXPECTED_SKIPS = {
     "docs/cli.md": ('result.save("my-result")',),
     "docs/nexus.md": ("from pathlib import Path\nimport nwqlib",),
     "docs/prepared_execution.md": ("from nwqlib.backends import IBMRuntimeBackend",),
-    "docs/profiles.md": ("from nwqlib.backends import align_telemetry",),
     "docs/run_archives.md": ("from nwqlib.backends import IBMRuntimeBackend", "with nwqlib.load_run(snapshot"),
     "docs/slurm.md": ("import os\nfrom datetime import datetime, timedelta",
                       "import json\nimport os\nfrom pathlib import Path",
@@ -1139,6 +948,12 @@ from math import sqrt as _sqrt
 # Machine precision: the lowest eigenvalue of [[1, .2], [.2, -1]] is -sqrt(1.04), on both paths.
 assert max(abs(classical.eigenvalue + _sqrt(1.04)), abs(quantum.eigenvalue + _sqrt(1.04))) <= 1e-12
 """),
+        ("pilot.selected_construction", """
+# Exact: the pilot takes int(1400 * 0.2) = 280 shots over three settings, 94 for the first, and the bound
+# setting is one visit of those shots.
+assert [_q.fact.value.numerator for _q in (setting.quantity("settings"), setting.quantity("shots"))] == [
+    1, 280 // 3 + 1]
+"""),
     ),
     "docs/algorithms/qls.md": (
         ("result = solve(problem, method=QLS(), seed=7)", """
@@ -1176,11 +991,52 @@ assert abs(product.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and product.determinant
 assert product.origins.tolist() == [17, 8, 8, 1]
 assert product.returned_counts.tolist()[1:3] == [0, 0] and int(product.returned_counts.sum()) == 100
 """),
+        ("default_result = QSCI(reference=(0, 2)).analyze_counts", """
+from math import sqrt as _sqrt
+# Machine precision: labels 5 and 10 do not couple, so the corrected measured state is the reference |5>, which
+# couples to 6 and 9 by -t each. On (5, 6, 9) the trial matrix is [[U, -t, -t], [-t, 0, 0], [-t, 0, 0]], with
+# lowest eigenvalue (U - sqrt(U**2 + 8 t**2))/2 = 1 - sqrt(3), above the 1 - sqrt(5) of all four labels.
+assert abs(default_result.eigenvalue - (1 - _sqrt(3))) <= 1e-12 and default_result.enrichment.trial_dimension == 3
+# Exact: the same four labels as the nested product rule, with no weight on label 10 in that trial space.
+assert default_result.determinants == [5, 6, 9, 10] and default_result.coefficients[3] == 0
+"""),
         ("group_result = solve(selected)", """
 from math import sqrt as _sqrt
 # Machine precision: the even-parity ground state of the dimer lies in the span of the two closed-shell determinants.
 # The rotated coefficients carry binary64 rounding of order 1e-16 on entries at most 2.
 assert abs(group_result.eigenvalue - (1 - _sqrt(5))) <= 1e-12 and group_result.determinants == [5, 10]
+"""),
+        ("h2_problem = data.active_space_problem()", """
+from fractions import Fraction as _F
+# Exact: the RHF determinant occupies modes 0 and 1, and its diagonal element is E_c + 2 h00 + v0000, the constant
+# entering once and the two spin orders of v0000/2 summing to v0000 without rounding.
+assert h2_method.reference == (0, 1) and (h2_problem.alpha_modes, h2_problem.beta_modes) == ((0, 2), (1, 3))
+assert data.metadata["orbital_frame_id"] in h2_problem.orbital_basis
+_terms = h2_problem.H.fermion_terms()
+_diagonal = _F(0)
+for _k in range(len(_terms.coefficients)):
+    _y, _sign = 3, 1
+    for _i in reversed(range(int(_terms.offsets[_k]), int(_terms.offsets[_k + 1]))):
+        _j, _create = int(_terms.modes[_i]), int(_terms.actions[_i])
+        if (_y >> _j) & 1 == _create:
+            _sign = 0
+            break
+        _sign *= (-1) ** bin(_y & ((1 << _j) - 1)).count("1")
+        _y ^= 1 << _j
+    if _sign and _y == 3:
+        _diagonal += _sign * _F(complex(_terms.coefficients[_k]).real)
+_h, _v = data.one_body_integrals, data.two_body_integrals
+assert _diagonal == _F(data.constant_energy) + 2 * _F(_h[0, 0]) + _F(_v[0, 0, 0, 0])
+"""),
+        ("logical_pair = LogicalPreparation", """
+# Exact: qubits 2 and 3 of the circuit and bits 1 and 3 of the LogicalPreparation are alpha mode 2 and beta mode 3,
+# the label 2 + 8 = 10 with alpha orbital 1 at bit 1 and beta orbital 1 at bit m + 1 = 3 for m = 2. Each of the 8 shots measures
+# that determinant of the sector, and the two equivalent encodings give one energy, below the energy _diagonal of the
+# reference determinant that the check of the molecule's Problem computes from the written strings of H.
+for _r in pair_results:
+    assert _r.pools.sector_shots == 8
+    assert {_d: _c for _d, _c in zip(_r.determinants, _r.returned_counts.tolist()) if _c} == {10: 8}
+assert pair_results[0].eigenvalue == pair_results[1].eigenvalue < _diagonal
 """),
         ("forecast = result.plan.reconstruction", """
 # Closed form: K = 6 written strings of H, caps (1, 2, 4) and E = min(sector 4, 2*100 + 1) = 4 give
@@ -1327,6 +1183,11 @@ assert same_result.content_id == result.content_id and completed.exposure["compl
 direct = reopened.result
 assert direct.value == 1.0 and direct.data.trace.jobs == 1
 assert [(chunk.attempt, chunk.returned_shots) for chunk in direct.data.observations.chunks] == [(attempt, 64)]
+"""), ("combined-result", """
+# Two 64-shot requests on the Z eigenstate give exactly 128 zero outcomes.
+assert base.data.trace.jobs == 1 and run.trace.jobs == 2
+assert combined.statistics.populations[0].population.zeros == 128
+assert nwqlib.load_result("combined-result").analyze().data.observations.chunks == (source, extra)
 """),),
     "docs/saved_evidence.md": (("analyze(inference=hoeffding)", """
 from math import log as _log, sqrt as _sqrt
@@ -1367,15 +1228,15 @@ assert np.linalg.norm(result.solution - expm(-0.1 * A) @ u0) < 0.001
 assert [check.status for check in certificate.checks] == ["PASS", "PASS"]
 """),
     ),
-    "docs/resources.md": (("inspect_resources(index=0)", """
+    "docs/resources.md": (("two_stage = plan(", """
+# Exact: three unknown moments, each measured in a pilot and a main stage, spend the budget of 1400. The pilot takes
+# the binary64 product int(1400 * 0.2) = 280 shots, within [2 * 3, 1400 - 2 * 3], split 94, 93, 93.
+_measured = two_stage.measurements
+assert [_q.fact.value.numerator for _q in (_measured.requested_shots, _measured.visits)] == [1400, 6]
+assert [_s.shots.fact.value.numerator for _s in _measured.stages] == [int(1400 * 0.2), 1400 - int(1400 * 0.2)]
+"""), ("inspect_resources(index=0)", """
 # Exact: the estimated logical width is the width of the prepared circuit.
 assert native["num_qubits"] == workload.quantity("logical_width", location="logical_device").fact.value.numerator
-"""),),
-    "docs/profiles.md": (("forecast = estimate(", """
-# Exact in binary64: one invocation, one exact evaluation and the three operations of the h, z, h preparation
-# give 0.25 + 0.5 + 3 * 0.125 s. A one-qubit complex128 state holds 2 amplitudes of 16 bytes.
-assert assessment.predictions[0].seconds.value == 0.25 + 0.5 + 3 * 0.125
-assert state.fact.value.numerator == 2 * 16
 """),),
     "docs/blocks.md": (("encoding_semantics", """
 # Exact: the PREP-SELECT normalization is the l1 norm of the Pauli coefficients -2, 1 and 3.

@@ -211,6 +211,16 @@ class NexusBackend(Record):
     def admit_preparation_request(self):
         """Check that this SDK can launch work for the requested account, including after a Run is reopened."""
         self._job_credentials()
+        self._remote_sdk()
+
+    def counts_shot_range(self, run):
+        """The inclusive range of the shots of one H2 counts program, 1 to 10,000, which ``target_for`` applies.
+
+        The shared stage execution checks the settings of a pilot or main
+        stage against it before the stage's first preparation
+        (``_prepared_execution._admit_stage_requests``). ``run`` is unused.
+        """
+        return 1, 10_000
 
     def target_for(self, observation):
         """The H2 counts target. Every other readout is rejected before any SDK import."""
@@ -228,10 +238,11 @@ class NexusBackend(Record):
         # before its first preparation, so an over-limit query is refused
         # before earlier queries spend provider credits. admit_batch still
         # validates the actual submitted inventory.
-        if not 1 <= observation.shots <= 10_000:
+        low, high = self.counts_shot_range(None)
+        if not low <= observation.shots <= high:
             raise ValueError(
                 f"Nexus H2 program requests {observation.shots} shots, "
-                "outside the inclusive per-program range [1, 10000]"
+                f"outside the inclusive per-program range [{low}, {high}]"
             )
         return BackendTarget(name=self.device, provider=self.kind,
             capabilities=(BackendCapability.COUNTS, BackendCapability.HARDWARE_SUBMIT,
@@ -530,7 +541,7 @@ class NexusBackend(Record):
 
     def admit_submission(self, natives, *, run):
         """Check the saved program references and the job description against the Run's data limit, before its submission is saved."""
-        self._job_credentials()
+        self.admit_preparation_request()
         for native in natives:
             run.check_data(4 * len(native.program_json))
         self._association([native.program_id for native in natives], [native.shots for native in natives], run)

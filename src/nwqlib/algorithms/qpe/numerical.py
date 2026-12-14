@@ -34,7 +34,6 @@ from math import asin, e, floor, gcd, isfinite, log, pi, sqrt
 import numpy as np
 from scipy.linalg import schur
 from scipy.linalg.lapack import dsyevd, zheevd
-from nwqlib._limits import ResourceLimitError, exceeds
 from nwqlib._linalg_laws import complex_schur_work, hermitian_eigensystem_work
 from .records import QCELSFit
 
@@ -141,16 +140,16 @@ def _signal_vanishes(total, terms, magnitude, mean_window, weight):
 
 
 def qcels_schedule_size(options, tau):
-    """Return (number of positive powers, maximum power) for a QCELS schedule.
+    """Return (number n of positive powers, largest power P) of a QCELS schedule.
 
-    With a single positive power the drawn schedule uses power 1, and the
-    caller _schedule_size records that maximum.
-
-    Powers are dimensionless. ``max_time=None`` selects maximum power 10,
-    independent of units. A supplied ``max_time`` selects floor(max_time/tau)
-    for a Hamiltonian and floor(max_time) for unitary input. Planning and the
-    size check call this same preview, so the checked size bounds the
-    schedule that planned_power_schedule later draws.
+    Powers are dimensionless. The time window A is 10 with
+    ``max_time=None``, independent of units, and otherwise
+    floor(max_time/tau) for a Hamiltonian and floor(max_time) for unitary
+    input. Then n = min(num_times, A). The positive powers are 1..A when
+    num_times >= A. A single positive power is always 1. Otherwise the
+    schedule includes both endpoints, so P = A. The size checks of method._schedule_size,
+    including max_power, and planned_power_schedule read this same pair, so
+    the checked sizes are those of the drawn schedule.
 
     Departure from Ding and Lin (arXiv:2211.11973v2). Their data set, Eq. (6)
     (p. 8), uses the consecutive times t_n = n*tau for n = 0, ..., N-1, and
@@ -161,8 +160,9 @@ def qcels_schedule_size(options, tau):
     make the objective exactly periodic. Exact aliasing needs a vanishing
     signal at some powers (see qcels).
 
-    The spread schedule can make the objective nearly periodic. Its positive
-    powers are p_j = floor(1 + j*gbar) with gbar = (P - 1)/(num_times - 1).
+    The spread schedule, 2 <= num_times < P, can make the objective nearly
+    periodic. Its positive powers are p_j = floor(1 + j*gbar) with
+    gbar = (P - 1)/(num_times - 1).
     At theta + 2*pi/gbar each term exp(i*p_j*theta) turns by
     2*pi*(1 - f_j)/gbar, where f_j is the fractional part of 1 + j*gbar, and
     the power-0 term does not turn. Every turn lies in [0, 2*pi/gbar], about
@@ -177,17 +177,16 @@ def qcels_schedule_size(options, tau):
     period.
     """
     if options.max_time is None:
-        maximum = 10
+        window = 10
     else:
         ratio = options.max_time / (1. if tau is None else tau)
         if not isfinite(ratio):
             raise ValueError("QCELS time schedule exceeds finite scalar range")
-        maximum = floor(ratio)
-    if maximum < 1:
+        window = floor(ratio)
+    if window < 1:
         raise ValueError("QCELS max_time must admit at least one positive integer power")
-    if exceeds(maximum, options.max_power):
-        raise ResourceLimitError(f"selected QPE power {maximum} exceeds max_power={options.max_power}")
-    return min(maximum, options.num_times), maximum
+    count = min(window, options.num_times)
+    return count, 1 if count == 1 else window
 
 
 def qcels_grid_size(requested, span):
@@ -218,8 +217,7 @@ def planned_power_schedule(options, tau, rng):
 
     - QCELS: power 0 and the positive powers up to the maximum P of
       qcels_schedule_size, all of 1..P when num_times >= P, otherwise the
-      num_times values of np.linspace(1, P, num_times) truncated to
-      integers.
+      integer powers of the spread schedule in qcels_schedule_size.
     - RFE: num_samples powers drawn uniformly from {0, ..., K-1}, as in
       Kshirsagar, Katabarwa and Johnson arXiv:2209.11322v3, Algorithm 1
       (p. 5).
@@ -236,9 +234,13 @@ def planned_power_schedule(options, tau, rng):
     """
     if options.estimator == "qcels":
         count, max_power = qcels_schedule_size(options, tau)
-        nonzero = (range(1, max_power+1) if count >= max_power else
-                   np.unique(np.linspace(1, max_power, count, dtype=int)))
-        return tuple((int(power), phase) for power in (0, *nonzero) for phase in (0., -pi/2))
+        if count == max_power:
+            nonzero = range(1, max_power + 1)
+        else:
+            # Here 2 <= count < max_power. The spacing exceeds one, so the
+            # floors increase strictly. Integer division keeps exact grid points.
+            nonzero = (1 + j * (max_power - 1) // (count - 1) for j in range(count))
+        return tuple((power, phase) for power in (0, *nonzero) for phase in (0., -pi/2))
     if options.estimator == "rfe":
         powers = rng.integers(0, options.num_frequencies, size=options.num_samples)
         return tuple((int(power), phase) for power in powers
@@ -529,9 +531,9 @@ def _draw_multiplicities(size, supplied):
 
     For SPE and RFE, method.plan makes one query per distinct
     (power, phase) setting and records how many random draws selected it.
-    Exact readout evaluates the setting once. With counts, the setting is
-    measured with shots times that multiplicity fresh shots and enters as
-    the mean over the received shots (records.QPEQuery states the
+    Exact readout evaluates the setting once. With counts, each measurement
+    requests shots times that multiplicity. The setting enters as the mean
+    over all selected shots received (records.QPEQuery states the
     assumptions of that pooling). Weighting
     each observation by count/total reproduces the empirical distribution of
     the original draws. ``supplied=None`` means one draw per observation.
@@ -662,7 +664,24 @@ def spe(powers, samples, *, tau, grid_size, fourier_degree, filter_beta, overlap
         "sampling and controlled-evolution error are not certified by the crossing.")
 
 
-def rfe(powers, samples, *, tau, num_frequencies, multiplicities=None, mean_window=None):
+def fourier_alias_order(powers, grid_size):
+    """Count equivalent grid positions in the RFE magnitude (see rfe).
+
+    For nonempty support, shifting j by K/d multiplies every term by
+    exp(-2*pi*i*k0/d) if every k equals k0 modulo d and d divides K.
+    The largest such divisor is gcd(K, k-k0 for all k). Removing powers
+    can only preserve or increase the number of equivalent positions.
+    """
+    powers = iter(powers)
+    first = next(powers)
+    order = grid_size
+    for k in powers:
+        order = gcd(order, k - first)
+    return order
+
+
+def rfe(powers, samples, *, tau, num_frequencies, multiplicities=None, mean_window=None,
+        phase_output=None):
     """Return the phase 2*pi*j/K of the largest sampled Fourier coefficient.
 
     Kshirsagar, Katabarwa and Johnson, arXiv:2209.11322v3, Sec. 2. For an
@@ -713,28 +732,85 @@ def rfe(powers, samples, *, tau, num_frequencies, multiplicities=None, mean_wind
     samples = np.asarray(samples, dtype=complex)
     if samples.shape != (len(powers),) or not np.isfinite(samples).all():
         raise ValueError("RFE requires one finite complex sample per drawn power")
-    grid = 2*pi*np.arange(num_frequencies)/num_frequencies
+    indices = np.arange(num_frequencies, dtype=np.int64)
+    grid = 2*pi*indices/num_frequencies
+    # Reduce k*j modulo K before evaluating the exponential. All angles
+    # are then below one turn, even when k and j are near K.
+    roots = np.exp(-1j*grid)
     coefficients = np.zeros(num_frequencies, dtype=complex)
     counts, total = _draw_multiplicities(len(powers), multiplicities)
     signals = {}
     for power, sample, count in zip(powers, samples, counts, strict=True):
-        coefficients += (sample*(count/total)) * np.exp(-1j*power*grid)
+        coefficients += (sample*(count/total)) * roots[(indices*power) % num_frequencies]
         summed, terms, magnitude, weight = signals.get(power, (0j, 0, 0., 0))
         signals[power] = (summed + count*sample, terms + 1, magnitude + count*abs(sample),
                           weight + count)
-    support = sum(not _signal_vanishes(summed, terms, magnitude, mean_window, weight)
-                  for summed, terms, magnitude, weight in signals.values())
+    support = [k for k, (summed, terms, magnitude, weight) in signals.items()
+               if not _signal_vanishes(summed, terms, magnitude, mean_window, weight)]
     scores = np.abs(coefficients)
-    if support <= 1 or np.all(scores == scores[0]):
+    if len(support) <= 1 or np.all(scores == scores[0]):
         return NumericalEstimate(None, None, None, None, None, None,
                                  stop_reason="flat sampled Fourier spectrum; phase unavailable")
-    phase = angle_principal(float(grid[int(np.argmax(scores))]))
+    order = fourier_alias_order(support, num_frequencies)
+    peak = int(np.argmax(scores))
+    # The magnitude is 1-Lipschitz. Each normalized coefficient inherits
+    # at most sqrt(2)*mean_window from the quadratures. For the sum use
+    # gamma_n (see _signal_vanishes) times the weighted mean modulus.
+    # Allow four roundings of a one-turn angle and ten units for the
+    # inputs, weight, unit phasor, complex product and final modulus.
+    # This is a binary64 resolution estimate, not a shot-noise model.
+    from nwqlib._validation import UNIT_ROUNDOFF
+
+    rounding = len(powers)*UNIT_ROUNDOFF
+    scale = sum(magnitude/total for _, _, magnitude, _ in signals.values())
+    resolution = sqrt(2)*(mean_window or 0.) + scale*(
+        rounding/(1 - rounding) + (8*pi + 10)*UNIT_ROUNDOFF)
+    if order > 1:
+        # Each column is one periodic family. The strongest member of
+        # every family competes with the maximum, including mirror peaks.
+        stride = num_frequencies // order
+        maxima = scores.reshape(order, stride).max(axis=0)
+        starts = np.flatnonzero(scores[peak] - maxima <= 2*resolution)
+        if len(starts) > 1 and len(starts)*order <= 8:
+            locations = ", ".join(str(i + m*stride) for m in range(order) for i in starts)
+        else:
+            locations = ", ".join(f"{i} + {stride}*m" for i in starts[:8])
+            locations += f" for m = 0, ..., {order - 1}"
+            if len(starts) > 8:
+                locations += f" (showing 8 of {len(starts)} families)"
+        return NumericalEstimate(None, None, None, None, None, None, stop_reason=(
+            f"aliased sampled Fourier spectrum on {num_frequencies} grid points. "
+            f"Peaks tied at indices {locations}. No unique phase."))
+    tied = np.flatnonzero(scores[peak] - scores <= 2*resolution)
+    if len(tied) == num_frequencies:
+        return NumericalEstimate(None, None, None, None, None, None,
+                                 stop_reason="flat sampled Fourier spectrum within numerical resolution")
+    reason = None
+    if len(tied) > 1:
+        if phase_output is None:
+            phase_output = tau is None
+        # A single off-grid phase can split a peak between neighbors
+        # (arXiv:2209.11322v3, Appendix A). Energies live on a line.
+        # The two sides of the phase cut are far apart in energy.
+        separation = int(tied[1] - tied[0])
+        adjacent = separation in (1, num_frequencies - 1)
+        cut = (num_frequencies + 1) // 2
+        crosses_cut = tied[0] == cut - 1 and tied[1] == cut
+        locations = ", ".join(map(str, tied[:8])) + (", ..." if len(tied) > 8 else "")
+        reason = (f"Fourier peaks at indices {locations} of {num_frequencies} are tied "
+                  f"within numerical resolution (magnitude gap <= {2*resolution:.3g}).")
+        if len(tied) != 2 or not adjacent or (crosses_cut and not phase_output):
+            return NumericalEstimate(None, None, None, None, None, None, stop_reason=(
+                reason + " No unique estimate. Use the measured samples and a target interval to select a peak."))
+        peak = int(tied[0])
+        reason += f" Reporting adjacent grid point {peak}."
+    phase = angle_principal(float(grid[peak]))
     value = phase if tau is None else -phase/tau
     return NumericalEstimate(value, phase, None, None, None,
         "Largest sampled Fourier coefficient. The precision theorem of Kshirsagar, Katabarwa "
         "and Johnson arXiv:2209.11322v3 requires an eigenstate and a sufficient "
         "independent-sample budget. Mixed-spectrum ground identification and "
-        "circuit-synthesis error have separate obligations.")
+        "circuit-synthesis error have separate obligations.", stop_reason=reason)
 
 
 def rwpe_scale(prior_std, step):

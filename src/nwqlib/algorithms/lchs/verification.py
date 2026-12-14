@@ -210,7 +210,7 @@ class LCHSVerification(Record):
 
 def _validate_result(plan, result):
     from .method import LCHS
-    if type(plan) is not Plan or type(plan.method) is not LCHS or type(result) is not LCHSAnalysis:
+    if type(plan) is not Plan or not isinstance(plan.method, LCHS) or type(result) is not LCHSAnalysis:
         raise TypeError("verification requires the actual LCHS Plan and Result")
     if result.plan is not plan:
         raise ValueError("verification requires the Result's original attached Plan")

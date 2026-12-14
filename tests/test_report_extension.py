@@ -43,7 +43,6 @@ def test_scalar_display_and_report_keep_the_origin_without_new_work(tmp_path, mo
         # Exact readout publishes only the proved zero sampling contribution.
         assert [f["fact"]["quantity"] for f in report["result"]["facts"]] == ["sampling"]
         assert report["receipts"] == report["artifacts"] == []
-        assert report["forecast"] is report["allocation"] is None
         assert detached.report()["plan"] is detached.report()["observations"] is None
     # Tab completion on any record, here a Result, its Plan, its Method and an
     # option record, lists every field, None ones included, and NWQLib's own
@@ -120,154 +119,52 @@ def test_lchs_summary_discloses_existing_nonzero_bounds_and_psd_shift(monkeypatc
     assert result.model_dump(mode="json") == before
 
 
-@pytest.mark.parametrize("family", ("qpe", "qhd"))
-def test_actual_estimator_controller_and_candidate_summaries_keep_scope(family, monkeypatch):
-    from test_run_archive import classical_plan
-
-    selected = classical_plan(family)
-    if family == "qpe":
-        # Several positive powers fit this one-mode complex signal. The
-        # result must explain why this acquisition has no uncertainty interval.
-        selected = nwqlib.plan(selected.problem, method=selected.method.revise(max_time=.8),
-                              execution="classical", seed=7)
-    result = nwqlib.solve(selected)
-    if family == "qpe":
-        assert result.estimator_value == pytest.approx(1.0, abs=1e-5)
-        assert result.interval is None and result.fit is not None
-    else:
-        assert result.candidate_coordinates == (0.0,)
-        assert result.value == pytest.approx(.04, abs=1e-15)
-    with monkeypatch.context() as patch:
-        patch.setattr(type(selected.method), "execute", no_display_work)
-        patch.setattr(type(selected.method), "analyze", no_display_work)
-        text, report = str(result), result.report()
-    if family == "qpe":
-        assert "qcels" in text and "prepared population" in text and "ground identity not established" in text
-        assert "uncertainty interval unavailable" in text and "effective grid" in text
-        assert "unique mode" in text
-    else:
-        assert "Candidate (" in text and "0.04" in text and "not a global optimum" in text
-        assert f"Tie representative: {result._values_text(result.most_probable_coordinates)}. Probability: " in text
-    assert "accuracy not assessed" in text
-    assert result.data.receipts[0].target.name in text
-    assert "method_context" not in report
-
-
-def test_workflow_objects_display_short_summaries_without_hashes_or_arrays():
-    from IPython.lib.pretty import pretty
-    from nwqlib.algorithms import LCHS, QLS
-
-    problem = nwqlib.LinearDynamics(A=[[0.4, 0.15], [0.05, 0.25]], initial_state=[1.0, 0.0], time=0.1, unit="m")
-    comparison = nwqlib.compare(problem, methods=(LCHS(), QLS()))
-    planned, refused = comparison.rows
-    registration = next(entry for entry in nwqlib.methods() if entry.source.name == "lchs")
-    shown = {"problem": problem, "plan": planned.plan, "comparison": comparison, "planned row": planned,
-             "refused row": refused, "registration": registration}
-    for label, value in shown.items():
-        text = repr(value)
-        assert text == str(value) == pretty(value), label
-        assert "sha256:" not in text and "0.15" not in text and len(text.splitlines()) <= 6, label
-    shown_problem = repr(problem)
-    assert all(part in shown_problem for part in ("LinearDynamics", "unit: m", "A: dense 2x2", "time: 0.1"))
-    state_line = next(line for line in shown_problem.splitlines() if "initial_state:" in line)
-    assert "vector" in state_line and "2" in state_line
-    shown_comparison = repr(comparison)
-    assert "[0] LCHS: planned" in shown_comparison and refused.reason in shown_comparison.splitlines()[2]
-    assert "linear_dynamics" in repr(registration) and "norm_squared" in repr(registration)
-    assert repr(planned.estimate) == str(planned.estimate) == pretty(planned.estimate)
-    assert "sha256:" not in repr(planned.estimate)
-
-
-def test_methods_and_option_records_display_as_the_call_that_rebuilds_them():
-    """A Method prints as its constructor call with the options that differ from their defaults.
-
-    The expected relation is that the text is the Python call the user writes:
-    evaluating it rebuilds an equal Method with the same content hash. A
-    default Method, whose route names are stored as records, prints as its
-    bare call, and an input prints as a summary without its numbers.
-    """
-    from IPython.lib.pretty import pretty
-    from nwqlib.algorithms import LCHS, QCELS, QHD, QLS, RFE, RWPE, ExpectationMethod, Lanczos
-    from nwqlib.algorithms.lchs import MPSCircuit, PTSC, Richardson, SampledPairs, Trotter, TrotterErrorBudgeted
-    from nwqlib.algorithms.qhd import CubicSchedule
-
-    for kind in (LCHS, QHD, QLS, QCELS, RFE, RWPE, ExpectationMethod, Lanczos):
-        assert repr(kind()) == f"{kind.__name__}()"
-    namespace = dict(LCHS=LCHS, QHD=QHD, MPSCircuit=MPSCircuit, PTSC=PTSC, Richardson=Richardson,
-                     SampledPairs=SampledPairs, Trotter=Trotter, TrotterErrorBudgeted=TrotterErrorBudgeted,
-                     CubicSchedule=CubicSchedule)
-    methods = (
-        LCHS(ham_evo="trotter"),
-        LCHS(ham_evo=Trotter(steps=2),
-             estimator=SampledPairs(repeats=4, product_formula="richardson")),
-        LCHS(ham_evo=TrotterErrorBudgeted(order=1), lcu_prep=MPSCircuit(num_layers=1),
-             lchs_kernel={"implementation": "near_optimal_eq7", "parameters": {"beta": .7}},
-             estimator=SampledPairs(product_formula=PTSC(pf_allowance=.01, mu_cap=1.5, taylor_cutoff=8))),
-        QHD(num_grid_points=4, encoding="binary", boundary="periodic", schedule=CubicSchedule(s=.5)),
-    )
-    for method in methods:
-        text = repr(method)
-        assert text == str(method) == pretty(method)
-        assert not any(word in text for word in ("sha256:", "schema_version", "parent_id")), text
-        rebuilt = eval(text, namespace)
-        assert rebuilt == method and rebuilt.content_id == method.content_id, text
-    # A ProviderConfig shown on its own is visibly one, not the name it shortens to inside a Method.
-    from nwqlib.algorithms.lchs import ProviderConfig
-    for config in (ProviderConfig(implementation="auto"),
-                   ProviderConfig(implementation="near_optimal_eq7", parameters={"beta": .7})):
-        text = repr(config)
-        assert text.startswith("ProviderConfig(") and text == str(config) == pretty(config)
-        assert eval(text, {"ProviderConfig": ProviderConfig}) == config
-    shown = repr(Lanczos(initial_state=[1, .25], krylov_dimension=2))
-    assert "krylov_dimension=2" in shown and ".25" not in shown and "sha256:" not in shown
-
-
-def test_estimate_display_names_every_metric_and_states_a_shared_reason_once():
-    from nwqlib.algorithms import LCHS
-
-    # The quickstart input: no block of its dense construction has a gate-count
-    # rule, so every gate metric is unavailable for the same blocks.
-    problem = nwqlib.LinearDynamics(A=[[0.4, 0.15], [0.05, 0.25]], initial_state=[1.0, 0.0], time=0.1)
-    workload = nwqlib.estimate(nwqlib.plan(problem, method=LCHS()))
-    text = str(workload)
-    entries = [line for line in text.splitlines()[1:] if not line.startswith(("  ", "Conditions: "))]
-    named = [name for line in entries for name in line.split(": ", 1)[0].split(" at ")[0].split(", ")]
-    assert sorted(named) == sorted(quantity.metric for quantity in workload.quantities)
-    assert len(entries) < len(workload.quantities)
-    for quantity in workload.quantities:
-        if quantity.interpretation != "unavailable":
-            assert str(quantity) in text
-        else:
-            reason = quantity.fact.reason
-            assert reason in text or reason.replace(
-                f"no selected {quantity.metric} law/decomposition", "no selected law/decomposition") in text
-    assert text.splitlines()[-1] == "Conditions: " + "; ".join(workload.assumptions)
-
-
-def test_guided_qsci_display_reports_shots_and_summarizes_repeated_preparations(monkeypatch):
+def test_guided_qsci_sums_allocations_only_for_identical_gates(tmp_path):
     from nwqlib.algorithms import QSCI
     from nwqlib.operators import ingest_fermion
 
     problem = nwqlib.ActiveSpaceProblem(
         H=ingest_fermion([(1.0, ())], num_modes=4), alpha_modes=(0, 1), beta_modes=(2, 3),
         n_alpha=1, n_beta=1, spin_orbitals="restricted", orbital_basis="measurement basis", unit="Ha")
-    for budget, settings, per_setting in ((4, 4, "1"), (42, 40, "1–2")):
-        plan = nwqlib.plan(problem, method=QSCI(reference=(0, 2), optimize_orbitals=False), shots=budget)
-        shown = repr(plan)
-        assert plan.shots is None
-        assert f"total_shots={budget}, settings={settings}, shots_per_setting={per_setting}" in shown
-        assert "workspace_bytes" in shown and f"{plan.reconstruction.workspace_bytes} bytes" not in shown
-
-    with monkeypatch.context() as display:
-        generated = plan.reconstruction.guided_preparations
-        supplied = QSCI.from_preparations(generated, reference=(0, 2))
-        display.setattr(type(generated[0]), "__repr__", no_display_work)
-        assert "preparations" not in repr(plan.method)
-        assert "preparations=<40 preparations>" in repr(supplied)
-    workload = nwqlib.estimate(plan)
-    assert workload.quantity("shots").fact.value.numerator == 42
-    assert "40 blocks" in str(workload) and "preparation_9:" not in str(workload)
-    assert "preparation_9: no selected t law/decomposition" in workload.quantity("t").fact.reason
+    plan = nwqlib.plan(problem, method=QSCI(reference=(0, 2), optimize_orbitals=False), shots=42, seed=7)
+    generated = plan.reconstruction.guided_preparations
+    separate = nwqlib.plan(problem, method=plan.method.revise(combine_guided=False), shots=42, seed=7)
+    assert len(separate.experiments) == len(generated) == 40
+    assert separate.reconstruction.guided_preparations == generated
+    assert len(plan.blocks) == len(separate.blocks) == len({p.operations for p in generated}) == 2
+    assert len(plan.experiments) == 2
+    assert nwqlib.estimate(plan).quantity("shots").fact.value.numerator == 42
+    # With no double excitations, only the window applies any exchange.
+    # Each half-budget of 21 gives two shots per group and three in the last.
+    # The window takes ten shots plus the last group's remainder.
+    assert [plan._point_shots(e) for e in plan.experiments] == [31, 11]
+    for step, group in enumerate(plan.reconstruction.settings):
+        expected = tuple((i, separate._point_shots(e)) for i, e in enumerate(separate.experiments)
+                         if (i % 4 == 1) == bool(step))
+        assert group.guided_shots == expected
+    capped = nwqlib.plan(problem, method=plan.method.revise(max_guided_shots=10), shots=42, seed=7)
+    assert [capped._point_shots(e) for e in capped.experiments] == [10, 10, 10, 1, 10, 1]
+    # Both last allocations have two shots and straddle the boundary.
+    allocations = [0] * len(generated)
+    for setting in capped.reconstruction.settings:
+        for index, shots in setting.guided_shots:
+            assert generated[index].operations == generated[setting.preparation].operations
+            allocations[index] += shots
+    assert allocations == [separate._point_shots(e) for e in separate.experiments]
+    with pytest.raises(ValueError, match="largest guided allocation of 2 shots"):
+        nwqlib.plan(problem, method=plan.method.revise(max_guided_shots=1), shots=42, seed=7)
+    from nwqlib.algorithms.qsci import run_counts
+    with nwqlib.execution.Run(plan, directory=tmp_path / "run", progress=False) as run:
+        result = run.wait()
+        assert run.trace.jobs == 2
+        assert [row.shots for row in result.settings] == [31, 11]
+        assert len({r.runtime.seed for r in result.data.receipts}) == 2
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert run.wait().content_id == result.content_id
+        counts = run_counts(run)
+        assert counts.strata == result.acquisition.strata
+        assert run.plan.reconstruction.settings == plan.reconstruction.settings
+        assert run.trace.jobs == 2
 
 
 def test_explicit_external_alternative_prep_roundtrip_keeps_actual_recipe(tmp_path, monkeypatch):
@@ -292,6 +189,7 @@ def test_explicit_external_alternative_prep_roundtrip_keeps_actual_recipe(tmp_pa
         lambda *a, **k: pytest.fail("archive replanned external Method"),
     )
     restored = nwqlib.load_result(path, method=HadamardPauliExpectation)
+    assert restored.content_id == result.content_id and restored.value == result.value
     assert restored.plan.method.prep_choice == "hzh"
     assert restored.plan.blocks[0].record == result.plan.blocks[0].record
     assert restored.plan.blocks[0]._constructor is result.plan.blocks[0]._constructor

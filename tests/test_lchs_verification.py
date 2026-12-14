@@ -606,3 +606,33 @@ def test_refinement_spectral_norm_admits_its_singular_values():
     assert refused["spectral_svd_attempts"] == 0
     value = _spectral_norm(matrix, SimpleNamespace(max_bytes=10**9, max_dense_work=100_000_000), counts())
     assert value == pytest.approx(np.linalg.norm(matrix, 2), rel=1e-12)
+
+
+class _LCHSSubclass(LCHS):
+    """An LCHS subclass that overrides nothing."""
+
+
+def test_an_lchs_subclass_has_the_resources_and_verification_of_lchs(tmp_path):
+    """A subclass that overrides nothing plans the same quantum circuits and verifies its Result as LCHS does.
+
+    The resource breakdown of the quantum Plan and the expm discrepancy of the
+    classical Result, also of the Result reloaded with the subclass, must
+    equal those of LCHS on the same input, because the Plans have the same
+    construction and the Results the same solution vector.
+    """
+    from nwqlib.algorithms.lchs.quantum_resources import resource_breakdown
+    from nwqlib.problems import LinearDynamics
+
+    problem = LinearDynamics(A=[[.4, .15], [.05, .25]], initial_state=[.6, .8], time=.5)
+    breakdown = {cls: resource_breakdown(nwqlib.plan(problem, method=cls(), execution="quantum", seed=7))
+                 for cls in (LCHS, _LCHSSubclass)}
+    assert breakdown[_LCHSSubclass] == breakdown[LCHS]
+    checks = LCHSVerification(reference="expm")
+
+    def discrepancy(result):
+        return result.verify(checks=checks)[1][0].fact.value.value
+
+    expected = discrepancy(nwqlib.solve(problem, method=LCHS(), execution="classical", seed=7, progress=False))
+    result = nwqlib.solve(problem, method=_LCHSSubclass(), execution="classical", seed=7, progress=False)
+    loaded = nwqlib.load_result(result.save(tmp_path / "result"), method=_LCHSSubclass)
+    assert discrepancy(result) == discrepancy(loaded) == expected

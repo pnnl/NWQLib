@@ -10,7 +10,7 @@ The top-level `nwqlib` package exposes the common workflow and search functions,
 
 | Area | What it does | What has been checked |
 | --- | --- | --- |
-| Finite Pauli expectation | Exact readout by group, in which the simulator computes the expectation values without shot sampling (`shots=None`), subject to numerical rounding, or sampled readout without error mitigation that measures the whole register once per qubit-wise commuting group. Binary readout calibration uses parity shots. | Small cases against independently computed scalars and injected test data. Shared calibration covariance stays explicit. |
+| Finite Pauli expectation | Exact readout computes the Pauli expectations without shot sampling, subject to numerical rounding. Sampled readout measures the whole register in one basis per qubit-wise commuting group. A provider can estimate the weighted sum at a requested precision. | Small cases against independently computed scalars and injected test data. The empirical variance uses the joint counts of each group. |
 | Chebyshev Lanczos | Configurable initial state and Krylov dimension, a shared signed-walk Plan, marginals by exact readout or counts, resource totals of the planned construction, an explicit two-stage sensitivity analysis and a classical recurrence. | Small cases against independent algebra, and checks of the Chebyshev chain that was executed. Projected values keep the original target, the smallest eigenvalue, and leave the `ground_identification`, `native_preparation` and `native_simulation` error sources unknown. |
 | LCHS | Time-independent homogeneous and constant-source inhomogeneous workflows. Classical and quantum Methods with explicit verification, finite scalar refinement, coefficient MPS analysis and resource operations. Dense, product-formula and compiled-QSP evolution. | Small dense references, independent product-formula references, agreement of circuits with theory, and the saved scientific examples. |
 | QPE | QCELS (quantum complex exponential least-squares), SPE (statistical phase estimation), RFE (randomized Fourier estimation) and adaptive RWPE (random-walk phase estimation) share one planning and execution workflow, and coherent QPE is separate. Controlled powers of dense unitary or Hermitian matrices and of real `PauliSum` Hamiltonians. | Tiny cases against analytic values, injected data and backend circuits, tracing of each reported scalar to the observations it came from, explicit checks of the nominal eigenvalue cluster, and reopening of saved RWPE runs. Local intervals do not establish a complete accuracy claim. |
@@ -146,7 +146,7 @@ The validation study has four steps:
 
 ### Resource-model calibration
 
-For the selected hardware study, compare the planned resource estimate with transpiled circuits and observed execution costs. Fix the gate set, coupling map, transpiler configuration and versioned hardware assumptions, and include preparation and measurement costs. Keep measured backend costs distinct from portable algorithmic resource formulas. Address [device-fit and run-time forecast gaps](#device-fit-and-run-time-forecasts) when they limit that comparison.
+For the selected hardware study, compare the planned resource estimate with transpiled circuits and observed execution costs. Fix the gate set, coupling map, transpiler configuration and versioned hardware assumptions, and include preparation and measurement costs. Keep measured backend costs distinct from portable algorithmic resource formulas.
 
 ### Scalable LCHS SELECT
 
@@ -194,7 +194,7 @@ For that decision, connect method-specific numerical and statistical analysis to
 - Propagate supported H/S perturbations and overlap-cutoff effects to the selected projected energy, accounting for conditioning. Handle finite-shot covariance and confidence explicitly. Treat trial-space approximation and ground identification as separate questions whose bounds require additional problem-specific assumptions.
 - Add applicable bounds to the existing error evidence of the Result (`facts`) and its saved data. Validate analytically checkable full-basis and partial-basis cases, an excited eigenstate with zero residual, and an ill-conditioned Gram matrix. A generic status change or an unconditional zero error term would not complete this work.
 
-The bounds would be computed in the `FixedGCIM` planning and analysis code and read by the error model and by the projected checks that verification records (`algorithms/_eigen_support.py`, `evidence/error_model.py`, `evidence/verification.py`). ADAPT and Lanczos share the error-model constructor, so a change to it needs a separate check of the code that computes their bounds and of its assumptions. [GCiM diagnostics](algorithms/gcim.md#inspect-numerical-diagnostics-and-error-bounds) remain usable while automatic physical-output bounds are developed.
+The bounds would be computed in the `FixedGCIM` planning and analysis code and read by the error model and by the projected checks that verification records (`algorithms/_eigen_support.py`, `evidence/error_model.py`, `evidence/verification.py`). ADAPT, Lanczos, QFD and QSCI also call `eigen_error_model`. A change to this constructor needs a separate check of the error sources and assumptions of each caller, including QSCI with new measurements and with supplied counts. [GCiM diagnostics](algorithms/gcim.md#inspect-numerical-diagnostics-and-error-bounds) remain usable while automatic physical-output bounds are developed.
 
 ### ADAPT-GCiM stopping beyond the flat counter
 
@@ -366,13 +366,13 @@ Candidates are a lazy or compact static [Program](glossary.md#program), the per-
 
 A Run with the default `settings="first"` keeps every prepared circuit until it closes or calls `release_native`, about 31 to 32 kB per row in the [sampled LCHS measurement](prepared_execution.md#release-prepared-circuits-in-a-long-run). Releasing a circuit after its attempt completes needs a check of what `refresh_preparation` and template binding read from it.
 
-`estimate` holds one entry per setting, about 44 to 47 KB and 0.8 ms per setting in the [QFD measurement](algorithms/qfd.md#circuit-depth-and-planning-limits). A cache limited to definitions referenced more than once, or a single node for settings with the same structure, could reduce it after quantifying the effect on peaks.
+`estimate` visits every setting of a Plan and keeps a result only for a part of the Program that it reaches more than once ([Resource estimate bookkeeping](development/execution.md#resource-estimate-bookkeeping)), so the settings of a QFD Plan add no kept results. The [QFD table](algorithms/qfd.md#memory-and-time-of-the-resource-estimate) of 44 to 47 KB and 0.8 ms per setting describes NWQLib 1.0.4, which kept one result per setting, and the memory and time of the current `estimate` at those sizes have not been measured. A single node for settings with the same structure could shorten the walk over the settings. Proceed when a workload of that size needs `estimate` and its time or memory is measured.
 
 On a backend other than Aer, a reopened Run adds nothing for the circuits it restores ([Run on a backend](prepared_execution.md#memory-of-the-prepared-circuits)), so counting them needs a calibrated formula for what each backend holds for a restored circuit. Proceed when a workload reaches these sizes or a computer runs out of memory on them.
 
 ### Refusals that arrive after avoidable work {#refusals-that-arrive-after-avoidable-work}
 
-A counted preparation without a record still stops an adaptive Method's Run, because `rebuild_preparations` covers `Plan`s with fixed settings ([rebuild an interrupted preparation](run_archives.md#rebuild-an-interrupted-preparation)). An adaptive Method's next setting depends on its data, so rebuilding there needs its own lifecycle design. IonQ and Nexus keep `max_input_bytes` in their saved configuration, so a preparation that this limit refuses fails again when rebuilt, and passing it needs a new Run that repeats earlier jobs. Proceed when a workload on those paths meets this.
+IonQ and Nexus keep `max_input_bytes` in their saved configuration, so a preparation that this limit refuses fails again when rebuilt, and passing it needs a new Run that repeats earlier jobs. Proceed when a workload on those paths meets this.
 
 Two further checks give the correct answer later than they could:
 
@@ -396,16 +396,6 @@ Before expanding a QHD objective, planning computes a nominal expansion-term cou
 
 - **Cost.** A remote preparation can be a compilation that the provider performs and may charge for, so preparing every setting in advance commits that cost for settings that a later cancellation or failure would never submit. The caller needs to see that cost before the request.
 - **Pending preparations.** A remote compilation can remain pending as a `PendingPreparation`, and the Run never repeats a preparation attempt on its own. Preparing every setting therefore needs defined behavior while some settings are still pending, namely what `Prepared.circuits` and `Prepared.setting_names` expose and how a later `submit` or a reopened Run advances the pending compilations without a second attempt and without submitting a setting from `prepare`.
-
-### Device fit and run-time forecasts
-
-[Check device fit and run time](profiles.md) answers only in part whether a Plan fits a declared device and how long it may take. Three gaps remain:
-
-- The built-in `AER_STATEVECTOR_TARGET` declares its `readouts` but not its `artifacts`, `instructions` or `program_nodes` (`Program` steps), so its capability check is `unknown` until the user declares them with `AER_STATEVECTOR_TARGET.revise(...)` ([Assess a plan against a device](profiles.md#assess-a-plan-against-a-device)).
-- A finite time model needs an exact logical operation count. A Plan whose operation count is unavailable, such as the QLS example of [Estimate resources](resources.md), gets an unavailable time prediction ([Finite time models](profiles.md#finite-time-models)).
-- A residual between a forecast and a measured Aer time needs the forecast's runtime and compiler to equal those in the preparation record. The Aer adapter builds these sources internally and NWQLib exports no constant for them, so a user copies them from `run.data.receipts[0]` ([Compare forecasts with measured times](profiles.md#original-forecasts-and-observed-telemetry)).
-
-Closing these gaps needs built-in targets that declare what Aer supports, logical operation counts for the Plans that lack them, and public runtime and compiler sources for Aer.
 
 ## Possible extensions
 

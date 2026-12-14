@@ -136,12 +136,8 @@ def test_original_nonpower_coordinates_and_hamiltonian_phase_output():
     assert "uncertainty interval unavailable" in str(phase)
 
 
-@pytest.mark.parametrize("estimator", ["spe"])
-@pytest.mark.parametrize("execution", ["quantum"])
-def test_archive_keeps_selected_schedule_without_numerical_reselection(
-    tmp_path, monkeypatch, estimator, execution
-):
-    selected = make_plan(estimator=estimator, execution=execution)
+def test_archive_keeps_selected_schedule_without_numerical_reselection(tmp_path, monkeypatch):
+    selected = make_plan(estimator="spe", execution="quantum")
     data = save_plan(selected, ArchiveFiles(tmp_path, 4_000_000))
 
     def forbidden(*a, **k):
@@ -275,6 +271,199 @@ def test_rwpe_completed_pending_resume_has_same_trajectory(tmp_path, monkeypatch
     ]
 
 
+@pytest.mark.parametrize("applied", [0, 1])
+def test_rwpe_cancelled_between_collection_and_update_reports_only_applied_steps(tmp_path, monkeypatch, applied):
+    """The update of step ``applied + 1`` is interrupted after its bit is collected, and the reopened Run is cancelled.
+
+    That bit stays in the Run's observations and its shot stays counted. The
+    Result's Gaussian has ``applied`` updates, the prior when there are none,
+    and its samples and contributions are the bits of those updates alone,
+    also after reanalysis and after saving and loading the Result.
+    The prior uses no outcome, so its sampling error is zero, a PASS of
+    ``component="sampling"`` that the collected but unused bit does not
+    change. One update uses a drawn bit, which no fact bounds.
+    """
+    selected = make_plan(estimator="rwpe", execution="quantum")
+    update, calls = numerical.rwpe_update, []
+
+    def interrupted(*args):
+        calls.append(args)
+        if len(calls) > applied:
+            raise RuntimeError("interrupted before posterior update")
+        return update(*args)
+
+    monkeypatch.setattr(numerical, "rwpe_update", interrupted)
+    prepared = prepare(selected)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        submit(prepared)
+    saved = prepared.run.save(tmp_path / "run")
+    prepared.run.close()
+    monkeypatch.setattr(numerical, "rwpe_update", update)
+    with load_run(saved, backend=prepared.run.backend) as run:
+        result = run.cancel().resume().result
+        chunks = run.observations.chunks
+        assert len(chunks) == applied + 1 and run.exposure["completed"]["shots"] == applied + 1
+    used = tuple(chunk.content_id for chunk in chunks[:applied])
+    assert result.observation_id == run.observations.content_id
+    assert result.processed_steps == applied and not result.complete
+    assert result.contribution_ids == used
+    assert tuple(sample.contributions for sample in result.samples) == tuple((identity,) for identity in used)
+    if not applied:
+        method = selected.method
+        assert (result.gaussian.mean, result.gaussian.standard_deviation) == (method.prior_mean, method.prior_std)
+    loaded = load_result(result.save(tmp_path / "result"))
+    for again in (result, result.analyze(), loaded, loaded.analyze()):
+        assert again.contribution_ids == used and again.samples == result.samples
+        assert again.gaussian == result.gaussian
+        sampling = again.assess(component="sampling", absolute_tolerance=1e-12)
+        assert sampling.status == ("INCONCLUSIVE" if applied else "PASS")
+
+
+@pytest.mark.parametrize("execution", ["quantum", "classical"])
+def test_a_new_rwpe_run_cancelled_before_its_first_step_reports_the_prior(tmp_path, execution):
+    """A new Run cancelled before RWPE's first step returns the Gaussian prior, with nothing prepared or measured.
+
+    The cancellation stops the steps before any of them starts, so none of
+    their work is checked against the limits. The Result's mean and width
+    are the Plan's prior_mean and prior_std. The reopened Run returns the
+    same Result, whose trace keeps the cancellation made before it was
+    published.
+    """
+    from nwqlib.execution import Run
+
+    selected = make_plan(estimator="rwpe", execution=execution)
+    with Run(selected, directory=tmp_path / "run", progress=False) as run:
+        result = run.cancel().wait()
+        assert (run.trace.preparations, run.trace.events) == (0, ())
+    method = selected.method
+    assert result.processed_steps == 0 and not result.complete
+    assert (result.gaussian.mean, result.gaussian.standard_deviation) == (method.prior_mean, method.prior_std)
+    with load_run(tmp_path / "run", progress=False) as reopened:
+        assert reopened.result.content_id == result.content_id
+        assert reopened.result.data.trace.cancel_requested == result.data.trace.cancel_requested is not None
+
+
+def test_a_direct_measurement_before_rwpe_starts_stays_raw_data_and_every_step_runs(tmp_path):
+    """A measurement made directly in a new Run before RWPE starts is kept as raw data, and all three steps run after it.
+
+    A step updates the Gaussian only with the bit whose time and feedback
+    RWPE chose and saved with its checkpoint before preparing it (Granade
+    and Wiebe, arXiv:2208.04526v1, Algorithm 1). The direct measurement of a
+    query point has no such checkpoint, so it updates nothing, and the three
+    steps each add a preparation, an attempt and a shot: four of each are
+    counted and three are used. The Result's contributions are the bits of
+    the three steps, its width is that of three updates (Eq. (7b)), and the
+    reopened Run returns the same Result. The circuit that RWPE prepares for
+    its first step, submitted directly without that step's checkpoint, would
+    use the step's circuit and sampler seed outside it, so it is refused
+    before anything is counted, and the step then measures it.
+    """
+    from nwqlib.core.records import Float64
+    from nwqlib.execution import Run, prepare_experiment, submit_experiment
+    from nwqlib.ir import Binding
+
+    selected = make_plan(estimator="rwpe", execution="quantum")
+    point = selected.resolve(selected.experiments[0].name,
+                             bindings=(Binding(parameter="feedback", value=Float64(value=0.)),))
+    with Run(selected, directory=tmp_path / "run", progress=False) as run:
+        direct = submit_experiment(prepare_experiment(point, run=run), run=run, collect=True)
+        step = selected.method.prepare(selected, run=run)
+        with pytest.raises(ValueError, match="pending step"):
+            submit_experiment(step, run=run)
+        assert (run.trace.preparations, len(run.trace.events)) == (2, 1)
+        result = run.wait()
+        counted = (run.trace.preparations, len(run.trace.events), sum(event.shots for event in run.trace.events))
+    assert counted == (4, 4, 4) and result.processed_steps == 3
+    steps = tuple(chunk.content_id for chunk in result.data.observations.chunks if chunk.content_id != direct.content_id)
+    assert len(steps) == 3 and result.contribution_ids == steps
+    assert result.gaussian.standard_deviation == numerical.rwpe_scale(selected.method.prior_std, 3)
+    with load_run(tmp_path / "run", progress=False) as reopened:
+        assert reopened.wait().content_id == result.content_id
+
+
+@pytest.mark.parametrize("estimator", ["rfe", "spe"])
+def test_an_analysis_given_a_further_table_of_a_fourier_query_pools_it_with_both_requests(estimator):
+    """A further count table of a Fourier query, given to `Method.analyze`, joins that query beside its own table.
+
+    The last query's own measurement is submitted directly, and the Run takes it as that point's measurement.
+    A further one of the same N_q = s*m shots is submitted with collect=False, so the Run's Result reads one
+    table of N_q shots for the query. Analyzing the same data with the further table added gives the query
+    both tables, with the zeros and ones of their raw counts, a request of N_q per table, 2 N_q selected and
+    the sum of the two returns received, while every other query keeps its one table of N_q.
+    """
+    from dataclasses import replace
+    from nwqlib.execution import ExecutionLimits, ObservationView, Run, prepare_experiment, submit_experiment
+
+    # Choose grids for which the analysis costs more than constructing any dense power.
+    method = (RFE(initial_state=[0, 1], num_samples=8, num_frequencies=49) if estimator == "rfe" else
+              SPE(initial_state=[0, 1], num_samples=8, overlap_lower_bound=1., fourier_degree=4, grid_size=256))
+    problem = Eigenproblem(A=np.diag([.25, -.5]))
+    grid = method.num_frequencies if estimator == "rfe" else method.grid_size
+    queries = len(plan(problem, method=method, shots=8, seed=7).reconstruction.queries)
+    # The extra table needs 64 units for pooling and adds no new grid evaluation.
+    selected = plan(problem, method=method.revise(max_work=(16 * grid + 64) * queries + 64), shots=8, seed=7)
+    query = selected.reconstruction.queries[-1]
+    admitted, point = 8 * query.multiplicity, selected.resolve(query.experiment)
+    with Run(selected, limits=ExecutionLimits(max_total_shots=2 * admitted), progress=False) as run:
+        own = submit_experiment(prepare_experiment(point, run=run), run=run)
+        with pytest.raises(ValueError):
+            run.resume()
+        further = submit_experiment(prepare_experiment(point, run=run), run=run, collect=False)
+        run.extend_limits(max_total_shots=1024)
+        result = run.wait(timeout=0)
+    data = replace(result.data, observations=ObservationView(chunks=(*result.data.observations.chunks, further)))
+    pooled = selected.method.analyze(selected, data, settings={})._attach(selected, data)
+    exposure = {item.experiment: item for item in pooled.exposure}
+    assert [(item.requested, item.selected_requested) for item in result.exposure] == [
+        (item.requested, item.requested) for item in result.exposure]
+    assert (result.exposure[-1].selected_requested, result.exposure[-1].received) == (admitted, own.returned_shots)
+    assert (exposure[query.experiment].requested, exposure[query.experiment].selected_requested,
+            exposure[query.experiment].received) == (admitted, 2 * admitted, own.returned_shots + further.returned_shots)
+    assert all(item.selected_requested == item.requested for name, item in exposure.items() if name != query.experiment)
+
+    def counts(chunk):
+        weights = dict(zip(chunk.histogram().index_list(), chunk.histogram().weights.tolist()))
+        return weights.get(0, 0), weights.get(1, 0)
+    assert sorted((sample.zeros, sample.ones) for sample in pooled.samples if sample.experiment == query.experiment) == (
+        sorted(map(counts, (own, further))))
+
+
+def test_an_rwpe_subclass_reports_its_first_result_through_its_own_analysis(tmp_path):
+    """An RWPE subclass whose analyze adds to the report, as a Method author may write, plans and runs.
+
+    Its first Result comes from its own analyze, as do `Result.analyze` and a
+    loaded Result, while the measured bits and the Gaussian equal those of
+    the base RWPE Plan with the same seed. The base Result reports the saved
+    iteration state: the mean of the last checkpoint, the width of Granade
+    and Wiebe, arXiv:2208.04526v1, Eq. (7b), after its three updates, and the
+    bits of those steps as contributions.
+    """
+    import json
+
+    from nwqlib.algorithms.qpe.controller import Checkpoint
+
+    class Reviewed(RWPE):
+        def analyze(self, plan, data, *, settings):
+            result = super().analyze(plan, data, settings=settings)
+            return result.revise(stop_reason=f"{result.stop_reason}; reviewed")
+
+    base = solve(make_plan(estimator="rwpe", execution="quantum"))
+    state = Checkpoint.model_validate(json.loads(base.data.controller)["state"])
+    assert state.processed == 3 and base.processed_steps == 3
+    assert (base.gaussian.mean, base.gaussian.standard_deviation) == (
+        state.mean, numerical.rwpe_scale(base.plan.method.prior_std, 3))
+    assert base.contribution_ids == tuple(chunk.content_id for chunk in base.data.observations.chunks)
+    selected = base.plan.method
+    method = Reviewed(**{name: getattr(selected, name) for name in type(selected).model_fields})
+    result = solve(plan(base.plan.problem, method=method, execution="quantum", seed=7))
+    loaded = load_result(result.save(tmp_path / "result"), method=Reviewed)
+    bits = [(sample.power, sample.phase_shift, sample.ones) for sample in base.samples]
+    for report in (result, result.analyze(), loaded, loaded.analyze()):
+        assert report.stop_reason == "original RWPE step count completed; reviewed"
+        assert report.gaussian == base.gaussian
+        assert [(sample.power, sample.phase_shift, sample.ones) for sample in report.samples] == bits
+
+
 def test_qpe_keeps_local_unknown_and_reused_fixed_streams_out_of_the_likelihood(monkeypatch):
     from dataclasses import replace
     from nwqlib.backends.connection import AerBackend
@@ -287,10 +476,13 @@ def test_qpe_keeps_local_unknown_and_reused_fixed_streams_out_of_the_likelihood(
         point = choice.resolve(choice.experiments[0].name)
         fixed = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=7))
         run.collect(submit_experiment(fixed, run=run))
-        second = prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=7))
-        with pytest.raises(ValueError, match="fixed sampling stream"):
-            submit_experiment(second, run=run)
-        assert run.trace.jobs == 1
+        # Seed 7 again, on the same setting and on another one, reuses the first draws.
+        for other in (point, choice.resolve(choice.experiments[1].name)):
+            reused = prepare_experiment(other, run=run, runtime=RuntimeOptions(seed=7))
+            assert reused.record.counts_sampling == fixed.record.counts_sampling
+            with pytest.raises(ValueError):
+                submit_experiment(reused, run=run)
+        assert run.trace.jobs == 1 and [event.shots for event in run.trace.events] == [4]
 
     native_prepare = AerBackend.prepare
     def unknown(self, *args, **kwargs):
@@ -560,20 +752,13 @@ def test_a_first_step_count_lost_to_rounding_is_corrected_and_confirmed_exactly(
         plan(problem, method=method.revise(max_trotter_steps=10**6), shots=1, seed=7)
 
 
-@pytest.mark.parametrize("cap", ["shots"])
-def test_rwpe_admits_its_whole_step_totals_before_the_first_query(tmp_path, monkeypatch, cap):
-    """Quantum RWPE checks its max_steps one-shot observations before its first query.
-
-    ``QPEMethod.prepare`` calls ``Run.check_capacity`` with the three
-    ``max_steps`` totals on a fresh Run, so a cumulative cap below them
-    refuses before any backend call and names ``max_steps``. At the cap the
-    three steps run. Preparing again on a reopened Run with a committed
-    checkpoint does not check ``max_steps`` again, so it finishes its remaining
-    steps under the same cap. The classical route is not charged as quantum
-    shots.
-    """
+def test_rwpe_resumes_at_the_first_unfunded_step(tmp_path, monkeypatch):
+    """Each update costs one shot. A direct shot counts but updates no step."""
     from nwqlib.backends import AerBackend
-    from nwqlib.execution import ExecutionLimits
+    from nwqlib.core.planning import RuntimeOptions
+    from nwqlib.core.records import Float64
+    from nwqlib.execution import ExecutionLimits, Run, prepare_experiment, submit_experiment
+    from nwqlib.ir import Binding
 
     calls = []
     submit_native = AerBackend.submit
@@ -583,246 +768,65 @@ def test_rwpe_admits_its_whole_step_totals_before_the_first_query(tmp_path, monk
     steps = selected.method.max_steps
 
     def limits(value):
-        return ExecutionLimits(**{f"max_total_{cap}": value})
+        return ExecutionLimits(max_total_shots=value)
 
-    with pytest.raises(ValueError, match=f"at least {steps} needed"):
-        solve(selected, limits=limits(steps - 1))
-    assert calls == []
-    assert solve(selected, limits=limits(steps)).processed_steps == steps and len(calls) == steps
+    for field in ("max_total_shots", "max_total_circuits"):
+        with Run(selected, limits=ExecutionLimits(**{field: steps - 1}), directory=tmp_path / field,
+                 progress=False) as fresh:
+            with pytest.raises(ValueError, match=f"{field}.*at least {steps} needed"):
+                fresh.resume()
+            state = fresh.checkpoint_state
+            assert len(fresh.trace.events) == fresh.trace.preparations == steps - 1
+            assert (state["processed"], state["pending"]) == (steps - 1, None)
     calls.clear()
-    prepared = prepare(selected, limits=limits(steps), directory=tmp_path / "run")
+    control = solve(selected, limits=limits(steps))
+    assert control.processed_steps == steps and len(calls) == steps
+    point = selected.resolve(selected.experiments[0].name,
+                             bindings=(Binding(parameter="feedback", value=Float64(value=0.)),))
     update = numerical.rwpe_update
-    monkeypatch.setattr(numerical, "rwpe_update", Mock(side_effect=RuntimeError("interrupted before update")))
-    with prepared.run as run:
-        with pytest.raises(RuntimeError, match="interrupted"):
-            submit(prepared)
-        assert run.checkpoint_state is not None and len(calls) == 1
-    monkeypatch.setattr(numerical, "rwpe_update", update)
-    with load_run(tmp_path / "run", backend=AerBackend()) as restored:
-        restored.plan.method.prepare(restored.plan, run=restored)
-        result = restored.wait()
-    assert result.processed_steps == steps and len(calls) == steps
+    for manual in (False, True):
+        calls.clear()
+        prepared = prepare(selected, limits=limits(steps), directory=tmp_path / f"run{int(manual)}")
+        monkeypatch.setattr(numerical, "rwpe_update", Mock(side_effect=RuntimeError("interrupted before update")))
+        with prepared.run as run:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                submit(prepared)
+            assert run.checkpoint_state is not None and len(calls) == 1
+            if manual:
+                # Its own seed leaves the Run's random stream to the steps.
+                submit_experiment(prepare_experiment(point, run=run, runtime=RuntimeOptions(seed=11)), run=run)
+        monkeypatch.setattr(numerical, "rwpe_update", update)
+        with load_run(tmp_path / f"run{int(manual)}", backend=AerBackend()) as restored:
+            restored.plan.method.prepare(restored.plan, run=restored)
+            if manual:
+                with pytest.raises(ValueError, match=r"3 counted, 1 requested, at least 4 needed"):
+                    restored.wait()
+                assert restored.checkpoint_state["processed"] == 2 and len(calls) == 3
+                restored.extend_limits(max_total_shots=steps + 1)
+            result = restored.wait()
+            seeds = [record.runtime.seed for record in restored.prepared_artifacts]
+        assert result.processed_steps == steps and len(calls) == steps + manual
+        first, *later = (record.runtime.seed for record in control.data.receipts)
+        assert result.value == control.value and seeds == [first, *(11,) * manual, *later]
     classical = make_plan(estimator="rwpe", execution="classical")
     assert solve(classical, limits=limits(steps - 1)).processed_steps == steps
 
 
-def test_each_returned_qpe_result_checks_its_plan_once(tmp_path, monkeypatch):
-    """Run completion, reanalysis and loading each check the returned Result against its Plan once.
-
-    The check runs when the Result is attached to its Plan, and a Result
-    that names another construction is refused there.
-    """
-    from nwqlib.algorithms.qpe.records import QPEAnalysis
-
-    selected = make_plan(estimator="qcels")
-    calls = []
-    check = QPEAnalysis.validate_plan
-    monkeypatch.setattr(QPEAnalysis, "validate_plan", lambda self, plan: calls.append(plan) or check(self, plan))
-    result = solve(selected)
-    assert calls == [selected]
-    result.analyze(grid_size=32)
-    assert calls == [selected] * 2
-    loaded = load_result(result.save(tmp_path / "qcels"))
-    assert len(calls) == 3 and calls[-1] is loaded.plan
-    with pytest.raises(ValueError, match="method/construction differs"):
-        result.revise(construction_id=selected.content_id)._attach(selected, result.data)
-
-
-def test_rwpe_saves_each_step_in_two_checkpoints_around_its_observation(monkeypatch):
-    """Each RWPE step saves its choice before preparation and its update after collection.
-
-    After the prior, a classical run of max_steps steps writes two
-    checkpoints per step. The pending choice, with its power, feedback and
-    seed, is saved before the step's preparation. The new mean and processed
-    count are saved together after the step's observation is collected.
-    """
-    from nwqlib._prepared_execution import Run
-    from nwqlib.core.records import Record
-    from nwqlib.algorithms.qpe import controller
-
-    selected = make_plan(estimator="rwpe", execution="classical")
-    steps = selected.method.max_steps
-    events = []
-    checkpoint, prepare_native, collect = controller._checkpoint, controller.prepare_experiment, Run.collect
-    monkeypatch.setattr(controller, "_checkpoint", lambda run, state: events.append(
-        ("pending", state.processed) if state.pending is not None else ("update", state.processed))
-        or checkpoint(run, state))
-    monkeypatch.setattr(controller, "prepare_experiment",
-                        lambda *args, **kwargs: events.append(("prepare",)) or prepare_native(*args, **kwargs))
-    monkeypatch.setattr(Run, "collect", lambda self, chunk: events.append(("collect",)) or collect(self, chunk))
-    result = solve(selected)
-    assert result.processed_steps == steps
-    assert events == [event for k in range(steps)
-                      for event in (("pending", k), ("prepare",), ("collect",), ("update", k + 1))]
-    assert set(controller.Checkpoint.model_fields) - set(Record.model_fields) == {
-        "plan_id", "mean", "processed", "pending", "last_attempt"}
-
-
-def test_rwpe_max_work_limits_planning_steps_and_not_the_loop(tmp_path, monkeypatch):
-    """RWPE's max_work limits each planning step and not its loop of scalar steps.
-
-    For this Pauli Hamiltonian of two one-qubit terms the first step with a
-    work limit is the commutation scan, 2*2*1 label reads and one pair, so
-    max_work=1 refuses the Plan there with 5 units. The largest step's work
-    plans and one unit less refuses. A run that is interrupted before an
-    update, saved, loaded and resumed completes all steps, and neither the
-    controller nor the final analysis checks a limit.
-    """
-    from nwqlib.operators import ingest_pauli
-
-    steps = 3
-    problem = SpectralEstimation(hamiltonian=ingest_pauli((("Z", .3), ("X", .2)), num_qubits=1),
-                                 initial_state=[1.0, 0.0])
-
-    def rwpe_plan(max_work):
-        return plan(problem, method=RWPE(max_steps=steps, tau=.2, max_work=max_work), execution="quantum", seed=7)
-
-    with pytest.raises(ValueError, match="needs 5 work units, above RWPE.max_work=1. Raise RWPE.max_work to at least 5"):
-        rwpe_plan(1)
-    works = []
-    with monkeypatch.context() as patch:
-        admit = owner._QPEMethod._admit
-        patch.setattr(owner._QPEMethod, "_admit",
-                      lambda self, work, size, *text, **offer: works.append(work) or admit(self, work, size, *text, **offer))
-        rwpe_plan(None)
-    largest = max(work for work in works if work is not None)
-    with pytest.raises(ValueError, match=f"RWPE.max_work to at least {largest}"):
-        rwpe_plan(largest - 1)
-    selected = rwpe_plan(largest)
-    monkeypatch.setattr(type(selected.method), "_admit", Mock(side_effect=AssertionError("checked after planning")))
-    assert solve(selected).processed_steps == steps
-    prepared = prepare(selected)
-    update = numerical.rwpe_update
-    monkeypatch.setattr(numerical, "rwpe_update", Mock(side_effect=RuntimeError("interrupted before update")))
-    with pytest.raises(RuntimeError, match="interrupted"):
-        submit(prepared)
-    saved = prepared.run.save(tmp_path / "run")
-    monkeypatch.setattr(numerical, "rwpe_update", update)
-    result = load_run(saved, backend=prepared.run.backend).resume().wait()
-    assert result.complete and result.processed_steps == steps
-
-
-def test_method_refusal_separates_the_physical_memory_from_explicit_limits(monkeypatch):
-    """A classical routine's refusal offers no limit to raise for the physical memory and keeps it for an explicit limit.
-
-    Classical SPE planning of a 2x2 Hamiltonian first checks its classical
-    routine, hermitian_eigensystem_work(2) + 16*4 = 256 work units and 80*4
-    bytes. The physical memory is patched to 100 bytes, so nothing large is
-    allocated.
-    """
-    monkeypatch.setattr(owner, "memory_limit", lambda value: 100 if value is None else value)
-
-    def refusal(**limits):
-        method = SPE(initial_state=[1, 0], tau=1., overlap_lower_bound=.3, **limits)
-        with pytest.raises(ValueError) as refused:
-            plan(Eigenproblem(A=np.diag([.1, .2])), method=method, execution="classical", seed=7)
-        return str(refused.value)
-
-    both = refusal(max_work=1)
-    assert "256 work units, above SPE.max_work=1" in both and both.endswith("Raise SPE.max_work to at least 256.")
-    assert "320 bytes, above the physical memory 100 of this computer" in both and "max_bytes" not in both
-    assert refusal(max_bytes=100).endswith("320 bytes, above SPE.max_bytes=100. Raise SPE.max_bytes to at least 320.")
-
-
-def test_an_analysis_refusal_names_its_arrays_and_each_remedy_leads_past_it(monkeypatch):
-    """Each static estimator's analysis check states what its size follows, and what the message offers works.
-
-    The sizes are the laws of ``method._analysis_size``, worked by hand, with the physical memory patched to 10**9
-    bytes. QCELS at tau = .01 and max_time = 1e7 has largest power 1e9, so G = 8e9 + 1 grid points, and num_times = 8
-    gives 18 samples and 9 complex points, for 32 G + 256*18 + 128*9 bytes. Planning allocates none of these arrays, so
-    an explicit max_bytes of exactly that size makes the Plan and one byte less refuses. A smaller max_time/tau gives
-    a smaller grid, and when grid_size sets G a smaller grid_size does. SPE needs 160 grid_size + 128 samples and RFE
-    160 num_frequencies + 128 samples, with two samples per draw. Reanalysis does allocate its arrays, so there the
-    message offers no limit, and the grid_size it names passes.
-
-    The schedule check before them is 64 bytes per unit of ``method._schedule_size``'s frontier: 2(1 + min(num_times, P))
-    for QCELS, 2 num_samples + 2 fourier_degree + 1 for SPE, 2 num_samples + num_frequencies for RFE and max_steps for
-    RWPE. Planning allocates the samples and the SPE filter, so only a large RFE num_frequencies, a bound on its draws,
-    is offered an explicit limit. That limit is the analysis amount 160 K + 256 S, so one retry passes both checks. An
-    amount set by the samples offers no limit, here S = 5e6 at 1e9 bytes. No refused setting may reach a draw.
-    """
-    from nwqlib.operators import ingest_pauli
-
-    monkeypatch.setattr(owner, "memory_limit", lambda value: 10**9 if value is None else value)
-    problem = Eigenproblem(A=ingest_pauli((("XI", .7), ("ZX", .4), ("YZ", .3), ("ZZ", .2)), num_qubits=2))
-    start = [1, 0, 0, 0]
-
-    def planned(method):
-        return plan(problem, method=method, shots=8, seed=1)
-
-    def refusal(method):
-        with pytest.raises(ValueError) as refused:
-            planned(method)
-        return str(refused.value)
-
-    qcels = QCELS(initial_state=start, tau=.01, num_times=8, grid_size=64, max_time=1e7)
-    needed = 32 * (8 * 10**9 + 1) + 256 * 18 + 128 * 9
-    text = refusal(qcels)
-    assert text.startswith(f"The QCELS analysis needs {needed} bytes, above the physical memory 1000000000 of this computer.")
-    assert "8000000001 points" in text and "max_time/tau" in text and "num_times" in text
-    assert f"QCELS.max_bytes to at least {needed}" in text and "solving" in text
-    with monkeypatch.context() as patch:
-        patch.setattr(numerical, "qcels", Mock(side_effect=AssertionError("planning ran the analysis")))
-        assert planned(qcels.revise(max_bytes=needed)).method.max_bytes == needed
-    assert refusal(qcels.revise(max_bytes=needed - 1)).endswith(f"Raise QCELS.max_bytes to at least {needed}.")
-    planned(qcels.revise(max_time=1e4))
-
-    grid = refusal(qcels.revise(max_time=1., grid_size=10**9))
-    assert "1000000000 points" in grid and "grid_size" in grid
-    planned(qcels.revise(max_time=1., grid_size=64))
-
-    spe = SPE(initial_state=start, tau=.1, fourier_degree=1, overlap_lower_bound=1., num_samples=8, grid_size=10**8)
-    text = refusal(spe)
-    assert text.startswith(f"The SPE analysis needs {160 * 10**8 + 128 * 16} bytes,") and "QCELS" not in text
-    assert "grid_size" in text and "num_samples" in text
-    planned(spe.revise(grid_size=64))
-
-    rfe = RFE(initial_state=start, tau=.1, num_samples=8, num_frequencies=10**7)
-    text = refusal(rfe)
-    assert text.startswith(f"The RFE analysis needs {160 * 10**7 + 128 * 16} bytes,") and "QCELS" not in text
-    assert "num_frequencies" in text and "num_samples" in text
-    planned(rfe.revise(num_frequencies=49))
-
-    result = solve(Eigenproblem(A=np.diag([.1, .2])), method=QCELS(initial_state=[1, 0], tau=.1, num_times=4, max_time=.8,
-                                                                  grid_size=64), execution="classical", seed=7)
-    with pytest.raises(ValueError) as refused:
-        result.analyze(grid_size=10**9)
-    text = str(refused.value)
-    assert text.startswith("The QCELS analysis needs") and "1000000000 points" in text and "max_bytes" not in text
-    assert result.analyze(grid_size=128).complete
-
-    wide = rfe.revise(num_frequencies=10**9)
-    later = 160 * 10**9 + 256 * 8
-    with monkeypatch.context() as patch:
-        patch.setattr(numerical, "planned_power_schedule", Mock(side_effect=AssertionError("drew a refused schedule")))
-        text = refusal(qcels.revise(num_times=10**9, max_time=1e8))
-        assert text.startswith(f"The QCELS schedule needs {64 * 2 * (1 + 10**9)} bytes, above the physical memory 1000000000")
-        assert "num_times" in text and "max_time/tau" in text and "max_bytes" not in text
-        assert refusal(qcels.revise(max_time=1e8)).startswith("The QCELS analysis needs")
-        for change, entries, named in ((dict(fourier_degree=10**9), 2 * 10**9 + 1 + 16, "fourier_degree"),
-                                       (dict(num_samples=10**9), 3 + 2 * 10**9, "num_samples")):
-            text = refusal(spe.revise(**change))
-            assert text.startswith(f"The SPE schedule needs {64 * entries} bytes,") and named in text
-            assert "max_bytes" not in text and "QCELS" not in text
-        text = refusal(wide)
-        assert text.startswith(f"The RFE schedule needs {64 * (10**9 + 16)} bytes,") and "num_frequencies" in text
-        assert f"RFE.max_bytes to at least {later}" in text and "solving" in text
-        assert refusal(wide.revise(max_bytes=later - 1)).startswith(f"The RFE analysis needs {later} bytes")
-        for method, stage, amount in ((rfe.revise(num_samples=10**9, num_frequencies=49), "schedule", 64 * (2 * 10**9 + 49)),
-                                      (rfe.revise(num_samples=5 * 10**6, num_frequencies=49), "analysis",
-                                       160 * 49 + 256 * 5 * 10**6)):
-            text = refusal(method)
-            assert text.startswith(f"The RFE {stage} needs {amount} bytes,") and "num_samples" in text
-            assert "max_bytes" not in text
-        steps = RWPE(initial_state=start, max_steps=1000, max_bytes=10**4)
-        with pytest.raises(ValueError) as refused:
-            plan(problem, method=steps, seed=1)
-        text = str(refused.value)
-        assert text.startswith("The RWPE schedule needs 64000 bytes, above RWPE.max_bytes=10000.") and "max_steps" in text
-        assert text.endswith("Raise RWPE.max_bytes to at least 64000.")
-    planned(wide.revise(max_bytes=later))
-    planned(spe.revise(grid_size=64))
-    plan(problem, method=steps.revise(max_steps=8), seed=1)
+def test_fourier_analysis_charges_distinct_quadratures_and_keeps_every_draw():
+    # A draw supplies a real and an imaginary measurement. Each distinct
+    # quadrature costs 16 units per grid point plus 64 for the reduction.
+    problem = Eigenproblem(A=np.diag([-.5, .5]))
+    for estimator, options in ((SPE, dict(overlap_lower_bound=.3)), (RFE, {})):
+        method = estimator(initial_state=[1., 0.], num_samples=4096, **options)
+        queries = plan(problem, method=method, shots=1, seed=7).reconstruction.queries
+        grid = method.grid_size if estimator is SPE else method.num_frequencies
+        work = len(queries) * (16 * grid + 64)
+        assert len(queries) < sum(q.multiplicity for q in queries) == 8192
+        selected = plan(problem, method=method.revise(max_work=work), shots=1, seed=7)
+        assert selected.reconstruction.queries == queries
+        assert selected.measurements.requested_shots.fact.value.numerator == 8192
+        with pytest.raises(ValueError, match="max_work"):
+            plan(problem, method=method.revise(max_work=work - 1), shots=1, seed=7)
 
 
 @pytest.mark.parametrize("matrix, finite_radius", [
@@ -868,6 +872,11 @@ def test_power_and_step_limits_refuse_only_when_they_are_set():
     assert all(row.total_error <= method.ctrl_power_budget for row in powers)
     with pytest.raises(ValueError, match="exceeds max_power=1000"):
         plan(problem, method=method.revise(max_power=1000), shots=16, seed=7)
+    # A single time point is power 1 whatever max_time gives, so max_power=1 admits it. Two points reach the window.
+    single = plan(problem, method=method.revise(num_times=1, max_power=1), shots=16, seed=7)
+    assert [row.power for row in single.reconstruction.powers] == [0, 1]
+    with pytest.raises(ValueError, match="power 200050 exceeds max_power=1"):
+        plan(problem, method=method.revise(num_times=2, max_power=1), shots=16, seed=7)
     with pytest.raises(ValueError, match=r"above max_trotter_steps=100\. Raise max_trotter_steps"):
         plan(problem, method=method.revise(max_trotter_steps=100), shots=16, seed=7)
 

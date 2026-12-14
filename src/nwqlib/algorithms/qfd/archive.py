@@ -1,6 +1,7 @@
 """Save and reload a bound QFD Plan without planning again or rerunning its circuits."""
 
 from nwqlib._choice_archive import unsupported_archive_format
+from nwqlib.algorithms._eigen_support import sampled_counts
 from nwqlib.blocks._archive import read_blocks, write_blocks
 from .construction import EVOLUTION, evolution_block
 from .records import QFDReconstruction
@@ -74,6 +75,6 @@ def load(method_type, saved, files):
             record.choice, rows, rec.step_rows.array, rec.step_angles.array, method.steps_per_time_step, source,
             rec.pencil.num_qubits)
         for record in selections)
-    if plan.shots is None and plan.experiments:
+    if not sampled_counts(plan) and plan.experiments:
         return plan._bind(blocks=blocks, operator=operator, reference=reference, pair_table=_pair_table(operator))
     return plan._bind(blocks=blocks, operator=operator, reference=reference)

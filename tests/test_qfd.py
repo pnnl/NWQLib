@@ -513,20 +513,58 @@ def test_pencil_sampling_takes_the_estimate_and_reference_energy_from_the_main_s
     assert (noise.status, noise.population, noise.measured_quadratures) == ("available", "main_after_pilot", 2)
     assert (noise.minimum_shots, noise.maximum_shots) == tuple(
         f(c.returned_shots for c in stage(1) if c.experiment.startswith("group_0_1_")) for f in (min, max))
+    # No single shot count applies to every setting, so Plan.shots is None. The Plan's measurements state the
+    # 2m circuit executions and the budget of the two stages, as the run requested them.
+    measured, events = result.plan.measurements, result.data.trace.events
+    assert result.plan.shots is None
+    assert (measured.requested_shots.fact.value.numerator, measured.visits.fact.value.numerator) == (
+        total, 2 * m) == (sum(event.shots for event in events), len(events))
+    assert [s.shots.fact.value.numerator for s in measured.stages] == [pilot, main]
 
     def fail(*args, **kwargs):
         pytest.fail("loading or reanalysis measured or allocated again")
 
     path = result.save(tmp_path / "qfd-sampling")
-    for name in ("pilot_decision", "solve_pencil", "floored_allocation", "uniform_allocation", "pilot_split",
-                 "prepare_experiment", "submit_experiment"):
+    import nwqlib._prepared_execution as shared
+
+    for name in ("pilot_decision", "solve_pencil", "floored_allocation", "uniform_allocation", "pilot_split"):
         monkeypatch.setattr(pencil_workflow, name, fail)
+    for name in ("prepare_experiment", "submit_experiment"):
+        monkeypatch.setattr(shared, name, fail)
     loaded = nwqlib.load_result(path)
     assert loaded.shot_allocation == allocation and loaded.reference_energy == result.reference_energy
+    # The reopened sampled Plan binds no table of the exact pair readout.
+    assert loaded.plan.measurements == measured and "pair_table" not in loaded.plan._native
     for source in (result, loaded):
         again = source.analyze(overlap_cutoff=1e-3)
         assert again.shot_allocation == allocation and again.analysis_cutoff == 1e-3
         assert again.overlap_noise == noise
+
+
+def test_the_printed_allocation_keeps_the_pilot_decision_and_counts_the_selected_main_shots(tmp_path):
+    """Z on |+>, 300 pilot and 900 main shots, then 100 and 30 further main shots of which only the 100 are used.
+
+    The Run pays for 1,330 shots. The derived analysis pools the 900 + 100
+    returned main shots, and its printout keeps the allocation that the
+    pilot decided, also after the Run is reopened.
+    """
+    from nwqlib.algorithms.gcim import PencilSampling
+    from nwqlib.execution import Run
+
+    plan = nwqlib.plan(Eigenproblem(A=ingest_pauli((("Z", 1.0),), num_qubits=1)),
+                       method=QFD(initial_state=[1, 1], time_step=.1, powers=(0,),
+                                  sampling=PencilSampling(total_shots=1200, pilot_fraction=.25)), seed=7)
+    with Run(plan, directory=tmp_path / "run", progress=False) as run:
+        base = run.wait()
+        main = base.data.observations.chunks[-1]
+        selected = run.measure_extra(main, shots=100)
+        run.measure_extra(main, shots=30)
+        combined = run.analyze(additional=[selected])
+        assert [event.returned_shots for event in run.trace.events] == [300, 900, 100, 30]
+    line = "300 pilot and 900 main shots allocated, {} returned main shots analyzed"
+    assert line.format(900) in str(base) and line.format(1000) in str(combined)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert line.format(1000) in str(run.analyze(additional=[selected]))
 
 
 def test_a_stopped_complex_qfd_keeps_its_pending_imaginary_quadrature_out_of_the_structural_zeros(monkeypatch):
@@ -727,59 +765,6 @@ def test_invalid_power_schedules_are_refused_at_planning():
     with pytest.raises(ApplicabilityError, match="execution='quantum'"):
         nwqlib.plan(problem, method=QFD(initial_state=reference, time_step=.1, powers=(0, 1)),
                     execution="classical", seed=1)
-
-
-def test_native_depth_limit_refuses_a_controlled_pair_deeper_than_every_basis_state(
-    tmp_path, monkeypatch, ibm_runtime_spy
-):
-    """A depth limit between the deepest basis-state setting and a complete pair circuit refuses that pair before its job.
-
-    On the offline FakeManilaV2 device the product reference, the
-    controlled step and the terminal readout of the pair (0, 1) compile to
-    a deeper native two-qubit circuit than any diagonal setting, which
-    prepares one basis state and its readout. With the deepest diagonal
-    depth as the limit, the run submits the diagonal (0, 0) settings and
-    refuses the first deeper pair setting after its preparation and before
-    any job, keeping the earlier counts. The depths are those of an
-    unlimited run that the same seed compiles identically.
-    """
-    from nwqlib.backends.inspection import NativeDepthCapRefusal
-
-    spy, shots = ibm_runtime_spy, 8
-    problem = Eigenproblem(A=ingest_pauli((("ZZ", 1.0), ("XI", .5)), num_qubits=2))
-    reference = ingest_product(np.array([[.6, .8], [1.0, 0.0]]))
-
-    def start(limit, directory):
-        selected = nwqlib.plan(problem, method=QFD(initial_state=reference, time_step=.5, powers=(0, 1),
-                                                   max_2q_depth=limit),
-                               execution="quantum", shots=shots, seed=7)
-        return selected, nwqlib.prepare(selected, backend=spy.connection, directory=directory, progress=False)
-
-    def finish(prepared):
-        run = nwqlib.submit(prepared)
-        while run.result is None:
-            run.resume()
-        return run.result
-
-    selected, prepared = start(None, tmp_path / "unlimited")
-    with prepared.run as run:
-        assert finish(prepared).missing == ()
-        depths = {a.realization.experiment: a.native_depth.native_two_qubit_depth for a in run.prepared_artifacts}
-    names = [experiment.name for experiment in selected.experiments]
-    diagonal = max(depth for name, depth in depths.items() if name.split("_")[1] == name.split("_")[2])
-    first = next(index for index, name in enumerate(names) if depths[name] > diagonal)
-    assert names[first].startswith("group_0_1_")
-    requests = len(spy.api.requests)
-    selected, prepared = start(diagonal, tmp_path / "limited")
-    with prepared.run as run:
-        with pytest.raises(NativeDepthCapRefusal) as refused:
-            finish(prepared)
-        assert (refused.value.experiment, refused.value.cap, refused.value.depth) == (
-            names[first], diagonal, depths[names[first]])
-        assert len(spy.api.requests) == requests + first
-        assert run.exposure["completed"]["shots"] == first * shots
-        partial = selected.method.analyze(selected, run.data, settings={})
-        assert partial.missing == tuple(names[first:]) and partial.pencil is None
 
 
 def test_exact_pencil_stays_above_the_ground_energy_while_a_perturbed_one_need_not():

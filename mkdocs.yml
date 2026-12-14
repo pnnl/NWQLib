@@ -93,8 +93,6 @@ nav:
       - Supply inputs: inputs.md
       - Estimate resources: resources.md
       - Estimate fault-tolerant resources: fault-tolerant-resources.md
-      - Check device fit and run time: profiles.md
-      - Rank candidate plans: search.md
       - Run on a backend: prepared_execution.md
       - Continue an interrupted run: run_archives.md
       - Save, load and reanalyze results: saved_evidence.md
@@ -130,7 +128,7 @@ nav:
       - Inputs and input types: api/inputs.md
       - Resource estimates: api/resources.md
       - Accuracy and verification: api/evidence.md
-      - Backends, profiles and export: api/backends.md
+      - Backends and export: api/backends.md
       - Algorithms:
           - Pauli expectation: api/algorithms/expectation.md
           - Lanczos: api/algorithms/lanczos.md

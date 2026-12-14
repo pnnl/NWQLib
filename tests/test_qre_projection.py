@@ -278,7 +278,16 @@ def test_a_resource_estimate_of_one_execution_is_projected_with_a_t_count_indepe
                            shots=1, seed=7)
     with pytest.raises(ValueError, match="compile the circuit with compile_logical"):
         estimate_physical(nwqlib.estimate(rotation, context=rule))
-    assert len(requests) == 4
+    # A direct readout outside any batch is one execution of its circuit whatever its shots: the Program counts
+    # (0, 0, 0) decide, and the Plan's 100 requested shots, kept beside them, are no cost of that circuit.
+    from test_run_lifecycle import selected
+    direct = selected(shots=100)
+    workload = nwqlib.estimate(direct, context=ResourceContext(basis="clifford_t"))
+    assert workload.measurements.requested_shots.fact.value.numerator == 100
+    for source in (workload, estimate(direct.construction, context=ResourceContext(basis="clifford_t"))):
+        estimate_physical(source)
+    assert [(c["numQubits"], c["tCount"], c["measurementCount"]) for c in requests[4:]] == [(1, 0, 1)] * 2
+    assert len(requests) == 6
 
 
 def test_a_one_shot_plan_estimate_reaches_qdk_with_its_terminal_measurement():

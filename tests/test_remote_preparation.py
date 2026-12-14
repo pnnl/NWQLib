@@ -117,6 +117,8 @@ def test_remote_intents_and_acknowledgements_resume_original_preparation(
         status[0] = "COMPLETED"
         handle = refresh_preparation(identity, run=run)
         assert isinstance(handle, PreparedHandle)
+        # A refresh of the completed preparation returns the handle that this Run holds, which stays submittable.
+        assert refresh_preparation(identity, run=run) is handle
         assert handle.record.runtime == original_runtime and handle.record.observation.shots == 5
         assert handle.record.snapshot == template["data"]["snapshot"]
         assert handle.record.native_operations is None

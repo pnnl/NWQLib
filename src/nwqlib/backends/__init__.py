@@ -1,4 +1,4 @@
-"""Backends, device profiles and target declarations.
+"""Backends and target declarations.
 
 A backend module and its SDK are imported only when one of its names is first used.
 """
@@ -12,7 +12,6 @@ if TYPE_CHECKING:
 from nwqlib.backends.capabilities import (
     BackendCapability,
     BackendTarget,
-    InstructionSupport,
 )
 
 # Each name below maps to the one module that defines it, imported on first
@@ -26,27 +25,13 @@ _OPERATIONS = {
     "IBMRuntimeBackend": "ibm_runtime",
     "IonQBackend": "ionq",
     "NexusBackend": "nexus",
-    "assess": "assessment",
-    "ProfileAssessment": "assessment",
-    "PlanEstimate": "assessment",
-    "Allocation": "profiles",
-    "DeviceConfiguration": "profiles",
-    "DeviceProfile": "profiles",
-    "ModelDomain": "profiles",
-    "TimeCoefficient": "profiles",
-    "ModelUncertainty": "profiles",
-    "CalibrationReference": "profiles",
-    "TimeModel": "profiles",
-    "align_telemetry": "telemetry",
-    "PredictionLedger": "telemetry",
-    "AttemptTiming": "telemetry",
     "AER_COUNTS_TARGET": "targets",
     "AER_STATEVECTOR_TARGET": "targets",
     "BackendRunResult": "results",
 }
 
 __all__ = [
-    "BackendCapability", "BackendTarget", "InstructionSupport",
+    "BackendCapability", "BackendTarget",
     "export_qasm", *_OPERATIONS,
 ]
 

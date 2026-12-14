@@ -26,7 +26,7 @@ from nwqlib.execution import ExecutionTrace, ObservationView, PreparedArtifact
 # field change may instead bump that Method's archive format when load_result
 # checks it before validating the concrete Result. read_report checks shared
 # metadata, leaving Method-owned fields and archive formats uninterpreted.
-RESULT_FORMAT = "nwqlib.result/19"
+RESULT_FORMAT = "nwqlib.result/21"
 
 
 def _validate_recorded_data(plan_id, observations, trace, receipts, manifests):
@@ -134,10 +134,8 @@ def _validate_data(plan, data):
     """Check RunData against its Plan before a Result is saved.
 
     Every observation is checked against its preparation record, attempt and
-    arrays (``_validate_recorded_data``), and every preparation record and
-    attempt against the construction that planning chose and the forecast
-    (``_validate_selection``). Some Methods also call this when they analyze
-    or verify.
+    arrays (``_validate_recorded_data``). Each preparation must match the
+    selected construction and readout (``_validate_selection``).
     """
     _validate_recorded_data(plan.content_id, data.observations, data.trace, data.receipts,
         tuple(manifest for manifest, _ in _saved_arrays(data)))
@@ -145,15 +143,7 @@ def _validate_data(plan, data):
 
 
 def _validate_selection(plan, data):
-    """Check the preparation records and attempts of RunData against its Plan and forecast."""
-    from nwqlib._run_archive import validate_provenance
-    validate_provenance(plan, data.forecast, data.allocation)
-    receipts = {receipt.content_id: receipt for receipt in data.receipts}
-    for event in data.trace.events:
-        receipt = receipts[event.prepared_id]
-        assessment = None if data.forecast is None else data.forecast.assessment_for(plan, receipt)
-        if event.assessment_id != (None if assessment is None else assessment.content_id):
-            raise ValueError("saved attempt differs from its original forecast association")
+    """Check each preparation record against the Plan that produced it."""
     for receipt in data.receipts:
         receipt.realization.validate_plan(plan)
         if receipt.execution == "quantum_circuit":
@@ -197,8 +187,6 @@ def save_data(data, files, method):
         trace=data.trace.model_dump(mode="json"),
         receipts=[receipt.model_dump(mode="json") for receipt in data.receipts],
         controller=data.controller,
-        forecast=None if data.forecast is None else data.forecast.model_dump(mode="json"),
-        allocation=None if data.allocation is None else data.allocation.model_dump(mode="json"),
         method_context=None if data.method_context is None else method.save_run_context(data.method_context, files),
         artifacts=[dict(manifest=manifest.model_dump(mode="json"),
                         array=files.write_array(f"result-array-{index}.npy", array()))
@@ -216,8 +204,6 @@ def load_data(data, files, method):
     histogram is first requested.
     """
     from nwqlib.artifacts import ArtifactManifest, ArtifactStore
-    from nwqlib._run_archive import load_provenance
-    forecast, allocation = load_provenance(data)
     manifests = tuple(ArtifactManifest.model_validate(item["manifest"]) for item in data["artifacts"])
     observations = ObservationView.model_validate(data["observations"])
     trace = ExecutionTrace.model_validate(data["trace"])
@@ -236,8 +222,7 @@ def load_data(data, files, method):
         context = method.snapshot_result_context(method.load_run_context(context, files))
     for chunk in observations.chunks:
         chunk._attach_store(store)
-    return RunData(observations, trace, receipts, store.snapshot(), data["controller"], context, forecast,
-                   allocation)
+    return RunData(observations, trace, receipts, store.snapshot(), data["controller"], context)
 
 
 def save_result(result, path):
@@ -253,14 +238,14 @@ def save_result(result, path):
     validate = getattr(result, "validate_data", None)
     if callable(validate):
         validate(result.data)
-    result_type = getattr(result.plan.method, "result_type", None)
-    if result_type is not type(result):
-        raise TypeError("Method.result_type must name this concrete Result owner")
+    from nwqlib.algorithms.authoring import checked_result_fields
+
+    fields = checked_result_fields(result, exclude_computed_fields=False)
     files = ArchiveFiles(path, None)
     files.path.mkdir()
     try:
         files.write_json("result.json", dict(format=RESULT_FORMAT,
-            selection=save_plan(result.plan, files), result=result.model_dump(mode="json"),
+            selection=save_plan(result.plan, files), result=fields,
             data=save_data(result.data, files, result.plan.method)))
     except BaseException:
         shutil.rmtree(files.path)
@@ -282,5 +267,5 @@ def load_result(path, *, method=None):
         raise TypeError("Method.result_type must name its concrete Result owner")
     result = result_type.model_validate(saved["result"])
     data = load_data(saved["data"], files, plan.method)
-    result = result._attach(plan, data)
+    result = result._attach(plan, data)._restored()
     return result

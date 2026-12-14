@@ -42,11 +42,13 @@ def unsupported_archive_format(name, found, expected):
     """Return the refusal for a saved folder written in another archive format.
 
     No loader converts another format, so the message names the folder's
-    format and the only one this NWQLib reads, and says how to proceed.
+    format and the only one this NWQLib reads. Only the release that wrote
+    the folder reads it, so that is the first remedy, and running the problem
+    again repeats the work and its cost.
     """
     return ValueError(
-        f"unsupported {name} format {found!r}. This NWQLib reads only {expected!r}. "
-        "Open it with the NWQLib release that wrote it, or plan and run the problem again."
+        f"unsupported {name} format {found!r}. This NWQLib reads only {expected!r}. Open it with the NWQLib "
+        "release that wrote it, or plan and run the problem again, which repeats its work and its cost."
     )
 
 
@@ -807,10 +809,7 @@ class ArchiveFiles:
         Returns:
             problem (ProblemRecord): The Problem.
         """
-        from nwqlib.problems import records
-        classes = {cls.model_fields["kind"].default: cls for cls in (
-            records.Eigenproblem, records.ActiveSpaceProblem, records.LinearDynamics, records.LinearSystem,
-            records.Expectation, records.SpectralEstimation, records.Optimization)}
+        classes = {cls.model_fields["kind"].default: cls for cls in built_in_problems()}
         fields = dict(data["fields"])
         for name, item in data["inputs"].items():
             fields[name] = self.read_operator(item["data"]) if item["kind"] == "operator" else self.read_state(item["data"])
@@ -842,10 +841,7 @@ class ArchiveFiles:
         Returns:
             output (OutputRecord): The output.
         """
-        from nwqlib.problems import records
-        classes = {cls.model_fields["kind"].default: cls for cls in (
-            records.Eigenvalue, records.Eigenphase, records.NormalizedExpectation, records.QuadraticForm,
-            records.NormSquared, records.Samples, records.Solution, records.StateVector, records.OptimizationCandidate)}
+        classes = {cls.model_fields["kind"].default: cls for cls in built_in_outputs()}
         fields = dict(data["fields"])
         if "observable" in data:
             fields["observable"] = self.read_operator(data["observable"])
@@ -879,6 +875,29 @@ class ArchiveFiles:
         return Plan.model_validate(fields)
 
 
+def built_in_problems():
+    """The Problem classes that `ArchiveFiles.read_problem` rebuilds, by their ``kind``."""
+    from nwqlib.problems import records
+    return (records.Eigenproblem, records.ActiveSpaceProblem, records.LinearDynamics, records.LinearSystem,
+            records.Expectation, records.SpectralEstimation, records.Optimization)
+
+
+def built_in_outputs():
+    """The output classes that `ArchiveFiles.read_output` rebuilds, by their ``kind``."""
+    from nwqlib.problems import records
+    return (records.Eigenvalue, records.Eigenphase, records.NormalizedExpectation, records.QuadraticForm,
+            records.NormSquared, records.Samples, records.Solution, records.StateVector,
+            records.OptimizationCandidate)
+
+
+def builtin_method_name(name):
+    """Only the exact classes in the built-in table have library-defined archive fields."""
+    from nwqlib.algorithms import _METHOD_OWNERS
+
+    module, _, attribute = name.rpartition(".")
+    return attribute in _METHOD_OWNERS and module == f"nwqlib.algorithms.{_METHOD_OWNERS[attribute]}"
+
+
 def method_class(name, supplied=None):
     """Return the Method class that a saved name denotes.
 
@@ -892,9 +911,7 @@ def method_class(name, supplied=None):
         if f"{cls.__module__}.{cls.__qualname__}" != name:
             raise ValueError("explicit Method differs from the saved implementation")
         return cls
-    from nwqlib.algorithms import _METHOD_OWNERS
-    known = {f"nwqlib.algorithms.{owner}.{name}" for name, owner in _METHOD_OWNERS.items()}
-    if name not in known:
+    if not builtin_method_name(name):
         raise ValueError("saved external Method requires its explicit implementation")
     module, _, attribute = name.rpartition(".")
     return getattr(import_module(module), attribute)

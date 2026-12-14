@@ -1,10 +1,10 @@
 # Estimate resources
 
-`nwqlib.estimate` counts the qubits, gates, shots and memory of a planned quantum algorithm before any circuit is built. Each count carries a label that says whether it is exact, an upper bound, an estimate, conditional on a stated assumption, or unavailable.
+`nwqlib.estimate` counts the qubits, gates, shots and memory of a planned quantum algorithm before any circuit is built. Each count carries a label that says whether it is exact, a lower or upper bound, an estimate, conditional on a stated assumption, or unavailable.
 
 Use it to size a problem before running it. For related tasks, see these pages and the notebook:
 
-- [Check device fit and run time](profiles.md) compares these counts with a machine.
+- [State-vector memory](#state-vector-memory) gives a lower bound for one dense complex128 state vector.
 - [Estimate fault-tolerant resources](fault-tolerant-resources.md) gives T counts and physical qubits of small compiled circuits.
 - The notebook [`examples/resource_estimation_at_scale.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/resource_estimation_at_scale.ipynb) plans QLS (quantum linear system solver), LCHS (linear combination of Hamiltonian simulation), QPE and GCiM (the generator-coordinate-inspired method) at 100 system qubits.
 
@@ -66,6 +66,35 @@ Replace `A`, `b`, the observable and `shots` with your own. The [QLS guide](algo
 
 `estimate` combines the costs declared by the planned construction. A cost rule (`ResourceLaw`) states a count for a specified resource context. `estimate` builds no circuit, transpiles nothing, calls no backend and does not choose another construction. A logical estimate is therefore distinct from an inventory of a prepared circuit ([Inspect a prepared circuit](#explicit-native-inspection)), from execution and from provider billing. LCHS also lists the same costs block by block ([LCHS guide](algorithms/lchs.md#resource-inspection)).
 
+### From a Plan to a CPU or GPU run {#estimate-simulator-cost}
+
+For a state-vector simulation, use the width and shot count of each circuit. The QLS Plan above has one setting. At the planned width of 4 qubits, the state vector alone has $2^4$ complex128 entries of 16 bytes each, or 256 bytes. The simulator also needs workspace and room for the samples.
+
+`workload.quantity("statevector_bytes", location="logical_device")` gives this [lower bound](#state-vector-memory) in bytes.
+
+For example, the [NWQ-Sim formulas](nwqsim.md#memory-per-process) give these sizes for the known arrays of one process at 4 qubits and 1,000 shots. Use the [prepared width](#explicit-native-inspection) if compilation changes it.
+
+| NWQ-Sim state-vector backend | State and work arrays | Sample arrays | Total for these arrays |
+| --- | ---: | ---: | ---: |
+| CPU | 392 bytes | 8,000 bytes | 8,392 bytes |
+| GPU, host and device combined | 784 bytes | 32,000 bytes | 32,784 bytes |
+
+These sizes exclude fused gates and other runtime allocations. The GPU row combines host and device memory, so it cannot determine the device memory needed on its own. For concurrent simulations, add the arrays that coexist. To estimate elapsed time, use timings for comparable circuits on your machine. Here `classical_work` is zero because the Program declares no classical stages or kernels. The Method still uses the CPU to prepare and analyze the experiment.
+
+### How many shots contributed to the answer?
+
+Run the same Plan on the default local Aer simulator and check how many shots passed the QLS success condition. For this single Z measurement, the normalized expectation uses only those shots.
+
+```python
+from nwqlib import solve
+
+result = solve(selected, progress=False)
+group, = result.groups
+print(group.returned_shots, group.selected_shots, result.value)
+```
+
+In one run with the seed above, 523 of 1,000 shots passed. Among those, 504 gave the Z eigenvalue $+1$ and 19 gave $-1$, so the estimate was $(504-19)/523 \approx 0.92734$. Use `group.selected_shots` to interpret this estimate and `result.data.trace.events` to count the shots requested and returned by each attempt. The original counts are in `result.data.observations.chunks`. For other execution targets, check the [backend requirements](backends.md) and pass `backend=` to `solve`.
+
 ## Read the labels {#meaning-of-each-quantity}
 
 Each count is a `ResourceQuantity`. It holds these parts:
@@ -82,13 +111,14 @@ The label takes one of these values:
 
 | Label | Meaning |
 | --- | --- |
+| `lower_bound` | The quantity is at least this large under the stated representation. |
 | `exact` | An exact count. It is only as strong as the rules it came from, so an exact count from an asserted rule remains an assertion. |
 | `upper_bound` | The true count is at most this value, with the same caveat as `exact`. |
 | `estimate` | Derived from observed data, an empirical prediction or a numerical estimate, such as the synthesis model in the [QLS example](#count-qubits-cx-gates-and-shots). |
 | `conditional` | Holds only under a stated assumption, such as shots run one after another. |
 | `unavailable` | The count cannot be determined from the construction's declared costs. `fact.reason` names what is missing. |
 
-An unavailable count is never replaced by zero, because a zero would present an incomplete estimate as a cheap and complete one. A missing gate, synthesis, workspace or probability rule each keeps its own reason. The exception is the estimate of a Plan whose experiments are query templates, where every unavailable count gives the reason of the templates instead ([Plans of query templates](#plans-of-query-templates)).
+An unavailable count is never replaced by zero, because a zero would present an incomplete estimate as a cheap and complete one. A missing gate, synthesis, workspace or probability rule each keeps its own reason. See [Plans of query templates](#plans-of-query-templates) for methods that choose later queries from earlier measurements.
 
 `print(quantity)` shows the value, unit, label, basis, what is counted and the conditions the value depends on. `print(workload)` shows every count. Neither recomputes anything:
 
@@ -125,22 +155,24 @@ Labels arise in these common cases:
 
 ### Plans of query templates
 
-The experiments of an ADAPT-GCiM Plan, or of a `FixedGCIM` or QFD Plan with `sampling=PencilSampling(...)`, are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim.md#pilot-and-main-shot-allocation) chooses its main-stage shots from its pilot, so the experiments alone are not the workload of a Run.
+The experiments of an ADAPT-GCiM Plan, of a `FixedGCIM` or QFD Plan with `sampling=PencilSampling(...)` and of a Lanczos Plan with `sampling=SensitivitySampling(...)` are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim.md#pilot-and-main-shot-allocation) and [SensitivitySampling](algorithms/lanczos.md#allocate-shots-by-sensitivity) choose their main-stage shots from their pilot, so the experiments alone are not the workload of a Run.
 
-For a Plan of query templates, `nwqlib.estimate(plan)` reports a count as zero only when no query can contribute to it. Every other count is unavailable with the one reason that `plan.method.query_catalog_reason()` returns, which replaces the reason the count would otherwise have. The exception is the setting declarations and repetitions of a measurement batch at the root of the planned construction, which keep their values. Width and memory peaks describe the templates at their declared parameter values.
+For a Plan of query templates, `nwqlib.estimate(plan)` reports a count as zero only when no query can contribute to it. The reason from `plan.method.query_catalog_reason()` explains why totals that depend on the queries are unavailable. The exception is the setting declarations and repetitions of a measurement batch at the root of the planned construction, which keep their values. Width and memory peaks describe the templates at their declared parameter values. The [requested shots of the Plan](#requested-shots-of-a-plan), which the estimate keeps beside these counts, give what the Method fixes before the run, such as the budget and measurement visits of a pilot and a main stage.
 
-[ADAPT queries](algorithms/gcim.md#adapt-queries) shows how to estimate one query from its preparation record.
+[ADAPT queries](algorithms/gcim.md#adapt-queries) shows how to estimate one query from its preparation record. A setting of a pilot and a main stage can be counted before anything is prepared, by binding its stage and shots with `plan.resolve` ([Allocate shots by sensitivity](algorithms/lanczos.md#allocate-shots-by-sensitivity)).
+
+When several counts or the conditions share a reason, `print(workload)` prints it once, at the end, as `Reason 1: ...`, and each count that it explains reads `unknown (reason 1)`.
 
 ## Choose the location of a count {#choose-the-location-of-a-count}
 
-Gate, shot and setting counts are totals over the workload and have no location. Width and memory counts are peaks at one location, and `quantity` needs that location:
+Gate, shot and setting counts are totals over the workload and have no location. For widths and memory, pass the location to `quantity`.
 
-- `logical_device`, the default location of quantum registers: `logical_width` (all qubits), `system`, `clean_ancilla`, `dirty_ancilla` and `memory`.
+- `logical_device`, the default location of quantum registers: `logical_width` (all qubits), `system`, `clean_ancilla`, `dirty_ancilla`, `memory` and `statevector_bytes`.
 - `host`, the classical computer: `classical_registers`, `classical_bits` and `memory`.
 
 `workload.quantity("logical_width")` without `location=` raises `ValueError` and lists the locations available for that metric. `workload.quantities` lists every metric and location.
 
-Each register of a `Program`, NWQLib's description of a circuit as named steps, declares its location and role (system, clean ancilla or dirty ancilla). Allocating, releasing and reusing registers determine the peaks. Declared extra quantum workspace is included, and unknown clean or dirty ancilla requirements stay unknown. A classical register stays allocated from its definition until the experiment ends. The width in qubits is not converted into state-vector bytes. [Will it fit in memory?](profiles.md#will-it-fit-in-memory) gives that conversion.
+Each register of a `Program`, NWQLib's description of a circuit as named steps, declares its location and role (system, clean ancilla or dirty ancilla). Allocating, releasing and reusing registers determine the peaks. Declared extra quantum workspace is included, and unknown clean or dirty ancilla requirements stay unknown. A classical register stays allocated from its definition until the experiment ends.
 
 ## Choose the gate basis {#selected-laws-and-logical-bases}
 
@@ -154,12 +186,53 @@ A one-qubit phase is classified by its recorded angle. An angle of 0, ±pi/2, ±
 
 For example, a controlled preparation of `[i, 0]` is an S gate on its control, with zero non-Clifford depth.
 
+## Requested shots of a Plan {#requested-shots-of-a-plan}
+
+`plan.measurements` gives the shots and measurement visits that one complete run of a Plan requests, and for quantum execution `print(plan)` shows them on its first line. A visit measures one point or setting of an experiment once, with all of its shots. Each shot runs the circuit again, and several visits can share one provider job. The two-site example in the [QSCI notebook](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb) allocates 400,000 shots across 1,280 generated preparations. They have only two distinct gate sequences. The Plan requests 299,840 shots of one and 100,160 of the other in two visits. With `combine_guided=False` the same allocations take 1,280 visits. On a backend that may charge, the default limit is 512 circuits per Run. Check `plan.measurements.visits` against `ExecutionLimits.max_total_circuits` before submitting ([Limits on circuits, shots and data](prepared_execution.md#limits-on-circuits-shots-and-data)).
+
+The counts come from the Plan's experiments and the measurement rules of its Method, before anything is prepared or run. A run requests more when you submit an experiment again or add a measurement by hand, and less when a cancellation stops later submissions. The Run records what it actually requested and received ([Run on a backend](prepared_execution.md)).
+
+For example, Lanczos with `SensitivitySampling` measures each of its three moment settings in a pilot stage and again in a main stage whose shots the pilot observations decide:
+
+```python
+from nwqlib import Eigenproblem, plan
+from nwqlib.algorithms import Lanczos
+from nwqlib.algorithms.lanczos import SensitivitySampling
+from nwqlib.operators import ingest_pauli
+
+problem = Eigenproblem(A=ingest_pauli([("Z", 1.0), ("X", 0.1)], num_qubits=1))
+method = Lanczos(initial_state=[2**-.5, 2**-.5], krylov_dimension=2,
+                 sampling=SensitivitySampling(total_shots=1400, pilot_fraction=0.2))
+two_stage = plan(problem, method=method, seed=7)
+print(two_stage.measurements)
+```
+
+```text
+Measurements of one complete run: requested_shots=1400, visits=6, shots_per_point=varies
+Pilot stage: 280 shots, 3 visits, varies shots per point; shots per point: the pilot stage gives 1 of the 3 settings 94 shots and the others 93
+Main stage: 1120 shots, 3 visits, varies shots per point; shots per point: 1120 shots cannot be split equally over 3 settings
+```
+
+The three counts of `plan.measurements` are these:
+
+- `requested_shots` is the total shots of one complete run. Here it is the whole budget of 1400, which the two stages always spend.
+- `visits` is the number of measurement visits. Here each of the three settings is measured once in each stage, so there are 6 visits. An exact trajectory read at several points is one visit, and a classical computation is none.
+- `shots_per_point` is the shots of every visit when they are all equal. Here the pilot visits request 94, 93 and 93 shots, so it reads `varies`, and the pilot stage line gives the reason. A reason that no stage line states, such as unequal stage totals, gets a line of its own. It also reads `varies` when the two stage totals differ, because equal visits would give equal totals. It reads `unknown` when the pilot gives every setting the same shots, the totals are equal and only the pilot observations decide whether each main-stage visit requests the same shots, and `not applicable` when there is no visit.
+
+Each count names in its `population` what it covers: the whole run, one stage of it, or each visit. `two_stage.measurements.stages[0].shots` therefore reads as the 280 shots of the pilot stage, not of the run. The main stage's shots per visit are fixed when it measures one setting, which receives the whole main budget, or when its budget is two shots per setting, the minimum, and its stage line then shows them. They vary when the number of settings does not divide the main budget, as for 1120 shots over 3 settings, and the pilot observations decide them otherwise.
+
+Each count is a [`ResourceQuantity`](api/resources.md#nwqlib.resources.records.ResourceQuantity) labeled `exact`, `conditional` with its premises in `fact.assumptions`, or `unavailable` with its reason in `fact.reason`. An unavailable count is never read as zero. Exact readout requests no shots, so its `requested_shots` is an exact zero. An ADAPT Plan grows its basis by as many queries as its outcomes require, so its requested shots and visits are unavailable. Its requested shots are still zero with exact readout. For an operator that is a multiple of the identity, and under the default growth for an operator whose `pauli_cutoff` leaves only its identity term, `requested_shots` and `visits` are zero and `shots_per_point` reads `not applicable`, because the run stops before any query. Without `sampling`, `shots_per_point` gives the shots of each growth query, the Plan's `shots`. With `PencilSampling` it is unknown, because the final pilot observations decide the final main-stage shots. `stages[0]` is then the growth stage, whose `shots_per_point` gives the shots of each growth query, and `stages[1].shots` is the final budget `total_shots` of the final pilot and main stages, conditional on the final basis having a setting to measure.
+
+Zero requested shots can be an exact readout or no measurement at all. `plan.measurements.readouts` names the kinds of readout of the visits, read from the readout that each experiment of the Plan declares. `"exact"` is a probability, Pauli expectation, amplitude or trajectory readout that a simulator computes without shot sampling, `"sampled"` is counts and `"provider"` is a provider's estimate. When some visits are exact readouts, `print(plan)` and `print(plan.measurements)` show `readout=exact simulator` before the counts. A Lanczos Plan with neither `sampling` nor `shots`, for example, reads its moments in one exact trajectory and shows `readout=exact simulator, requested_shots=0, visits=1, shots_per_point=0`. On an operator that is a multiple of the identity it knows every moment and shows `requested_shots=0, visits=0, shots_per_point=not applicable`. `readouts` is empty for classical execution, for a Plan without a visit and when the Method may change a readout at each point. `plan.shots` does not decide it, since guided QSCI and the Plans with a pilot and a main stage record `None` there and sample counts.
+
+`nwqlib.estimate(plan)` keeps the same counts in `workload.measurements` and prints them first. The counts of the planned circuit description, which the rest of this page describes, can differ from them. An experiment read outside a measurement batch has its shots only in `plan.measurements`, and a Method with a pilot and a main stage visits each setting of its circuit description twice.
+
 ## Count shots, settings and exact evaluations {#count-shots-settings-and-exact-evaluations}
 
-Methods measure through measurement batches (`nwqlib.ir.MeasurementBatch`). These terms describe a batch:
+The resource estimate counts the measurements declared in `nwqlib.ir.MeasurementBatch`. Some readouts, such as the direct amplitude readout of QLS, have [no measurement batch](#declared-counts-and-built-circuits).
 
 - A batch runs its body, the circuit it repeats, under one or more settings.
-- A setting is one experiment point with a label and parameter values, such as one measurement basis. Settings are independent experiments.
+- A [setting](glossary.md#setting) is one experiment point with a label and parameter values, such as one measurement basis. Each setting starts with a fresh preparation. Statistical independence needs a separate justification, since [two settings can share a sampling stream](algorithms/expectation.md).
 - The batch's `repetitions` sets how many times each setting runs. Repetitions multiply the work of the batch body, and unknown repetitions leave the work unknown.
 - An outer batch repeats the batches inside it.
 - A terminal batch measures its settings.
@@ -193,6 +266,8 @@ The estimate reports these readout counts:
 
 **`settings`.** A terminal batch's own repetitions do not multiply this count, while outer repetitions and `Repeat` do. A visited setting with zero repetitions counts one visit and no readout work. An outer batch with zero repetitions visits nothing.
 
+For example, a [sampled LCHS](algorithms/lchs.md#sampled-branch-pairs) Plan with 40,000 branch pairs and `repeats=2` declares one experiment with a range of 40,000 rows. Each row supplies its own parameter values, so the estimate counts 40,000 settings and 80,000 shots.
+
 **`unique_settings`.** Repeated references add nothing. Two different circuit definitions count twice even if they are equivalent.
 
 A QHD (quantum Hamiltonian descent) plan with `execution="quantum"` uses one measurement setting named `qhd`. A `counts` measurement with `S` repetitions counts `S` shots, one setting and zero exact evaluations. An exact probability or amplitude readout counts zero shots, one setting and one exact evaluation. A readout that keeps the state amplitudes takes its size from the experiment's declaration of those amplitudes.
@@ -214,7 +289,7 @@ The readout counts of the estimate are declared counts. They are not simulator t
 
 Building the circuit makes one body per batch, so `counts` with four repetitions is one body submitted with four shots, not four bodies submitted four times each. A `Repeat` step still repeats operations inside that body. Execution checks the measurement requirements and does not substitute 1 for an unknown count.
 
-A gate count or depth of a circuit describes one prepared circuit, while the estimate multiplies gate counts by the repetitions. Depths over several repetitions or settings are summed as if every circuit ran after the previous one, which gives an upper bound on the serial workload. This summed depth is not the depth of one circuit and does not claim that the independent jobs depend on each other.
+A gate count or depth of a circuit describes one prepared circuit, while the estimate multiplies gate counts by the repetitions. Depths over several repetitions or settings are summed as if every circuit ran after the previous one, which gives an upper bound on the serial workload. A backend can group several circuits in one job.
 
 An exact evaluation has zero sampled shots and does not fix how many repetitions hardware would need, so a hardware cost that needs that number can stay unknown with a reason.
 
@@ -224,7 +299,17 @@ The `memory` count at a location is the peak of declared bytes there. A block's 
 
 Missing block or classical workspace leaves `memory` unavailable. When some declared workspace is known, `known_memory` gives the known part, and `input_bytes`, `analysis_bytes`, `io_bytes`, `materialization_bytes` and `stored_bytes` give the known parts by purpose.
 
-`ResourceContext(capacities=...)` records device limits for a later assessment. `estimate` compares no count with a device and claims no fit. [Check device fit and run time](profiles.md) makes that comparison, location by location.
+### State-vector memory
+
+For a location with a `logical_width`, read `body = workload.quantity("statevector_bytes", location="logical_device")`, substituting the location of your registers. Check `body.interpretation` first. If it is `unavailable`, read `body.fact.reason`.
+
+For `lower_bound`, compare `body.fact.value.numerator` with the available bytes on the device. If the bound exceeds that memory, the device cannot hold the whole dense complex128 state vector. If the bound is within the budget, check the actual circuit width, simulator workspace and any simultaneous copies before running.
+
+For $q$ qubits there are $2^q$ basis states. One complex128 amplitude per state takes $16 \times 2^q$ bytes. For example, 29 qubits take 8 GiB and 30 take 16 GiB. Repeating the same circuit for 96 shots leaves the size of one vector unchanged. Using complex64 halves these numbers. A dense density matrix has $4^q$ entries. A distributed or compressed simulation needs a separate calculation.
+
+NWQLib uses a number of simultaneous qubits that every path through the planned [Program](glossary.md#program) reaches in one circuit. It counts known register widths and extra qubits, takes the smaller requirement across alternative branches and omits repetitions that can run zero times. For example, if one branch needs 2 qubits and the other 30, the lower bound is 64 bytes even though the peak can reach 16 GiB. The estimator reports `unavailable` when it cannot establish a positive width on every path, when the Plan describes only query templates or when the byte count exceeds the [integer range](ENGINEERING_CONSTANTS.md#exact-evidence-integer-representation) of a saved record.
+
+This calculation allocates no state vector. It excludes the separate `memory` counts above. If compilation changes a circuit's width, use the [prepared width](#explicit-native-inspection) for that circuit.
 
 ## Save and reload an estimate {#save-and-reload-an-estimate}
 

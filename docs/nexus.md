@@ -32,7 +32,7 @@ Install the `nexus` extra with normal dependency resolution. The stable environm
 
 ## Log in and choose a project
 
-The [Quantinuum emulator notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/quantinuum_nexus_run.ipynb) shows how to save or switch your local login, create a project from Python, or select an existing one by name or UUID. Its default cells analyze recorded measurements offline.
+The [Quantinuum emulator notebook](https://github.com/pnnl/NWQLib/blob/main/examples/quantinuum_nexus_run.ipynb) shows how to save or switch your local login, create a project from Python, or select an existing one by name or UUID. Its default cells analyze recorded measurements offline.
 
 Use an existing qnexus login, configuration and project. The backend never creates a project, logs in, changes environments, estimates cost by running a syntax checker, or retries a submission. `credential_name` names an account or key reference in Nexus and is not a token. The execution region is `us` or `sg`. The login or home region of the Nexus connection stays in the SDK configuration.
 
@@ -52,7 +52,7 @@ Preparation first builds the circuit locally:
 
 Preparation then uploads the circuit and starts a Nexus compile job. Upload and compilation are preparation work, not quantum executions or measured shots. The run saves each step before and after its request and never repeats an upload or compilation after an interruption.
 
-A step whose acknowledgement was lost is looked up by its name, `nwqlib:upload:<id>`, `nwqlib:compile:<id>` or `nwqlib:execute:<submission>`, in the original project, among at most two matches. No match leaves the step unresolved, and several matches raise an error. Neither case permits an automatic replacement upload, compilation or execution. The step-by-step rules are in [Backend adapter contract](development/execution.md#backend-adapter-contract).
+A step whose acknowledgement was lost is looked up by its name, `nwqlib:upload:<id>`, `nwqlib:compile:<id>` or `nwqlib:execute:<submission>`, in the original project, among at most two matches. No match leaves the step unresolved, and several matches raise an error. Neither case permits an automatic replacement upload, compilation or execution. If a search finds no matching upload or compilation, `run.wait()` without a timeout raises `RunFailed` with `stage="prepare"` and `status="uncertain"`. Use `run.resume()` to look again or `run.wait(timeout=...)` to keep checking for a limited time. The step-by-step rules are in [Backend adapter contract](development/execution.md#backend-adapter-contract).
 
 `run.cancel()` marks a preparation that has not reached compilation as cancelled without a provider call. It sends a running compile job one request before that job is read. If the request fails, the read still happens. A compile job that has ended keeps its record, or its saved state and provider text, and the error is then raised. A compile job still running receives the request again from a later `run.cancel()` or `run.resume()`. A request interrupted while being sent is not repeated ([Cancel, close and handle failures](prepared_execution.md#cancel-close-and-handle-failures)).
 
@@ -70,6 +70,8 @@ The H2 circuit workflow accepts the named H2 hardware and emulator devices (`H2-
 
 Each program may run 1 to 10,000 shots. The range applies to all shots of the program, such as a sampled query's shots times its multiplicity. Every experiment is checked against it before the first preparation or submission.
 
+Lanczos with `SensitivitySampling` and FixedGCIM, QFD and the final stages of ADAPT-GCiM with `PencilSampling` measure each setting of a pilot and a main stage as one program. Before the first pilot circuit, the Run checks each pilot setting against the range and refuses a Plan whose main stage would have more than 10,000 shots per setting, which no allocation of its shots could fit. For example, three settings with `total_shots=60000` and `pilot_fraction=0.2` leave 48,000 shots to a main stage that can hold at most 30,000. ADAPT-GCiM checks the selected basis when growth ends. With no groups, growth can stop at the reference without any final measurements. The pilot results decide the shots of each main setting, which are checked before any main circuit is prepared.
+
 A `Plan` whose experiments are all fixed before running also checks the requested output of every experiment against the target before its first preparation. Such a refusal names the experiment. For counts it also names the shots per program that the experiment requests, and for any other output the kind of output.
 
 Batch items may have unequal shot counts, but each must refer to a distinct compiled program. Repeated use of one compiled program requires separate Nexus submissions, because the backend does not assume an undocumented ordering convention for job items.
@@ -82,7 +84,7 @@ These rules apply:
 
 - A completed item can be saved while another item is still pending. Growing `RUNNING` histograms are not downloaded or saved early. A provider failure or cancellation can carry final partial counts.
 - A transport or decoding error raises its original exception. The run keeps the reference to the known job and the observations already saved.
-- If a later item fails within one refresh, the run first saves the earlier completed results and their associations, then raises the original exception with its cause. The unfinished result stays pending, and no error is turned into a successful completion.
+- If a later download or decode fails, the adapter returns any earlier results and associations with the error. The Run saves them after validation and raises the original exception with its cause. The unfinished result stays pending, and no error is turned into a successful completion.
 - Repeated fetches do not create new measurements. The run saves each result once, bound to its original submitted item. After reopening, an already completed item is skipped before any input or result is downloaded. NWQLib keeps no temporary cache of item associations or raw arrays.
 - NWQLib does not treat a cancellation request as immediately confirmed, and the request does not return the work already counted.
 
@@ -119,8 +121,6 @@ For QSCI, a four-mode Hubbard calculation used a supplied circuit, an excitation
 For QCELS, SPE, RFE and RWPE, the sampling model treats distinct provider acquisitions as independent observations. NWQLib checks the job and item identities and rejects known sampling-stream reuse. The emulator does not expose its random stream. The four LCHS shots exercised compilation, data collection and recovery, but gave a poor estimate of the quadratic form.
 
 When a Method produces many distinct circuits, Nexus may compile and submit them separately. Set total circuit and shot limits before preparation. In particular, a sampled-pairs LCHS request can require a separate compile job for every one-shot row.
-
-An offline test of an Expectation run goes through a pending upload and compilation, a reopening while queued that reads no saved circuit data, compile completion with execution pending, count saving and a final reopening with zero SDK calls. A two-program interruption check confirms that the first result survives a later download error and is not downloaded again. These are small offline tests, not cloud execution.
 
 ## Helios and sources {#helios-boundary-and-sources}
 

@@ -594,9 +594,8 @@ class LCHS(Method):
     max_readout_work: PositiveInt | None = None
 
     descriptor: ClassVar = DESCRIPTOR
+    _independent_points: ClassVar[bool] = True
     result_type: ClassVar = LCHSAnalysis
-    # Each point has exactly one collected acquisition (`analysis._chunks`).
-    _one_acquisition_per_point: ClassVar[bool] = True
 
     @field_validator("lchs_kernel", "k_quadrature", mode="before")
     @classmethod
@@ -819,9 +818,10 @@ class LCHS(Method):
         no-evolution readout takes its own count: the `QuadraticForm` count
         `N` above per measurement setting, which need not be a multiple of
         m, or no shots when the output is known from the input.
-        With all B independently drawn rows complete, the Hoeffding radius
-        covers the deviation of the estimate from the expected row mean
-        with probability at least c under the sampled-pair model. A
+        With all B independently drawn rows complete and any choice among
+        repeated measurements independent of their outcomes, the Hoeffding
+        radius covers the deviation of the estimate from the expected row
+        mean with probability at least c under the sampled-pair model. A
         shortened row makes this fixed-design interval unavailable. The
         covering radius also includes evolution and model bias. The sampling
         radius counts rows, so m does not reduce B. Each pass plans the
@@ -829,9 +829,10 @@ class LCHS(Method):
         phase; planning then fits the bank and draws the rows once. A B
         whose row data exceed `max_bytes` is refused with that count.
 
-        The B rows are the points of one range axis of the Plan's single
-        measurement setting, so the Plan's `Program` (NWQLib's description
-        of a circuit as named steps) has the same size for every B.
+        The B rows are points of one range axis of a single experiment.
+        Each row contributes one setting to the resource estimate, while
+        the Plan's `Program` (NWQLib's description of a circuit as named
+        steps) has the same size for every B.
         `compare` turns an ApplicabilityError into a row with a reason but
         passes a ValueError on to its caller.
 
@@ -845,9 +846,11 @@ class LCHS(Method):
             shots (int | None): Must be None.
 
         Returns:
-            shots (int | None): The shots per setting, or None when the
-                Plan measures nothing (zero elapsed time or zero inputs with
-                an output known from the input).
+            shots (int | None): The total `B * m` when the Plan draws
+                branch pairs, the shots per setting for other sampled
+                readouts, or None when the Plan measures nothing (zero
+                elapsed time or zero inputs with an output known from
+                the input).
 
         Raises:
             ApplicabilityError: For a total or relative request, classical
@@ -870,10 +873,18 @@ class LCHS(Method):
         return accuracy_shots(self, problem, output=output, accuracy=accuracy)
 
     def before_submit(self, plan, prepared, *, run):
-        """Refuse reused fixed sampling streams before submitting a Plan whose shots an accuracy request chose."""
-        if plan.selection_accuracy is None:
-            return
-        run.admit_count_preparations(prepared, require_all=True)
+        """Refuse a fixed sampling stream that this Run already uses, before a sampled-pair row or an accuracy-selected Plan is submitted.
+
+        The covering radius of sampled pairs treats the rows as independent
+        row means, whether an accuracy request or explicit shots fixed them.
+        Rows on one fixed sampler stream would repeat the same random draws.
+        An accuracy-selected Plan also requires every circuit to be a counts
+        preparation of known sampling semantics.
+        """
+        if plan.selection_accuracy is not None:
+            run.admit_count_preparations(prepared, require_all=True)
+        elif plan.reconstruction.pair_rows is not None:
+            run.admit_count_preparations(prepared, likelihood=False)
 
     def plan(self, problem, *, output, execution, shots, rng, accuracy=None):
         """Check output, execution and shots against LCHS, then build the Plan once.
@@ -945,7 +956,7 @@ class LCHS(Method):
     def load_archive(cls, data, files):
         """Restore a saved Plan with its numerical data exactly as saved, after checking the archive format (archive.load)."""
         from .archive import load
-        return load(data, files)
+        return load(cls, data, files)
 
     def verify(self, plan, result, *, checks):
         """Run one explicit LCHSVerification reference or LCHSRefinement request.

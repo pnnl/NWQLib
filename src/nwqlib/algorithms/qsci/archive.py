@@ -4,10 +4,10 @@ from nwqlib._choice_archive import unsupported_archive_format
 from nwqlib.blocks._archive import read_blocks, write_blocks
 
 from .acquisition import read_counts, write_counts
-from .method import _LOGICAL, QSCI, ReductionSummary, _host_blocks, _logical_block, _logical_input, _validated
+from .method import _LOGICAL, ReductionSummary, _host_blocks, _logical_block, _logical_input, _validated
 from .records import LogicalPreparation, QSCIReconstruction
 
-FORMAT = "qsci/6"
+FORMAT = "qsci/8"
 
 
 def save(plan, files):
@@ -44,10 +44,12 @@ def save(plan, files):
     )
 
 
-def load(saved, files):
+def load(method_type, saved, files):
     """Rebuild the bound Plan from an index written by `save`, without planning again.
 
-    The Method is rebuilt from its saved fields and preparation inputs and the
+    The Method is rebuilt as ``method_type``, the QSCI class or subclass that
+    the caller passed to ``load_run`` or ``load_result`` and that the saved
+    class name matched, from its saved fields and preparation inputs, and the
     Plan from its saved record. A quantum Plan rebinds its saved blocks. A
     Plan of supplied counts rebinds the saved counts, which must carry the
     identity the Plan recorded, and its classical computation.
@@ -60,7 +62,7 @@ def load(saved, files):
                                        else files.read_state(item)
                                        for item, described in zip(saved["preparations"], fields["preparations"],
                                                                   strict=True))
-    method = QSCI(**fields)
+    method = method_type(**fields)
     problem = files.read_problem(saved["problem"])
     reconstruction = saved["plan"]["reconstruction"]
     measured = problem

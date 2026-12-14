@@ -299,7 +299,7 @@ With gate or measurement twirling turned on, the Sampler runs `num_randomization
 
 Without twirling, the same requests returned 1000 and 2000 shots. The Sampler's `default_shots`, 4096 for the client-side Sampler (`qiskit_ibm_runtime/options_models/sampler.py`, line 28), applies only to a request that gives no shot count.
 
-For counts, NWQLib writes `twirling.enable_gates` and `twirling.enable_measure` as an explicit `false` unless `options_json` sets them to `true` (`_options` in `backends/ibm_runtime.py`). With either set to `true`, preparation requires `num_randomizations` and `shots_per_randomization` as integers whose product is the requested shots, so the Sampler returns the requested number (`IBMRuntimeBackend.prepare`, [IBM Runtime](ibm.md#ibm-runtime-prepared-execution)).
+For counts, NWQLib writes `twirling.enable_gates` and `twirling.enable_measure` as an explicit `false` unless `options_json` sets them to `true` (`_options` in `backends/ibm_runtime.py`). With either set to `true`, preparation requires `num_randomizations` and `shots_per_randomization` as integers whose product is the requested shots, so the Sampler returns the requested number (`IBMRuntimeBackend.counts_shot_range` and `IBMRuntimeBackend.admit_preparation`, [IBM Runtime](ibm.md#ibm-runtime-prepared-execution)).
 
 ### NWQLib 1.0.4 with qiskit-ibm-runtime 0.52.0 {#nwqlib-104-with-runtime-052}
 

@@ -59,6 +59,8 @@ def test_empty_overlap_subspace_publishes_unavailable_result():
     assert result.pencil.kept_rank == 0
     assert len(result.pencil.overlap) == 1
     assert result.stop_reason == "no_usable_overlap_subspace"
+    assert not any(item.fact.quantity == "sampling" for item in result.facts)
+    assert result.assess(component="sampling", absolute_tolerance=.01).status == "INCONCLUSIVE"
 
 
 def test_two_givens_subspace_reproduces_independent_qr_energy():

@@ -92,8 +92,9 @@ class RunData:
     are read-only.
 
     Attributes:
-        observations: Every observation the Run collected, as an
-            `ObservationView`. Its `chunks` are the
+        observations: The measurements selected for this analysis, as an
+            `ObservationView`. `Run.analyze` can add selected counts to the
+            original measurements. Its `chunks` are the
             [`ObservationChunk`][nwqlib.execution.ObservationChunk] records,
             each holding one recorded batch of outputs or the outputs of one
             trajectory point.
@@ -112,8 +113,6 @@ class RunData:
             adaptive Method, as JSON text, or `None`.
         method_context: Analysis data that the Method keeps with the Result,
             without its private working caches, or `None`.
-        forecast: The `PlanEstimate` given to the Run, or `None`.
-        allocation: The `Allocation` given to the Run, or `None`.
     """
 
     observations: object
@@ -122,8 +121,6 @@ class RunData:
     artifacts: tuple = ()
     controller: object = None
     method_context: object = None
-    forecast: object = None
-    allocation: object = None
 
     def artifact(self, manifest):
         """Return the `ArtifactHandle` of one saved array, without copying its data.
@@ -144,6 +141,13 @@ class RunData:
             if handle.manifest.content_id == identity:
                 return handle
         raise ValueError("the requested array was not stored with this result")
+
+
+# What a Result without its Plan or run data is, and where to find one that has them, for the refusals of
+# Result.plan and Result.data, which analyze and verify read.
+_DETACHED = (", as for a copy made with result.revise(...) or a Result built from its fields. Call analyze on "
+             "the Result that solve, run.wait() or load_result returned, or load a Result saved with "
+             "result.save(path) by load_result(path)")
 
 
 class Result(Record):
@@ -226,11 +230,13 @@ class Result(Record):
         """The [`Plan`][nwqlib.core.planning.Plan] this Result was computed from.
 
         Raises:
-            ValueError: If no Plan is attached, as for a Result built from
-                its fields alone. `load_result` attaches the saved Plan.
+            ValueError: If no Plan is attached, as for a copy made with
+                `revise` or a Result built from its fields alone. The Result
+                that `solve`, `run.wait()` or `load_result` returns has its
+                Plan attached.
         """
         if self._plan is None:
-            raise ValueError("result has no live Plan; load_result restores the saved selection")
+            raise ValueError("this Result has no Plan attached" + _DETACHED)
         return self._plan
 
     @property
@@ -241,10 +247,11 @@ class Result(Record):
         saved arrays of the Run.
 
         Raises:
-            ValueError: If no run data is attached.
+            ValueError: If no run data is attached, as for a copy made with
+                `revise` or a Result built from its fields alone.
         """
         if self._data is None:
-            raise ValueError("result has no acquisition data attached")
+            raise ValueError("this Result has no run data attached" + _DETACHED)
         return self._data
 
     def _attach(self, plan, data):
@@ -280,6 +287,16 @@ class Result(Record):
             raise ValueError("a result cannot be rebound to different data")
         self.validate_plan(plan)
         self._plan, self._data = plan, data
+        return self
+
+    def _has_estimate(self):
+        """Results that can report a missing answer override this for accuracy assessment."""
+        return True
+
+    def _restored(self):
+        # load_result and load_run call this after attaching a Result read
+        # from its saved archive. A Result type that reuses a saved
+        # reduction in a later analysis accepts it here (FixedGCIMResult).
         return self
 
     def validate_plan(self, plan):
@@ -550,7 +567,11 @@ class Result(Record):
         execution mode, then the first prepared target, how many of the
         collected observation records this Result used, and the number of
         attempts with the uncertain attempts and the failed classical
-        computations. Without an
+        computations. When ``run.change_container`` changed the IBM Batch or
+        Session, one line points to ``data.trace.container_changes``. It
+        claims neither that the device conditions differed nor that data from
+        both sides entered the value, since a change can come before any job.
+        Without an
         attached Plan or run data, the corresponding line says so. The last
         line always says ``accuracy not assessed``, because a Result stores no
         assessment and only an explicit ``assess`` call compares it with an
@@ -572,6 +593,9 @@ class Result(Record):
             lines.append(f"{target}; data: {len(self.contribution_ids)}/{len(data.observations.chunks)} chunks used; "
                          f"{len(data.trace.events)} attempts" + (f", {uncertain} uncertain" if uncertain else "")
                          + (f", {failed} failed host invocations" if failed else ""))
+            if data.trace.container_changes:
+                lines.append("IBM Batch or Session changed during the Run (data.trace.container_changes), so jobs "
+                             "before and after a change can have run under different device conditions")
         lines.append("accuracy not assessed")
         return "\n".join(lines)
 
@@ -586,8 +610,8 @@ class Result(Record):
 
         The dictionary holds the printed summary and the JSON forms of the
         Plan, the Result, the attempt history, the observations, the
-        preparation records, the manifests of the saved arrays, the forecast,
-        the Allocation and the iteration state of an adaptive Method.
+        preparation records, the manifests of the saved arrays and the
+        iteration state of an adaptive Method.
 
         Each array manifest comes with `available`, which says whether the
         array can be read. The report sets it without reading the array. A
@@ -609,8 +633,8 @@ class Result(Record):
             report (dict): Keys `summary` (the printed summary), `plan`,
                 `result`, `trace` (the attempt history), `observations`,
                 `receipts` (the preparation records), `artifacts` (the
-                manifest and availability of each saved array), `forecast`,
-                `allocation` and `controller` (the iteration state of an
+                manifest and availability of each saved array) and
+                `controller` (the iteration state of an
                 adaptive Method). Values that need run data are `None` when
                 none is attached.
 
@@ -641,8 +665,6 @@ class Result(Record):
             receipts=None if data is None else [dump(receipt) for receipt in data.receipts],
             artifacts=None if data is None else [dict(manifest=dump(handle.manifest), available=handle.available)
                 for handle in data.artifacts],
-            forecast=None if data is None else dump(data.forecast),
-            allocation=None if data is None else dump(data.allocation),
             controller=None if data is None else data.controller)
 
     def save(self, path):

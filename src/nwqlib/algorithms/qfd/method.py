@@ -25,9 +25,9 @@ import numpy as np
 from pydantic import Field, model_validator
 
 from nwqlib._limits import ResourceLimitError
-from nwqlib._validation import reanalysis_settings
+from nwqlib._validation import AnalysisReal
 from nwqlib.algorithms._eigen_inputs import eigen_operator, eigen_state, require_eigenproblem
-from nwqlib.algorithms._eigen_support import matched_chunks
+from nwqlib.algorithms._eigen_support import matched_chunks, sampled_counts
 from nwqlib.algorithms.gcim.fixed_basis import (
     FixedGCIMReconstruction,
     PencilAcquisition,
@@ -37,17 +37,15 @@ from nwqlib.algorithms.gcim.fixed_basis import (
     _pair_work_total,
     _pencil_admission,
     _sampled_construction,
+    admit_grouped_work,
+    analysis_cutoff,
     exact_pair_pencil,
+    grouped_pencil,
     pair_reduction_allowance,
     pencil_pairs,
-    pooled_statistics,
-    processed_pauli_enclosure,
-    read_groups,
     resolve_acquisition,
     sampled_settings,
-    solve_pencil,
 )
-from nwqlib.algorithms.gcim.pencil import assemble_pair_pencil
 from nwqlib.algorithms.protocol import AlgorithmDescriptor, ApplicabilityError, Method
 from nwqlib.blocks import SelectedConstruction, select_preparation
 from nwqlib.core.analysis import capture_analysis_origin
@@ -236,9 +234,9 @@ class QFD(Method):
     costs controlled steps. With `"controlled"`, both complete preparations
     are controlled.
 
-    With `shots=None`, every pair is reduced to `H0_ij` and `S_ij` from its
-    simulated state by exact readout, that is, without shot sampling,
-    subject to numerical rounding.
+    With `shots=None` and `sampling=None`, exact readout reduces each
+    measured pair's simulated state to `H0_ij` and `S_ij` without shot
+    sampling, subject to numerical rounding.
 
     With `shots=n`, a diagonal pair has one
     [setting](../../glossary.md#setting) for each of the G qubit-wise
@@ -283,6 +281,8 @@ class QFD(Method):
     controlled powers of V, the measurement basis changes and the backend's
     qubit routing.
 
+    With `with_batching`, all circuits prepared together are checked before
+    the first job, including those with different shot counts.
     Each circuit is checked just before its submission. One whose depth
     exceeds the depth limit D or is unavailable is not submitted, and the
     run raises `nwqlib.backends.inspection.NativeDepthCapRefusal`. Settings
@@ -331,7 +331,8 @@ class QFD(Method):
             saved with the Method. It requires `evolution="fermionic_blocks"`,
             and its `evolution_input` must equal the content hash of
             `evolution_terms`. A generator from another source needs none.
-        overlap_cutoff: Default `1e-12`, positive. Overlap eigenvectors with
+        overlap_cutoff: Default `1e-12`. A finite positive Python or NumPy
+            real number, and a boolean is refused. Overlap eigenvectors with
             eigenvalues above it are kept for the solve.
         max_basis_size: Default `64`. Largest accepted number of powers.
         max_bytes: Default `None`, the physical memory of this computer.
@@ -342,8 +343,7 @@ class QFD(Method):
             it is built. It does not bound the process memory.
         max_analysis_work: Default `None`, no limit. Optional limit on the
             work of the projected solve and of each pass of the grouped
-            count analysis, checked at planning for one measurement per
-            setting and again before the stored counts are decoded.
+            count analysis. The analysis checks the actual number of bins before decoding.
         max_products: Default `None`, no limit. Optional limit on
             the summed classical work of the exact pair reductions.
         input_conversion: Default `"auto"`, which keeps Pauli input as it
@@ -365,8 +365,8 @@ class QFD(Method):
             conditions that
             [`FixedGCIM`][nwqlib.algorithms.gcim.fixed_basis.FixedGCIM]
             describes for the same field. See `max_2q_depth` above.
-        sampling: Default `None`, which measures every setting with the
-            `shots=` of the call. A
+        sampling: Default `None`, which uses exact readout when `shots`
+            is omitted and otherwise takes `shots` per setting. A
             [`PencilSampling`][nwqlib.algorithms.gcim.fixed_basis.PencilSampling]
             replaces `shots=` with a pilot stage and a main stage, and the
             pilot decides the shots per setting of the main stage, as for
@@ -426,7 +426,7 @@ class QFD(Method):
     evolution: Literal["pauli_terms", "fermionic_blocks"] = "pauli_terms"
     evolution_terms: OperatorData | None = None
     evolution_diagnostics: QFDEvolutionDiagnostics | None = None
-    overlap_cutoff: Annotated[Real, Field(gt=0)] = 1e-12
+    overlap_cutoff: Annotated[AnalysisReal, Field(gt=0)] = 1e-12
     # The limits follow FixedGCIM: an untuned basis ceiling, optional work
     # and count limits, and max_bytes=None for the physical memory.
     max_basis_size: PositiveInt = 64
@@ -438,6 +438,11 @@ class QFD(Method):
     max_2q_depth: Count | None = None
     sampling: PencilSampling | None = None
     result_type: ClassVar[type] = QFDResult
+    _independent_points: ClassVar[bool] = True
+    _additional_counts: ClassVar[bool] = True
+    # before_submit checks max_2q_depth, so a batch checks each circuit before
+    # preparing the next (_prepared_execution._check_depth_before_batch).
+    _checks_native_depth: ClassVar[bool] = True
 
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
 
@@ -473,8 +478,10 @@ class QFD(Method):
         if self.sampling is not None:
             if shots is not None:
                 raise ValueError("QFD.sampling sets the shots of every setting and stage; omit shots=")
-            # Plan.shots marks a counts Plan at the two-shot stage minimum.
-            # The stages bind each setting's actual shots (gcim.pencil_workflow).
+            # The construction below takes the counts route with the
+            # two-shot stage minimum, the least that a stage binds. The Plan
+            # records no shots, because the stages bind each setting's shots
+            # (gcim.pencil_workflow) and Plan.measurements states their budget.
             shots = 2
         if problem.subspace is not None:
             raise ApplicabilityError("QFD generates its own basis and does not accept a requested subspace")
@@ -597,7 +604,7 @@ class QFD(Method):
             method=self,
             output=output,
             execution=execution,
-            shots=shots,
+            shots=None if self.sampling is not None else shots,
             randomness=rng.snapshot(),
             construction=construction,
             experiments=tuple(experiments),
@@ -621,10 +628,17 @@ class QFD(Method):
         return plan._bind(blocks=blocks, operator=operator, reference=reference)
 
     def before_submit(self, plan, prepared, *, run):
-        """Refuse a circuit whose native two-qubit depth exceeds `max_2q_depth` or is unavailable, before the Run records its submission."""
+        """Refuse a circuit whose native two-qubit depth exceeds `max_2q_depth` or is unavailable, or whose fixed sampling stream the Run already uses, before the Run records its submission.
+
+        The pencil noise estimate pools the shots of a setting as independent
+        draws. A fixed-seed sampler restarts at the same draws. Reuse can change
+        the pilot allocation and understate the main variance even when two
+        settings return different histograms.
+        """
         from nwqlib.backends.inspection import check_native_depth_cap
 
-        check_native_depth_cap(prepared, self.max_2q_depth)
+        check_native_depth_cap(prepared, self.max_2q_depth, run=run)
+        run.admit_count_preparations(prepared, likelihood=False)
 
     def reduction_allowance(self, plan, point, *, observation, width, run):
         """Check a point's workspace and, under ``max_products``, the summed pair work, and return the remaining allowance or None (``pair_reduction_allowance``)."""
@@ -652,6 +666,22 @@ class QFD(Method):
 
         return CATALOG_REASON
 
+    def measurements(self, plan):
+        """Under PencilSampling, a pilot and a main stage over the m settings that spend ``total_shots`` exactly, else the default.
+
+        As for FixedGCIM, the stages measure each of the Plan's m
+        experiments once, with the pilot budget of
+        ``gcim.pencil_sampling.pilot_split``
+        (``_eigen_support.two_stage_measurements``).
+        """
+        if self.sampling is None:
+            return super().measurements(plan)
+        from nwqlib.algorithms._eigen_support import two_stage_measurements
+        from nwqlib.algorithms.gcim.pencil_sampling import pilot_split
+
+        m = len(plan.experiments)
+        return two_stage_measurements(m, lambda: pilot_split(self.sampling.total_shots, self.sampling.pilot_fraction, m))
+
     def prepare(self, plan, *, run, settings="first"):
         """Prepare the next pilot or main setting under PencilSampling (``gcim.pencil_workflow``), else the static path.
 
@@ -667,10 +697,13 @@ class QFD(Method):
     def execute(self, plan, *, run):
         """Run the pilot and main stages of ``gcim.pencil_workflow`` under PencilSampling, else the static path."""
         if self.sampling is None:
+            if plan.reconstruction.pencil.groups:
+                from nwqlib._prepared_execution import execute_static
+                return execute_static(plan, run=run, before_work=lambda: admit_grouped_work(run, plan.reconstruction.pencil))
             return super().execute(plan, run=run)
         from nwqlib.algorithms.gcim.pencil_workflow import execute_stages
 
-        return execute_stages(plan, run=run, rec=plan.reconstruction.pencil, label="QFD")
+        return execute_stages(plan, run=run, rec=plan.reconstruction.pencil, label="QFD", execute=QFD.execute)
 
     def recover_analysis(self, plan, *, run):
         """Clear an interrupted PencilSampling allocation or final analysis for an explicit retry (``gcim.pencil_workflow``)."""
@@ -688,14 +721,14 @@ class QFD(Method):
         saved iteration state (``gcim.pencil_workflow.frozen_allocation``),
         so neither the pilot solve nor the allocation is repeated.
         """
-        reanalysis_settings(settings, ("overlap_cutoff",), "QFD")
-        cutoff = settings.get("overlap_cutoff", self.overlap_cutoff)
-        if not isinstance(cutoff, (int, float)) or not 0 < cutoff < float("inf"):
-            raise ValueError("overlap_cutoff must be finite and positive")
+        return self._analyze(plan, data, analysis_cutoff(self, settings, "QFD"))
+
+    def _analyze(self, plan, data, cutoff, moments=None):
+        """Analyze ``data`` at ``cutoff``, reusing ``moments`` confirmed for this Plan and data (``grouped_pencil``)."""
         rec = plan.reconstruction.pencil
         fields = dict(estimates=(), pairs=(), group_moments=(), sampled_pair_variances=())
         if self.sampling is not None:
-            from nwqlib.algorithms.gcim.pencil_workflow import frozen_allocation, stage_chunks
+            from nwqlib.algorithms.gcim.pencil_workflow import frozen_allocation
 
             fields["shot_allocation"] = frozen_allocation(plan, data)
         if not rec._nonidentity_count():
@@ -706,30 +739,18 @@ class QFD(Method):
             missing, ids, pencil = (), (), None
             eigenvalue, reference, lowering = shift, shift, 0.0
         else:
-            if plan.shots is None:
+            if not sampled_counts(plan):
                 fields["pairs"], missing, ids, pencil = exact_pair_pencil(self, plan, data, rec, cutoff, label="QFD")
             else:
-                chunks = tuple(chunk for chunk, _ in matched_chunks(plan, data))
-                if self.sampling is not None:
-                    chunks = stage_chunks(chunks, 1)
-                moments = read_groups(
-                    chunks, rec.settings(),
-                    members=[group.indices for group in rec.groups], rows=rec.nonidentity_terms,
-                    num_qubits=rec.num_qubits, basis_size=rec.basis_size, max_bytes=self.max_bytes,
-                    max_analysis_work=self.max_analysis_work, label="QFD")
-                estimates, missing, pairs, variances = pooled_statistics(rec.settings(), moments, rec.identity_shift)
-                pencil = None
-                if not missing:
-                    h, s = assemble_pair_pencil(rec.basis_size, pairs)
-                    pencil = solve_pencil(h, s, cutoff=cutoff, sampled=True, enclosure=processed_pauli_enclosure(rec),
-                                          identity_shift=rec.identity_shift)
+                moments, estimates, missing, variances, pencil = grouped_pencil(
+                    plan, data, rec, cutoff, label="QFD", moments=moments)
                 ids = tuple(row.contribution_id for row in moments)
                 fields.update(estimates=estimates, group_moments=moments, sampled_pair_variances=variances)
             eigenvalue = pencil.eigenvalues[0] if pencil is not None and pencil.eigenvalues else None
             i0 = plan.reconstruction.reference_index
             reference = None if pencil is None else pencil.hamiltonian[i0][i0].real
             lowering = None if eigenvalue is None else reference - eigenvalue
-        return QFDResult(
+        result = QFDResult(
             plan_id=plan.content_id,
             construction_id=plan.construction.content_id,
             observation_id=data.observations.content_id,
@@ -742,9 +763,13 @@ class QFD(Method):
             analysis_cutoff=cutoff,
             origin=capture_analysis_origin(analyzer=METHOD, method_id=self.content_id,
                                            dependencies=("numpy", "scipy")),
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=eigenvalue is not None,
+                                         random_draws=False),
             **fields,
         )._attach(plan, data)
+        if rec._nonidentity_count() and sampled_counts(plan):
+            result._reduction = result.group_moments
+        return result
 
     def save_archive(self, plan, files):
         """Save the chosen inputs and blocks so loading can rebind them without planning again (``archive.save``)."""

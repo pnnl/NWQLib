@@ -2,9 +2,10 @@
 
 These operations act only on projected matrices. They do not construct basis
 states, evaluate operators, or certify physical accuracy of sampled estimates.
-FixedGCIM, ADAPT and Lanczos all reduce their obtained (H, S) pairs here, so
-the input checks, rank cutoff and reported diagnostics mean the same thing
-in every projected method.
+FixedGCIM, ADAPT, QFD and Lanczos share the overlap filtering and solve.
+The caller selects the cutoff and the pencil. Lanczos reports the backward
+error on its normalized pencil, while the other three use the physical
+pencil including the identity shift.
 """
 
 from __future__ import annotations
@@ -45,8 +46,9 @@ class _GeneralizedEigenResult:
         overlap_eigenvalues: Ascending eigenvalues of S before thresholding, shape (m,).
         kept_overlap_rank: r, the number of overlap eigenvalues above the cutoff.
         residual_norm: ||H c - E S c||_2 of the lowest pair.
-        generalized_eigenpair_backward_error: Dimensionless residual_norm/((||H||_F + |E| ||S||_F) ||c||),
-            or None when the denominator or the ratio is not a finite positive binary64 value.
+        generalized_eigenpair_backward_error: Dimensionless residual_norm/((||H||_F + |E| ||S||_F) ||c||).
+            A zero computed residual gives 0.0. For a nonzero residual the value is None if
+            the denominator or ratio is outside the positive finite binary64 range.
         overlap_normalization_error: |c^dagger S c - 1| of the lowest vector with the supplied S.
         overlap_eigenvectors: Eigenvectors of S, shape (m, m), kept only on request, else None.
     """

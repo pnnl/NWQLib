@@ -7,7 +7,6 @@ from nwqlib.core.analysis import capture_analysis_origin
 from nwqlib.core.records import Float64
 from nwqlib.evidence.error_model import ErrorModel, ErrorTerm, FramedFact, exact_readout_sampling
 from nwqlib.evidence.records import Evidence, Fact
-from nwqlib.problems.inputs import PhysicalScale, compose_recovery
 from nwqlib.problems.records import Solution, StateVector, Samples, NormSquared, NormalizedExpectation, QuadraticForm
 from .primary_records import ASSERTED_L_BOUNDS, METHOD, LCHSAnalysis
 from .quantum import observed_bits
@@ -167,43 +166,6 @@ def analyze(plan,data):
     return analyze_quantum(plan,data,chunks)
 
 
-def projected_moments(data,chunk):
-    """Saved statistics of the exact reduction, validated against the record that produced it.
-
-    The circuit width is that of the attached declaration (its coordinates and
-    valued selectors partition the circuit wires), so the amplitude counts
-    (``populations``) come from the declaration and not from the saved data.
-
-    The projected reduction routine bounds the masses it forms from saved amplitudes with
-    its scaled two-pass allowance. It resolves only the receipt's
-    amplitude-derived masses label. Mass validation uses the resulting
-    qualified saved-state budget (``PreparedArtifact.saved_state_error``,
-    classical phase product included), or the propagated window of the
-    record that produced it (``saved_state_probability_window``) when another
-    assumption remains unavailable. Data collection and the reported result
-    use the same saved_state_error and saved_state_probability_window.
-    """
-    import json
-    from nwqlib._quantum_readout import (PROJECTED_KERNEL, PROJECTED_MASS_EXCLUSIONS, PROJECTED_MOMENTS,
-                                         projected_populations, projected_statistics)
-    from .primary_records import LCHSProjectedMoments
-    receipt = {receipt.content_id:receipt for receipt in data.receipts}.get(chunk.prepared_id)
-    if receipt is None or not chunk.declares_readout_of(receipt):
-        raise ValueError("LCHS exact reduction needs its producing preparation receipt")
-    point = receipt.observation.point(chunk.point)
-    if point.kind != "reduction" or point.reducer != PROJECTED_MOMENTS:
-        raise ValueError("projected statistics require the projected_moments reducer")
-    parameters = json.loads(point.parameters)
-    width = len(parameters["coordinates"])+len(parameters["success"])+len(parameters["conditions"])
-    stats = projected_statistics(
-        chunk, parameters, width,
-        delta=receipt.saved_state_error(PROJECTED_MASS_EXCLUSIONS)[0],
-        window=receipt.saved_state_probability_window,
-    )
-    return LCHSProjectedMoments(kernel=PROJECTED_KERNEL,**stats,populations=projected_populations(parameters,width),
-        contribution_id=chunk.content_id)
-
-
 def _coalesced(terms):
     """Return the nonidentity Pauli coefficients summed per label and the summed identity coefficient.
 
@@ -293,8 +255,9 @@ def _vector_publication(plan,chunks):
             None if scale is None else scale.squared_as_float())
 
 
+_TABLE_CHOICE = "If a setting is measured more than once, choose its table independently of the measured outcomes."
 _PAIR_SAMPLING = ("Hoeffding bound of the equal-weight mean of independent bounded row means, for the complete "
-                  "predeclared row table")
+                  "predeclared row table. " + _TABLE_CHOICE)
 
 
 def _sampling_fact(frame,value,failure,*,assumption=_PAIR_SAMPLING,
@@ -309,9 +272,9 @@ def _sampling_fact(frame,value,failure,*,assumption=_PAIR_SAMPLING,
                      "binary64 evaluation; no enclosure of the rounded scores, their reduction or the radius")))
 
 
-_COUNTS_SAMPLING = ("Hoeffding bound for each counts setting's independent shots, summed over settings with the "
-                    "failure probability split equally; a statistical radius of the finite circuit's "
-                    "moment, not its bias against the physical solution")
+_COUNTS_SAMPLING = ("Hoeffding bound for each setting's independent shots with the failure probability split "
+                    "equally among settings. The sum bounds sampling error in the finite circuit's moment and "
+                    "excludes its bias against the physical solution. " + _TABLE_CHOICE)
 
 
 def _counts_radius(rec,output,groups,value,failure,*,returned=None):
@@ -554,7 +517,11 @@ def sampled_pair_progress(run):
     branches and one observable term. The function reads the Run's saved
     data, checks every present row's data collection as the complete analysis
     does, and returns which rows are completed and missing with the signed
-    sums of their scores. It changes no Run state and saves nothing.
+    sums of their scores. It changes no Run state and saves nothing. A row
+    measured directly counts once its data are collected, when it is the
+    row's only direct measurement or the one chosen with
+    `run.collect(chunk, primary=True)` ([Settings submitted
+    directly](../../run_archives.md#settings-submitted-directly)).
 
     This progress view gives the sums of fully measured rows. The final
     Result also gives descriptive means using shots from shortened rows.
@@ -584,14 +551,16 @@ def sampled_pair_progress(run):
     Raises:
         ValueError: If the Run's Plan is not a sampled-pair LCHS Plan, or a
             data collection differs from its planned row, repeats one or does
-            not belong to the Plan.
+            not belong to the Plan, or a row has several direct measurements
+            and you have not chosen one with `primary=True`.
     """
     import numpy as np
     from nwqlib.core.records import FrozenArray
     from .primary_records import LCHSPairProgress
-    plan,data = run.plan,run.data
+    plan = run.plan
     if plan.method.descriptor.method!="lchs" or getattr(plan.reconstruction,"pair_rows",None) is None:
         raise ValueError("sampled_pair_progress needs a Run of a sampled-pair LCHS Plan")
+    data = run._fixed_data()
     moments,done,scores,returned,_ = _pair_rows(plan,_chunks(plan,data,partial=True))
     rows = plan.reconstruction.pair_rows
     missing = np.setdiff1d(np.arange(rows.clusters,dtype=np.int64),np.asarray(done,dtype=np.int64))
@@ -618,6 +587,11 @@ def _pair_analysis(plan,data,chunks):
     accuracy request owns the confidence of its Plan, whose rows it chose
     (`sampled_plan.sampled_accuracy_shots`): its 1 - confidence replaces
     SampledPairs.fail_prob.
+
+    Rows measured on one fixed sampler stream (`_shared_stream_rows`) are not
+    independent row means, so such data keep their raw estimates and
+    deterministic bias bounds. The sampling radius and covering interval
+    are unavailable, and the sampling fact is marked unknown.
     """
     from .primary_records import LCHSPairEstimate
     from .sampled_moments import hoeffding_radius, pair_confidence, ratio_interval
@@ -630,8 +604,9 @@ def _pair_analysis(plan,data,chunks):
     bias_q = None if bias_n is None else bias.observable_bound*bias_n
     accuracy = plan.selection_accuracy
     failure = method.estimator.fail_prob if accuracy is None else 1.0-accuracy.confidence
-    confidence = pair_confidence(moments,failure=failure,quantities=quantities,
-                                 bias_q=bias_q,bias_n=bias_n)
+    shared = _shared_stream_rows(data,chunks)
+    confidence = None if shared else pair_confidence(moments,failure=failure,quantities=quantities,
+                                                     bias_q=bias_q,bias_n=bias_n)
     scale = rows.scale
     def physical(value):
         return None if value is None else physical_moment(value,scale)
@@ -641,7 +616,9 @@ def _pair_analysis(plan,data,chunks):
         # Each drawn pair has equal weight even when the backend returns different shot totals.
         q_hat = fsum((moments.cluster_q, *(q for q, _ in short_means))) / observed
         n_hat = fsum((moments.cluster_n, *(n for _, n in short_means))) / observed
-    estimate = dict(quadratic_form=physical(q_hat) if rec.terms else None,norm_squared=physical(n_hat))
+    estimate = dict(quadratic_form=physical(q_hat) if "q" in quantities else None,norm_squared=physical(n_hat))
+    # The deterministic bias bounds hold whatever the sampling, so they are reported without a radius too.
+    estimate.update({f"bias_{name}":physical(bias_q if name=="q" else bias_n) for name in quantities})
     radii,samples = {},{}
     if confidence is not None:
         for name,(_,radius,share) in confidence.items():
@@ -649,7 +626,7 @@ def _pair_analysis(plan,data,chunks):
             samples[name] = hoeffding_radius(bound,share,moments.clusters)
             radii[name] = radius
             estimate.update({f"sampling_radius_{name}":physical(samples[name]),f"radius_{name}":physical(radius),
-                f"bias_{name}":physical(bias_q if name=="q" else bias_n),f"failure_{name}":share})
+                f"failure_{name}":share})
     if "n" in radii and radii["n"] is not None:
         interval = tuple(physical(value) for value in norm_domain_interval(n_hat,radii["n"]))
         estimate["norm_interval"] = None if None in interval else interval
@@ -665,7 +642,10 @@ def _pair_analysis(plan,data,chunks):
                      "branch coefficients, whose difference from the exact coefficients has no bound")
     if rec.pair_recipe is not None:
         notes.append(rec.pair_recipe.qualification)
-    if confidence is None:
+    if shared:
+        notes.append(f"{shared} of {rows.clusters} rows reuse the fixed sampler stream of another row, so the rows "
+                     "are not independent samples and no sampling radius or covering interval is given")
+    elif confidence is None:
         notes.append(f"raw means use {observed} nonempty rows with equal weights and their actual shot counts. "
                      "Interpreting shortened rows as planned requires outcome-independent returns. "
                      "The fixed-design covering radius is unavailable")
@@ -675,7 +655,7 @@ def _pair_analysis(plan,data,chunks):
     if rec.psd_premise == "user_assertion":
         notes.append(ASSERTED_L_BOUNDS)
     notes.extend(bias.reasons)
-    pair_estimate = LCHSPairEstimate(**estimate,qualification="; ".join(notes))
+    pair_estimate = LCHSPairEstimate(**estimate,qualification="; ".join(notes) + ". " + _TABLE_CHOICE)
     frame = plan.error_model.frame
     value = unavailable = numerator = None
     sampling = algorithmic = None
@@ -704,18 +684,44 @@ def _pair_analysis(plan,data,chunks):
             unavailable = "the raw sampled estimate is not representable in binary64"
     facts = (fact("algorithmic_approximation",frame,algorithmic,premise=rec.psd_premise,
                   reason="; ".join(bias.reasons) or "the deterministic bias of this output is unavailable"),
-             _sampling_fact(frame,sampling if value is not None else None,failure))
+             _sampling_fact(frame,sampling if value is not None else None,failure,
+                            **({"reason":"rows reuse one fixed sampler stream, so they are not independent samples"}
+                               if shared else {})))
     return LCHSAnalysis(**result_fields(plan,data),value=value,unavailable=unavailable,numerator=numerator,
         numerator_frame='unit' if isinstance(output,NormalizedExpectation) else 'physical' if isinstance(output,QuadraticForm) else None,
         submitted_shots=rows.clusters*rows.repeats,returned_shots=returned,selected_shots=returned,
         pair_moments=moments,pair_estimate=pair_estimate,facts=facts)
 
 
+def _shared_stream_rows(data,chunks):
+    """Return how many rows' counts came from a fixed sampler stream that another row of the data also used.
+
+    A backend sampler with a fixed seed repeats its random draws, so two rows
+    measured on one such stream (the seed with the backend configuration,
+    target, compiler and environment, `_prepared_execution._same_stream`) are
+    not independent row means. The first row of each stream is not counted.
+    A row without a preparation record, or with another sampling kind, shows
+    no known reuse, which does not establish independence.
+    """
+    from nwqlib._prepared_execution import _same_stream
+    receipts = {receipt.content_id:receipt for receipt in data.receipts}
+    by_seed,shared = {},0
+    for chunk in chunks.values():
+        receipt = receipts.get(chunk.prepared_id)
+        if receipt is None or receipt.counts_sampling.kind != "fixed_seed":
+            continue
+        earlier = by_seed.setdefault(receipt.counts_sampling.seed,[])
+        shared += any(_same_stream(other,receipt) for other in earlier)
+        earlier.append(receipt)
+    return shared
+
+
 def analyze_quantum(plan,data,chunks):
     """Reduce the simulated LCHS vector, exact reduction or counts in original coordinates."""
-    from nwqlib._quantum_readout import pair_float, pair_ratio, physical_shot_count, recover_scaled_pair, reduce_sample_arrays
+    from nwqlib._quantum_readout import (exact_projected_outputs, physical_shot_count, projected_record_fields,
+                                         reduce_sample_arrays)
     from nwqlib.core.records import FrozenArray
-    from .primary_records import LCHSSamples
+    from .primary_records import LCHSProjectedMoments, LCHSSamples
     rec,output = plan.reconstruction,plan.output
     if rec.pair_rows is not None:
         return _pair_analysis(plan,data,chunks)
@@ -732,35 +738,8 @@ def analyze_quantum(plan,data,chunks):
     elif plan.shots is None:
         if len(chunks)!=1 or first.point is None:
             raise ValueError("LCHS exact scalar output needs its one selected reduction")
-        reduction = projected_moments(data,first)
-        p,q = reduction.physical_mass,reduction.numerator
-        recovered = recover_scaled_pair(p,rec.recovery)
-        norm = None if recovered is None else pair_float(recovered)
-        if p[0]!=0:
-            # p represents positive mass m*2**e with 1/2 <= m < 1.
-            # For odd e, dividing sqrt(2*m) by two keeps the mantissa in [1/2, 1).
-            m,e = p
-            root = sqrt(m*2) if e%2 else sqrt(m)
-            scale = compose_recovery(PhysicalScale(mantissa=root/2 if e%2 else root,exponent=(e+1)//2 if e%2 else e//2),
-                rec.recovery)
-        else:
-            scale = PhysicalScale(mantissa=0.,exponent=0)
-        if isinstance(output,NormSquared):
-            value = norm
-            if value is None:
-                unavailable = 'physical norm squared is unavailable or unrepresentable'
-        elif isinstance(output,NormalizedExpectation):
-            if p[0]==0:
-                unavailable = 'normalized quantity is undefined for zero physical mass'
-            else:
-                value = pair_ratio(q,p)
-                unavailable = None if value is not None else 'normalized expectation is not representable'
-            numerator = value
-        else:
-            recovered = recover_scaled_pair(q,rec.recovery)
-            value = None if recovered is None else pair_float(recovered)
-            unavailable = None if value is not None else 'physical quadratic form is not representable'
-            numerator = value
+        reduction = LCHSProjectedMoments(**projected_record_fields(data,first,"LCHS"))
+        value,numerator,norm,scale,unavailable = exact_projected_outputs(reduction,rec.recovery,output)
     else:
         for setting in rec.settings:
             validate_readout_layout(chunks[setting.name],observed=observed_bits(rec),classical=plan.construction.program.classical)
@@ -822,7 +801,8 @@ def analyze_quantum(plan,data,chunks):
         observable_norm=fsum(abs(c) for _,c in rec.terms) if rec.terms else None)
     # Exact readout contributes a proved zero sampling error. Counts of a moment output carry their shot radius,
     # with the deterministic bias kept in algorithmic_approximation; Samples leave it unknown.
-    sampling = exact_readout_sampling(plan,data.observations,random_draws=False)
+    sampling = exact_readout_sampling(plan,data.observations, available=unavailable is None,
+                                      random_draws=False)
     if not sampling and isinstance(output,(NormSquared,QuadraticForm,NormalizedExpectation)) and unavailable is None:
         # An accuracy request owns the confidence of its Plan (LCHS.sampling_shots), whose shots it chose.
         accuracy = plan.selection_accuracy

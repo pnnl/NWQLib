@@ -1,24 +1,13 @@
-"""Backend capability declarations.
-
-A target states what it supports at three levels. Coarse capabilities name an
-execution kind. ``readouts``, ``artifacts`` and ``program_nodes`` name the
-exact observation kinds and inputs it accepts. ``instructions`` names the exact
-primitive gate or chosen block implementation, its control or adjoint form and
-its width. For each of these
-collections, None means unknown and an empty tuple means none, so profile assessment
-(``backends.assessment``) can tell an undeclared subset from an unsupported one.
-A coarse capability never certifies a readout or instruction that the target
-does not list.
-"""
+"""Backend capabilities and supported readouts."""
 
 from __future__ import annotations
 
 from enum import Enum
 from typing import Literal
 
-from pydantic import StrictBool, model_validator
+from pydantic import model_validator
 
-from nwqlib.core.records import Record, Source, Text
+from nwqlib.core.records import Record, Text
 from nwqlib.operators.access import Count
 
 
@@ -36,62 +25,9 @@ class BackendCapability(str, Enum):
     HOST_KERNEL = "host_kernel"
 
 
-class InstructionSupport(Record):
-    """One primitive gate or circuit-block implementation that a backend target supports, with its control, adjoint and width.
-
-    Build it with keyword arguments and list it in `BackendTarget.instructions`.
-    Each entry names exactly one of `primitive` and `implementation`.
-
-    Profile assessment counts a circuit block of a Plan as supported when
-    entries with the block's `controlled` and `adjoint` form name either of
-    these:
-
-    - the block's exact implementation [`Source`](../glossary.md#source),
-      with a `max_qubits` of at least the block's width
-    - every primitive gate of the block's decomposition, each with a
-      `max_qubits` of at least the gate's width plus one for a controlled
-      block
-
-    An entry whose `Source` has only the same name as the block's
-    implementation does not match.
-
-    Attributes:
-        primitive: Default `None`. Primitive gate among `"x"`, `"h"`, `"z"`,
-            `"sdg"`, `"cx"`, `"mc_z"` and `"phase"`.
-        implementation: Default `None`. The `Source` of the implementation of
-            a circuit block, as in the `implementation` field of the block's
-            `SelectedDefinition`. See
-            [`SelectedDefinition`][nwqlib.blocks.records.SelectedDefinition].
-        controlled: Default `False`. Whether the entry covers the controlled
-            form instead of the uncontrolled one.
-        adjoint: Default `False`. Whether the entry covers the adjoint form
-            instead of the original one.
-        max_qubits: Required. Largest supported instruction width, controls
-            included.
-
-    Raises:
-        ValueError: If both or neither of `primitive` and `implementation`
-            are given.
-    """
-
-    primitive: Literal["x", "h", "z", "sdg", "cx", "mc_z", "phase"] | None = None
-    implementation: Source | None = None
-    controlled: StrictBool = False
-    adjoint: StrictBool = False
-    max_qubits: Count
-
-    @model_validator(mode="after")
-    def _instruction(self):
-        if (self.primitive is None) == (self.implementation is None):
-            raise ValueError("declare exactly one primitive or selected implementation")
-        return self
-
-
 class BackendTarget(Record):
-    """What a simulator, cloud provider or export target supports, for profile assessment.
+    """Execution capabilities and readouts declared by a backend.
 
-    Pass it as `target=` to a
-    [`DeviceConfiguration`][nwqlib.backends.profiles.DeviceConfiguration].
     Start from a built-in target such as
     [`AER_STATEVECTOR_TARGET`][nwqlib.backends.targets.AER_STATEVECTOR_TARGET]
     and change fields with `revise`, or build one with keyword arguments,
@@ -99,11 +35,7 @@ class BackendTarget(Record):
     `name` and `provider` are required.
 
     For each optional collection, `None` means unknown and an empty tuple
-    means none, so profile assessment can tell an undeclared subset from an
-    unsupported one. An entry of `capabilities` never certifies a readout or
-    instruction that the target does not list. The
-    [profiles guide](../profiles.md) shows how these declarations decide the
-    capability check.
+    means none. Each readout needs its own declaration.
 
     Attributes:
         name: Required. Backend or target name.
@@ -117,9 +49,7 @@ class BackendTarget(Record):
         native_basis_gates: Default `()`. Native or preferred basis gates
             when known, in the given order.
         max_qubits: Default `None`. Advertised or configured qubit limit.
-        artifacts: Default `None`, unknown. Accepted input forms, such as
-            `"selected_construction"` (a Plan's construction), which profile
-            assessment requires.
+        artifacts: Default `None`, unknown. Accepted input formats.
         readouts: Default `None`, unknown. Supported observation kinds among
             `"pauli_expectation"`, `"counts"`, `"probabilities"`,
             `"host_scalars"`, `"amplitudes"`, `"estimated_observable"` and
@@ -136,16 +66,6 @@ class BackendTarget(Record):
             statistics during execution: a tuple of reducer names, or
             `"registered"` for every reducer in
             `nwqlib.core.planning.READOUT_REDUCERS`.
-        host_dependencies: Default `None`, unknown. Packages available to
-            classical routines on this target. Profile assessment requires
-            every dependency that a chosen routine declares to be listed.
-        instructions: Default `None`, unknown. Exact instruction subset,
-            including controls and adjoints, as
-            [`InstructionSupport`][nwqlib.backends.capabilities.InstructionSupport]
-            records, each naming one primitive gate or one implementation
-            `Source` and its width.
-        program_nodes: Default `None`, unknown. Supported Program node kinds.
-            See [Program](../glossary.md#program) in the glossary.
 
     Raises:
         ValueError: If a collection declares a value twice.
@@ -162,9 +82,6 @@ class BackendTarget(Record):
                             "estimated_observable", "trajectory"], ...] | None = None
     readout_features: tuple[Literal["multi_position", "views"], ...] | None = None
     reducers: tuple[Text, ...] | Literal["registered"] | None = None
-    host_dependencies: tuple[Text, ...] | None = None
-    instructions: tuple[InstructionSupport, ...] | None = None
-    program_nodes: tuple[Text, ...] | None = None
 
     @model_validator(mode="after")
     def _sets(self):
@@ -172,21 +89,16 @@ class BackendTarget(Record):
 
         Sorting gives equal declarations one content hash, so a saved target
         compares equal however its sets were written. The basis gate tuple
-        keeps its given order, and instruction entries sort by content hash.
+        keeps its given order.
         """
         for name in ("capabilities", "native_basis_gates", "artifacts", "readouts", "readout_features",
-                     "reducers", "program_nodes"):
+                     "reducers"):
             values = getattr(self, name)
             if values is not None and not isinstance(values, str):
                 if len(set(values)) != len(values):
                     raise ValueError(f"duplicate {name} declaration")
                 if name != "native_basis_gates":
                     object.__setattr__(self, name, tuple(sorted(values)))
-        if self.instructions is not None:
-            identities = [item.content_id for item in self.instructions]
-            if len(set(identities)) != len(identities):
-                raise ValueError("duplicate instruction support")
-            object.__setattr__(self, "instructions", tuple(sorted(self.instructions, key=lambda item: item.content_id)))
         return self
 
 def unsupported_readout(target, observation):

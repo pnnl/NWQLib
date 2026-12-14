@@ -25,16 +25,15 @@ To learn one family before changing it, read its guide from the problem definiti
 
 ## Reading order
 
-1. `src/nwqlib/scientist.py` defines the public functions `plan`, `compare`, `estimate`, `prepare`, `submit` and `solve` and the functions that load saved results. `search.py` ranks a supplied finite set of Plans. It can also rescore an existing `Comparison`, the object that `compare` returns, without replanning.
+1. `src/nwqlib/scientist.py` defines the public functions `plan`, `compare`, `estimate`, `prepare`, `submit` and `solve` and the functions that load saved results.
 2. `problems/records.py`, `problems/inputs.py` and `operators/inputs.py` define the mathematical inputs, the meaning of each output and the checked physical input data. Inputs keep coordinate, phase and normalization information. Each Method configures its own initialization.
 3. `core/planning.py` defines the shared Plan with its original Problem, Method and output, the saved state of the random-number generator, the [selected](glossary.md#selected) construction and the [reconstruction](glossary.md#reconstruction) data. `core/analysis.py` defines Result and its attached immutable [RunData](glossary.md#rundata). Reanalysis produces a new Result from that data.
 4. `algorithms/protocol.py` defines the Method hooks for planning, execution and analysis, and the optional hooks for verification and archives. `algorithms/registry.py` finds the trusted Method implementations that a caller names explicitly. Listing the available Methods does not load external implementations. Each configured Method type supplies the schema of its options.
 5. `ir/` and `blocks/` hold the Program's definitions, ordered calls, arguments and ports, and the selected [bindings](glossary.md#binding) to backend code. `ir/validation.py` checks a Program before any other part of the library reads it. The docstring of its checking class `_Admission` gives its model of qubit state, coherence epoch and correlation. `blocks/selection.py` binds each selected definition to trusted backend code by its exact [content hash](glossary.md#content-hash). `blocks/lowering.py` builds the Qiskit circuit from that same definition body. `resources/fold.py` totals resources from the applicable analytical cost rules (`ResourceLaw`) of the Program without building circuits. An unknown cost stays unknown.
 6. `execution.py` declares the observation, preparation-record, submission and limit records. `_prepared_execution.py` defines the Run with its preparation, submission and collection, the shared caches of backend objects and the cumulative [exposure](glossary.md#exposure). Backend connections in `backends/` take the readout that the Plan selected and return the backend configuration that was used. `_run_journal.py` writes the Run's progress to its [run log](glossary.md#run-log) on disk.
-7. `backends/assessment.py`, `profiles.py` and `telemetry.py` keep each device-profile prediction associated with its original allocation and with the executions measured against it. `inspection.py`, when called explicitly, inspects the backend circuits that were built. Formula estimates are not gate counts of optimized circuits.
-8. `evidence/` defines scoped error [facts](glossary.md#fact), statistical models, criteria and explicit verification relations. `Result.assess` does not turn a component bound into a total error certificate. Missing evidence remains [unknown](glossary.md#unknown).
-9. `artifacts.py` holds the immutable arrays that a Method requests. `saved_evidence.py` saves and restores Results, and its `read_report` reads the metadata-only report. `_choice_archive.py` restores selected input data through known or explicitly supplied Method code. `_run_archive.py` restores the [execution frontier](glossary.md#execution-frontier) of a Run, the state from which it resumes. Loading does not replan, normalize arrays or perform scientific analysis.
-10. `cli.py` provides the commands `algorithms`, `card`, `options`, `check-method` and `report`. `algorithms/authoring.py` checks a Method on one case that its author supplies, with an independently known answer and a deliberately wrong Result that the Method's checks must reject. `tests/_hadamard_method.py`, the test suite's reference external Method, implements a real Hadamard expectation using shared selected subroutines and the Run.
+7. `evidence/` defines scoped error [facts](glossary.md#fact), statistical models, criteria and explicit verification relations. `Result.assess` does not turn a component bound into a total error certificate. Missing evidence remains [unknown](glossary.md#unknown).
+8. `artifacts.py` holds the immutable arrays that a Method requests. `saved_evidence.py` saves and restores Results, and its `read_report` reads the metadata-only report. `_choice_archive.py` restores selected input data through known or explicitly supplied Method code. `_run_archive.py` restores the [execution frontier](glossary.md#execution-frontier) of a Run, the state from which it resumes. Loading does not replan, normalize arrays or perform scientific analysis.
+9. `cli.py` provides the commands `algorithms`, `card`, `options`, `check-method` and `report`. `algorithms/authoring.py` checks a Method on one case that its author supplies, with an independently known answer and a deliberately wrong Result that the Method's checks must reject. `tests/_hadamard_method.py`, the test suite's reference external Method, implements a real Hadamard expectation using shared selected subroutines and the Run.
 
 These properties hold across the package:
 
@@ -61,7 +60,7 @@ Adaptive methods such as [ADAPT-GCiM](algorithms/gcim.md) replace the static exe
 
 Each algorithm guide has a source map from implemented steps to their paper equations and the code that implements them. [References](references.md#where-each-source-is-used) lists those maps.
 
-- **Expectation.** `algorithms/expectation.py` implements finite Pauli selection, grouped exact readout, parity/count inference and optional readout calibration. `evidence/binary.py` and `statistics.py` keep the statistical assumptions chosen at planning.
+- **Expectation.** `algorithms/expectation.py` implements exact Pauli readout, grouped measurements and provider estimates. `evidence/binary.py` and `evidence/statistics.py` keep the statistical assumptions chosen at planning.
 - **Lanczos.** `src/nwqlib/algorithms/lanczos/method.py` selects the signed Chebyshev walk and its readout table and analyzes moments. Its sibling `readout.py` reads signed outcomes from the histograms of the coherent SELECT-basis readout. The sibling `numerical.py` builds the raw Chebyshev Gram matrix and pencil from moments and defines the allocation and cutoff rules. `src/nwqlib/_projected_eigensolver.py` thresholds and solves the pencil. `workflow.py` advances explicit sensitivity sampling through the common Run.
 - **GCiM and ADAPT.** For [GCiM](algorithms/gcim.md), the generator-coordinate-inspired method, read `src/nwqlib/algorithms/gcim/pencil.py` and `src/nwqlib/_projected_eigensolver.py` for the H/S pencil and its solve, then `fixed_basis.py`, which selects normalized trial columns and interprets transition measurements. For ADAPT, continue with these modules in order:
     - `adapt_inputs.py` for the pool and the commutators.
@@ -72,6 +71,8 @@ Each algorithm guide has a source map from implemented steps to their paper equa
 
     `src/nwqlib/subroutines/fermionic_pool.py` and `fermionic_circuits.py` define the generators and their exact circuits. The Table V test in `tests/test_fermionic_pool.py` compares every operator of the default spin-adapted pool with Table V of [Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3), including signs and repeated indices.
 
+- **QFD.** For [quantum filter diagonalization](algorithms/qfd.md), `src/nwqlib/algorithms/qfd/method.py` selects powers of one evolution step and `construction.py` builds the step and its controlled forms. QFD shares the measurement of basis pairs and the projected solve with `FixedGCIM`. With `PencilSampling`, both use `algorithms/gcim/pencil_workflow.py` to record the pilot measurements and allocate the main-stage shots.
+- **QSCI.** For [quantum-selected configuration interaction](algorithms/qsci.md), `src/nwqlib/algorithms/qsci/method.py` plans the measurements or accepts existing occupation counts. `guided.py` divides the total shots among the generated circuits, and `acquisition.py` associates counts with their measurement orbitals and settings. `selection.py` chooses the determinants and calls `kernels.py` for the projected solves and measured-space correction.
 - **LCHS.** For [LCHS](algorithms/lchs.md), linear combination of Hamiltonian simulation, read these modules in order:
     - `src/nwqlib/algorithms/lchs/method.py` and its siblings `selection.py` and `primary_records.py` connect `LinearDynamics` to the selected reconstruction and to the Result.
     - `plan_lchs` routes the problem. `select_dense` pads A and calls `time_independent_terms.py`, which applies the positive semidefinite (PSD) rule and asks `providers.py` for finite nodes and coefficients.
@@ -174,7 +175,7 @@ Comments next to the checks map each term of a formula to the arrays it counts, 
 - [ROADMAP.md](ROADMAP.md) describes current capabilities and separately identified open work.
 - `docs/scripts/golden_snapshot.py` and `docs/scripts/mutation_probes.py` support scoped behavior comparisons and discriminating mutations ([Validation commands](MAINTENANCE.md#validation-commands)). Passing them does not replace independent scientific evidence.
 
-## Code locations for inputs and search {#code-locations-for-inputs-and-search}
+## Code locations for inputs {#code-locations-for-inputs-and-search}
 
 ### Input relations
 
@@ -194,15 +195,6 @@ For the relations in [Conventions and derivations](inputs.md#conventions-and-der
 | Spin orbital $(p, \sigma)$ on mode $2p+\sigma$ | NWQLib convention | `operators/df.py` (`_rows`) |
 | Pauli L1 norm and spectral enclosure | Triangle inequality, unit-norm Pauli words | `operators/refinement.py` (`_pauli_values`) |
 | Sparse spectral enclosure and norm bound | Gershgorin circle theorem | `operators/refinement.py` (`_sparse_values`) |
-
-### Search ranking
-
-| Step | Documented rule | Code location |
-| --- | --- | --- |
-| Strict dominance, Pareto front and incomparable rows | [Read the ranking](search.md#read-the-ranking) | `search.SearchSelection` |
-| Objective values read from the Plans, their resource totals and forecasts | [Objectives](search.md#objectives) | `search._objective_value` |
-| Association of a selection with its Comparison, and rescoring without new work | [Rescore a comparison](search.md#rescore-a-comparison) | `search._comparison_identity`, `search.SearchSelection.validate_comparison` |
-| Exact arithmetic of the Pareto front | [Finite search frontier envelope](ENGINEERING_CONSTANTS.md#finite-search-frontier-envelope) | `search.scan`, `search.SearchSelection` |
 
 ## References
 

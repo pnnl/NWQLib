@@ -19,6 +19,7 @@ is dimensionless in the normalized frame K=(H-center*I)/alpha.
 from __future__ import annotations
 
 from nwqlib._limits import exceeds
+from nwqlib._validation import MAX_COUNT
 
 import math
 
@@ -89,38 +90,99 @@ def _allocate(total: int, weights: np.ndarray, *, minimum: int = 2) -> np.ndarra
     "Per-setting stage minimum"). Revisit the minimum only if the
     observation model or variance estimator changes.
 
+    The shares are computed in binary64. When their floors cannot spend the
+    total exactly, which can happen once the rest exceeds 2**53 (2**56 shots
+    over three equal settings would otherwise give three too many), the
+    same rule runs in exact integers: R = total - minimum*count splits as
+    divmod(R*W_i, sum(W)) over integer weights W_i on a common denominator,
+    and the R - sum(quotients) < count leftover shots go to the largest
+    remainders, lower index first. Integer weights are used as given, and
+    when they or the rest exceed 2**53, which binary64 cannot hold exactly,
+    the exact rule applies at once, since rounded weights could move a shot
+    between settings, as for the surplus weights of _apply_pilot_floor. An
+    array of Python integers (dtype object) counts as integer weights.
+
+    A share can exceed the count limit 2**63 - 1 of one setting. This is
+    not refused here, because _apply_pilot_floor can move shots away from
+    it, and the caller checks the final allocation.
+
     Returns:
-        Integer array of shots per setting, summing to total.
+        Integer array of shots per setting, summing to total: int64 when
+        every share fits, else Python integers (dtype object).
+
+    Raises:
+        ValueError: If total is below minimum*count, or the weights are not
+            finite, nonnegative and not all zero.
     """
     count = len(weights)
     if count == 0:
         return np.zeros(0, dtype=int)
     if total < minimum * count:
         raise ValueError(f"total shots requires at least {minimum * count} for {count} settings")
-    scaled = np.asarray(weights, dtype=float)
+    given = np.asarray(weights)
+    scaled = given.astype(float)
     if np.any(~np.isfinite(scaled)) or np.any(scaled < 0) or not np.any(scaled > 0):
         raise ValueError("allocation weights must be finite, nonnegative, and not all zero")
+    rest = total - minimum * count
     # Normalize by the maximum before summing to keep finite weights finite.
     scaled = scaled / np.max(scaled)
-    shares = (total - minimum * count) * scaled / math.fsum(scaled)
-    result = np.floor(shares).astype(int) + minimum
-    remainder = total - int(np.sum(result))
-    order = np.argsort(-(shares - np.floor(shares)), kind="stable")
-    result[order[:remainder]] += 1
-    return result
+    shares = rest * scaled / math.fsum(scaled)
+    floors = [int(share) for share in np.floor(shares)]
+    leftover = rest - sum(floors)
+    integral = given.dtype == object or np.issubdtype(given.dtype, np.integer)
+    if 0 <= leftover < count and not (integral and max(rest, int(given.max())) > 2**53):
+        order = np.argsort(-(shares - np.floor(shares)), kind="stable").tolist()
+    else:
+        if integral:
+            exact = [int(weight) for weight in given]
+        else:
+            ratios = [float(weight).as_integer_ratio() for weight in given]
+            denominator = max(den for _, den in ratios)  # Binary64 denominators are powers of two.
+            exact = [num * (denominator // den) for num, den in ratios]
+        whole = sum(exact)
+        split = [divmod(rest * weight, whole) for weight in exact]
+        floors = [quotient for quotient, _ in split]
+        leftover = rest - sum(floors)
+        order = sorted(range(count), key=lambda i: (-split[i][1], i))
+    for index in order[:leftover]:
+        floors[index] += 1
+    return _counts([share + minimum for share in floors])
+
+
+def _counts(shots):
+    """The Python integers ``shots`` as an int64 array when each fits, else as an array of Python integers."""
+    return np.array(shots, dtype=np.int64 if max(shots) <= MAX_COUNT else object)
 
 
 def _apply_pilot_floor(allocation: np.ndarray, pilot_shots: np.ndarray):
-    """Give every setting a feasible floor of main-stage shots, keeping nonbinding allocations.
+    """Give every setting a floor of main-stage shots that leaves the weights room to act, keeping nonbinding allocations.
 
     A pilot sensitivity near zero, possibly from sampling noise alone, would
-    otherwise leave that moment with almost no main-stage shots. Each
-    setting's floor is min(its returned pilot shots, uniform share), which is always
-    feasible. If no setting falls below its floor the allocation is
-    unchanged. Otherwise every setting receives its floor and the remaining
-    shots follow each setting's surplus above its floor. This is a starvation
-    heuristic (ENGINEERING_CONSTANTS "Sensitivity main floor"), not a
-    confidence statement.
+    otherwise leave that moment with almost no main-stage shots. Let M be
+    the main budget, k the number of settings, U_i the uniform split of M
+    (``_allocate(M, ones)``, the leftover to lower indices) and r_i the shots
+    that setting i returned in the pilot. The floor is
+
+        F_i = min(max(2, r_i), C_i),  C_i = 2 + floor((U_i - 2)/2).
+
+    Each setting keeps the two shots that its variance estimate needs. C_i
+    is the largest integer F with U_i - F >= F - 2, so the part of the
+    uniform share that the weights can still move is at least the
+    protection added above two. Hence 2 <= F_i <= U_i, and since
+    sum_i floor((U_i - 2)/2) <= (M - 2k)/2, the shots left after the floors
+    are M - sum_i F_i >= ceil((M - 2k)/2). For M > 2k the floors therefore
+    never use the whole main budget, whatever the pilot returned. Below C_i
+    the floor protects what the pilot returned, so a short pilot return
+    lowers it. This is a protection rule (ENGINEERING_CONSTANTS
+    "Sensitivity main floor"), not a variance optimum or a confidence
+    statement.
+
+    If no proposal falls below its floor, the allocation is unchanged, so a
+    uniform fallback (A = U >= F) stays uniform. Otherwise every setting
+    receives its floor, and the R = M - sum F_i shots left go to the
+    settings' surpluses s_i = max(A_i - F_i, 0) above their floors by
+    ``_allocate(R, s, minimum=0)``, ties to the lower index. A binding
+    setting makes sum s_i > R, so a donor always exists.
 
     Args:
         allocation: Integer main-stage shots per setting from _allocate.
@@ -131,24 +193,47 @@ def _apply_pilot_floor(allocation: np.ndarray, pilot_shots: np.ndarray):
         which keep the same total, the per-setting floor, and the number of
         settings whose proposed allocation was below its floor.
     """
-    total = int(np.sum(allocation))
+    # Python sums: three int64 counts can add up beyond 2**63 - 1.
+    total = sum(map(int, allocation))
     uniform = _allocate(total, np.ones(len(allocation)))
-    floor = np.minimum(pilot_shots, uniform)
+    # Python integers: U_i + 2 can exceed int64, so C_i is 2 + (U_i - 2)//2.
+    floor = _counts([min(max(2, int(returned)), 2 + (int(share) - 2) // 2)
+                     for returned, share in zip(pilot_shots, uniform, strict=True)])
     binding = int(np.count_nonzero(allocation < floor))
     if binding:
-        remaining = total - int(np.sum(floor))
+        remaining = total - sum(map(int, floor))
         # A deficient setting implies positive donor surplus whenever any
         # budget remains. Preserve donor proportions and stable-index ties.
-        allocation = (
-            floor
-            + _allocate(
-                remaining,
-                np.maximum(allocation - floor, 0),
-                minimum=0,
-            )
-            if remaining
-            else floor.copy()
-        )
+        extra = _allocate(remaining, np.maximum(allocation - floor, 0), minimum=0) if remaining else np.zeros_like(floor)
+        # Python integers: a floor and its share of the rest can add up beyond 2**63 - 1.
+        allocation = _counts([int(low) + int(more) for low, more in zip(floor, extra)])
+    return allocation, floor, binding
+
+
+def main_allocation(total: int, weights: np.ndarray, pilot_shots: np.ndarray):
+    """Return the main-stage shots of each setting: _allocate by the weights, then _apply_pilot_floor.
+
+    One setting can request at most 2**63 - 1 shots, the count limit of a
+    counts readout. Only the final allocation is checked against it, in
+    Python integers, because the floor can move shots away from a setting
+    whose proposal exceeds it (M = 2**63 + 4 with weights (1, 0, 0) and
+    64 pilot shots each proposes M - 4 to the first setting and ends at
+    M - 128).
+
+    Returns:
+        (allocation, floor, binding) of _apply_pilot_floor.
+
+    Raises:
+        ValueError: If a setting of the final allocation needs more than
+            2**63 - 1 shots, before any main-stage work.
+    """
+    allocation, floor, binding = _apply_pilot_floor(_allocate(total, weights), pilot_shots)
+    largest = max(map(int, allocation))
+    if largest > MAX_COUNT:
+        raise ValueError(
+            f"the main-stage allocation gives one setting {largest} shots, more than {MAX_COUNT}, the most one "
+            "setting can request. Nothing of the main stage was prepared or sent, and the pilot's results stay "
+            "saved. A new Plan with a lower total_shots measures both stages again")
     return allocation, floor, binding
 
 

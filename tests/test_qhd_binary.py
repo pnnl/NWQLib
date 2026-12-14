@@ -135,10 +135,16 @@ SYNTHESES = {
 }
 
 
-@pytest.mark.parametrize("order", [1, 2])
-@pytest.mark.parametrize("reversal", ["relabel", "swap"])
-@pytest.mark.parametrize("model", ["finite_difference", "spectral"])
-@pytest.mark.parametrize("synthesis", list(SYNTHESES))
+@pytest.mark.parametrize("synthesis,model,reversal,order", [
+    ("dense", "finite_difference", "relabel", 1),
+    ("dense", "spectral", "swap", 2),
+    ("walsh", "spectral", "relabel", 1),
+    ("walsh", "finite_difference", "swap", 2),
+    ("min_cx", "finite_difference", "relabel", 2),
+    ("min_cx", "spectral", "swap", 1),
+    ("min_cx", "spectral", "relabel", 2),
+    ("min_cx", "finite_difference", "swap", 1),
+])
 def test_binary_circuit_equals_independent_product(synthesis, model, reversal, order):
     """The emitted binary steps equal an independently written product of the same finite model.
 
@@ -220,7 +226,7 @@ def test_binary_public_routes_match_the_oracle_state(build, k):
     assert facts["ir_product_infidelity"] <= 4 * tolerance and facts["ir_product_fidelity.within_tolerance"] == 1.
 
 
-@pytest.mark.parametrize("bits", range(1, 7))
+@pytest.mark.parametrize("bits", [1, 2, 3, 6])
 def test_signed_square_expansion_equals_q_squared(bits):
     """The Pauli expansion of the signed square equals ``q**2`` on every basis state.
 

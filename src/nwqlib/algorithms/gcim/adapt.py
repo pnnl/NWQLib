@@ -17,6 +17,7 @@ References:
 """
 
 from nwqlib._limits import ResourceLimitError, exceeds
+from nwqlib._validation import AnalysisReal
 
 from math import pi
 from types import SimpleNamespace
@@ -91,15 +92,11 @@ from .adapt_records import (
 from .fixed_basis import (
     PencilAcquisition,
     PencilSampling,
-    grouped_pass_requirements,
     real_generator_reason,
     real_hamiltonian_reason,
     real_state_reason,
     resolve_acquisition,
-    sampled_setting_count,
 )
-from .pencil import _projected_solve_bytes, _projected_solve_work
-from .pencil_sampling import pilot_split
 from .pencil_workflow import ONE_QUERY_ESTIMATE
 
 METHOD = Source(
@@ -395,12 +392,10 @@ def _construction(inputs, reference, method, length, compiler_plans, slot_bound,
     Classical execution uses one classical routine with experiments ``screen``,
     ``pair``, ``energy`` and, for residual stopping, ``residual``. An
     ``energy`` query returns the product energy and its gradient in the
-    chain's angles from one evaluation. Its known workspace is the bounded
-    set of cached state vectors and Hamiltonian actions held at one time,
-    and, with optimization, the memory set aside for energy-and-gradient
-    evaluations, ``frontier``, the ``classical_frontier_bytes`` that
-    planning checked. A supplied Qiskit reference circuit adds a statevector
-    construction whose cost is declared unknown.
+    chain's angles from one evaluation. The Plan reports workspace for the
+    largest allowed chains. Each submission checks the prefixes and
+    gradient arrays needed for its actual query. The cost of materializing
+    a supplied Qiskit reference circuit remains unknown.
 
     Quantum execution uses one circuit block per query family. ``screen`` and
     ``energy`` prepare a generator chain on the system register and read Pauli
@@ -1001,12 +996,13 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
     Requesting this circuit-depth limit with classical execution raises
     `ValueError`.
 
-    The counts are read from the generator circuits that quantum execution
-    builds, so the limit is supported for quantum execution only. Classical
-    bounded growth without a limit is unaffected. A generator circuit is
-    built, and its instructions are read, when one of its extensions is
-    first examined. An extension whose generator circuit contains an
-    instruction without a known CX count is excluded, as is one above D.
+    The counts are read from the compiler data of the generator circuits
+    that quantum execution builds, so the limit is supported for quantum
+    execution only. Classical bounded growth without a limit is unaffected.
+    A generator's count is read from that data, without building its
+    circuit, when one of its extensions is first examined.
+    An extension whose generator circuit contains an instruction without a
+    known CX count is excluded, as is one above D.
 
     The limit changes the trial space. It is not the native two-qubit depth
     of the executed circuits, whose pair constructions, readout and routing
@@ -1056,150 +1052,43 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
     independence_cutoff: Annotated[Real, Field(gt=0, lt=1)] | None = None
 
 
-def bounded_basis_size(method):
-    """Return the largest basis of a bounded-growth ADAPT run: the reference and one chain per round, at most ``BoundedRitzGrowth.max_basis_size``."""
-    return min(method.basis_growth.max_basis_size, method.max_iterations + 1)
-
-
-def _admit_final_stages(method, b, groups, quadratures):
-    """Check before any query that ``PencilSampling.total_shots`` gives every final setting two pilot and two main shots.
-
-    ``b`` is the largest basis that the Plan can reach, ``2*min(max_iterations,
-    pool size)`` states of the default growth or ``bounded_basis_size``, and
-    ``groups`` the resolved Hamiltonian groups. The
-    m = ``sampled_setting_count(b, G, quadratures)`` settings of that basis
-    bound those of every basis a run can end with, because
-    m(b + 1) - m(b) = G + Q b max(1, G) >= 0 with Q measured quadratures, so
-    B = ``total_shots`` >= 4m gives every final setting two pilot and two
-    main shots. B belongs to the Plan, and a Run cannot change it once its
-    growth has spent its shots, so the check comes before the first query.
-    A run that stops earlier may need less. The grouped analysis of the
-    stages is checked on the basis that growth ends with
-    (``_admit_final_analysis``).
-    """
-    budget = method.sampling.total_shots
-    m = sampled_setting_count(b, len(groups), quadratures)
-    reduce = ("max_iterations or the pool size, which set it as 2*min(max_iterations, pool size)"
-              if method.basis_growth is None
-              else "max_iterations or BoundedRitzGrowth.max_basis_size, which set it as "
-                   "min(max_basis_size, max_iterations + 1)")
-    if budget < 4 * m:
-        raise ValueError(
-            f"ADAPT.sampling needs PencilSampling.total_shots of at least 4m = {4 * m} shots, two pilot and two "
-            f"main shots for each of the m = {m} grouped settings of the largest basis this Plan can reach, {b} "
-            f"states, but it is {budget}. A run that stops with a smaller basis may need fewer shots. Raise "
-            f"PencilSampling.total_shots, or reduce the largest basis through {reduce}.")
-
-
-def _admit_final_analysis(method, b, num_qubits, groups, terms, quadratures):
-    """Check the grouped analysis of one final ``PencilSampling`` stage on the basis of ``b`` states that growth ended with.
-
-    The Run calls it when growth stops, before the first pilot circuit.
-    ``groups`` are the resolved Hamiltonian groups and ``terms`` the number L
-    of nonidentity terms. With m = ``sampled_setting_count(b, G, quadratures)``
-    settings, the larger stage of S = max(``pilot_split(total_shots,
-    pilot_fraction, m)``) shots is charged with the stage-budget form of
-    ``grouped_pass_requirements``: one ``(L_g, H)`` descriptor per group
-    with the K = ``sampled_setting_count(b, 1, Q)`` settings of each group
-    as copies, or for a pencil without nonidentity terms one ``(0, H)``
-    descriptor with the m overlap settings as copies, H = min(S, 2**(n+1))
-    and the oriented view, as in FixedGCIM planning. The bytes are compared
-    with ``max_bytes``, None meaning the physical memory, and the work with
-    ``max_products``, None meaning no limit. A refusal comes before any
-    stage circuit, and the measurements of the growth stay in the Run.
-    """
-    m = sampled_setting_count(b, len(groups), quadratures)
-    stage = max(pilot_split(method.sampling.total_shots, method.sampling.pilot_fraction, m))
-    bins = min(stage, 1 << (num_qubits + 1))
-    chunks, copies = (([(len(group), bins) for group in groups], sampled_setting_count(b, 1, quadratures))
-                      if groups else ([(0, bins)], m))
-    size, work = grouped_pass_requirements(num_qubits, chunks, terms, b, oriented=True, copies=copies,
-                                           shot_total=stage)
-    what = (f"the grouped analysis of one final PencilSampling stage of at most {stage} shots on the final basis "
-            f"of {b} states")
-    kept = "The stages were refused before their first circuit, and the measurements of the growth stay in this Run."
-    try:
-        _check_bytes(size, method.max_bytes, what)
-    except ResourceLimitError as error:
-        remedy = ("On a computer with more memory, load_run reopens this Run and resume continues it."
-                  if method.max_bytes is None else
-                  f"For this basis and shot budget, set ADAPT.max_bytes to at least {size} in a new Plan. "
-                  "The new Plan measures the growth again.")
-        raise ResourceLimitError(f"{error}. {kept} {remedy}") from None
-    if exceeds(work, method.max_products):
-        raise ResourceLimitError(f"{what} needs {work} work units, exceeding ADAPT.max_products={method.max_products}. "
-                                 f"{kept} For this basis and shot budget, set ADAPT.max_products to at least {work} "
-                                 "in a new Plan. The new Plan measures the growth again.")
-
-
 def independence_floor(method):
     """Return the exact independence floor of bounded growth: ``independence_cutoff``, or ADAPT's ``overlap_cutoff`` when it is None."""
     cutoff = method.basis_growth.independence_cutoff
     return method.overlap_cutoff if cutoff is None else cutoff
 
 
-def classical_frontier_bytes(method, inputs, length, q):
-    """Return the dominant bytes of the largest classical ADAPT query, without its reference preparation.
+def classical_query_bytes(inputs, q, prefixes, gradient):
+    """Count the dominant arrays of one query, excluding reference preparation.
 
-    A query of ``adapt_acquisition.bind_classical`` on d = 2**q amplitudes
-    and L = ``length`` holds, by route:
-
-    - a pair query, with two chains, the vectors of the Run's state and
-      ``(H - cI)`` column caches, at most C = ``cached_state_vectors``
-      together, and 12 working complex128 vectors, such as the query state,
-      H|state>, a generator action, the two Taylor buffers, the Ritz state
-      and its residual, and for a pair query on a dense matrix the state
-      copy and one row of A that removing the mean diagonal holds;
-    - an energy query, with one chain and so at most C - 2L cached vectors,
-      the same working vectors and, for the gradient of a chain of k <= L
-      generators (``adapt_acquisition._classical_energy_gradient``), its
-      k + 1 forward states, of which the reference is already counted, so
-      k more, k raw tangents and three scalar arrays of norms, step counts
-      and the gradient of 24k bytes, within C + 12 vectors and 24L bytes. Inside ``taylor_action_derivative`` at most 2k + 8
-      vectors coexist, within that count.
-
-    Every classical Plan can run an energy query of any chain, with or
-    without ``optimize_every_m``, so 16 (C + 12) d + 24L bytes bound both
-    routes. Added are the Plan's packed action tables
-    (``adapt_actions.build_action_tables``), the processed Hamiltonian's
-    payload, the largest shared action remainder max_A(B_A - 32d) beside
-    the input and output vectors already counted
-    (``adapt_actions.action_sizes``), and the bytes of removing the mean
-    diagonal (``inputs.offset_free_requirements[0]``), zero for dense or
-    Pauli input and for a zero shift. Every query has at most these
-    arrays, so planning checks them once, with the reference preparation's
-    bytes, before any query.
+    Each cached chain prefix can occupy a state and an H column. The
+    energy gradient adds two vectors per angle (forward state and tangent)
+    and three 8-byte scalars per angle. Twelve other complex128 vectors
+    cover the query, its Hamiltonian and generator actions, Taylor buffers,
+    Ritz combination, residual and dense offset removal. Action sizes
+    include two vectors already counted, so only their remainder is added.
     """
     d = 1 << q
-    vectors = 16 * (cached_state_vectors(method, length) + 12) * d + 24 * length
-    return (vectors + inputs.cache["action_tables"]["resident_bytes"]
-            + max((size - 32 * d for size in action_sizes(inputs, d)), default=0)
-            + inputs.hamiltonian.manifest.payload_bytes + inputs.offset_free_requirements[0])
+    if "classical_fixed_bytes" not in inputs.cache:
+        inputs.cache["classical_fixed_bytes"] = (
+            inputs.cache["action_tables"]["resident_bytes"]
+            + max(size - 32 * d for size in action_sizes(inputs, d))
+            + inputs.hamiltonian.manifest.payload_bytes + inputs.offset_free_requirements[0]
+        )
+    return inputs.cache["classical_fixed_bytes"] + 16 * d * (2 * prefixes + 2 * gradient + 12) + 24 * gradient
 
 
-def cached_state_vectors(method, length):
-    """Return the most state vectors that the state cache and the ``(H - cI)`` column cache of a classical ADAPT Run hold together.
+def classical_frontier_bytes(method, inputs, length, q):
+    """Report workspace for the allowed chain lengths in the Plan.
 
-    ``adapt_acquisition._keep_current`` keeps the prefixes of the current
-    basis chains and of the two chains of the active query, and both caches
-    are keyed by these prefixes. A chain of at most L = ``length``
-    generators has at most L nonempty prefixes, so the two query chains add
-    at most 2L to each cache. The default basis of k <= L selections has 2k
-    prefixes, including the reference, so each cache holds at most 4L
-    vectors. Every prefix of a bounded-growth chain is a chain of the
-    basis, because each added chain extends a basis chain by one generator,
-    so a bounded basis of at most B states (``bounded_basis_size``) has B
-    prefixes, and each cache holds at most B + 2L vectors. The two query
-    chains need not belong to the basis, because ``Plan.resolve`` and
-    ``prepare_experiment`` accept any legal point and its binder shares the
-    Run's caches with the controller. The controller's own queries hold at
-    most 4L, or about 2(B + 1) with bounded growth, and direct pair points
-    reach the full count. The count is of live cache entries, not a bound
-    on the Run's whole memory, its results or its archives.
+    A default basis has at most 2L prefixes. Bounded growth adds at most
+    one prefix per round. A pair adds at most two L-step chains. An energy
+    query replaces the second chain with forward states and tangents, so
+    the same vector count and its 24L scalar bytes cover either case.
     """
-    if method.basis_growth is None:
-        return 8 * length
-    return 2 * (bounded_basis_size(method) + 2 * length)
+    growth = method.basis_growth
+    basis = 2 * length if growth is None else min(growth.max_basis_size, method.max_iterations + 1)
+    return classical_query_bytes(inputs, q, basis + length, length)
 
 
 class ADAPT(Method):
@@ -1406,6 +1295,8 @@ class ADAPT(Method):
     prepared
     ([`PreparedArtifact.native_depth`][nwqlib.execution.PreparedArtifact]).
 
+    With `with_batching`, all circuits prepared together are checked before
+    the first job, including those with different shot counts.
     Each circuit is checked just before its submission, and one whose depth
     exceeds the limit D or is unavailable is not submitted. The run then
     ends with `stop_reason` `"native_depth_refused"`, and `pending` holds
@@ -1462,12 +1353,9 @@ class ADAPT(Method):
     final basis has settings to measure and both stages complete, the Run
     spends `total_shots` in addition to the shots of the growth.
 
-    The Plan fixes that cost. The Run therefore starts each query of the
-    growth only while `max_total_shots` leaves room for its shots and
-    `total_shots` more, and a Run without that room is rejected before its
-    first growth circuit. A Run that ends during the stages counts the
-    shots already submitted, up to `total_shots` stage shots. A final basis
-    without settings adds no shots.
+    Each growth stage checks its own remaining measurements against the Run
+    limits. Growth can therefore finish with too few shots for the final
+    measurements. See [Raise a limit during a run](../../prepared_execution.md#raise-a-limit-during-a-run).
 
     `sampling` supports quantum execution with a positive `shots=` and the
     default grouped measurement. Planning raises `ValueError` in these
@@ -1478,22 +1366,22 @@ class ADAPT(Method):
       measures anything
 
     A quantum Plan that measures nothing, such as the default growth for a
-    multiple of the identity, accepts `sampling` with `shots=None` or
+    multiple of the identity or for an operator whose `pauli_cutoff` leaves
+    only its identity term, accepts `sampling` with `shots=None` or
     termwise measurement. It runs no stage and records zero pilot and main
-    shots.
+    shots. `BoundedRitzGrowth` with a positive `shots=` refuses termwise
+    measurement even then, because it chooses its extensions from grouped
+    overlap moments.
 
-    Before the first query, planning requires at least four of the
-    `total_shots` for every setting of the largest basis the Plan can
-    reach. That basis has `2*min(max_iterations, pool size)` states, or
-    `min(BoundedRitzGrowth.max_basis_size, max_iterations + 1)` with
-    `basis_growth`, so a run that stops with a smaller basis may have
-    needed fewer shots.
+    Once growth ends, each setting of the selected basis needs at least
+    two pilot and two main shots. If `total_shots` is less than four times
+    the number of settings, the Result reports `insufficient_final_shots`
+    and keeps the growth estimate, if available. Changing `total_shots`
+    needs a new Plan.
 
-    The grouped analysis of one stage is checked against `max_bytes` and
-    `max_products` on the basis that growth ends with, before the first
-    pilot shot. A rejection there keeps the measurements of the growth in
-    the Run. `nwqlib.estimate(plan)` still reports the totals of the whole
-    Plan as unavailable, and one prepared query is estimated normally.
+    Each analysis checks `max_bytes` and `max_products` against its
+    recorded histograms before decoding. The Run keeps the measurements
+    if analysis reaches a limit.
 
     The stages follow every scientific stop of the growth,
     `invalid_sampled_evidence` included, and the main stage can still end
@@ -1552,7 +1440,8 @@ class ADAPT(Method):
             For default growth, k positive selections yield 2k states.
             Bounded growth starts from the reference and adds at most one
             state per round, up to `basis_growth.max_basis_size`.
-        overlap_cutoff: Default `1e-12`, positive. Overlap eigenvalue cutoff
+        overlap_cutoff: Default `1e-12`. A finite positive Python or NumPy
+            real number, and a boolean is refused. Overlap eigenvalue cutoff
             that defines the kept Gram subspace.
         symmetrize_matrices: Default `True`. Request Hermitian averaging in
             the projected solve. The raw measured values are still checked.
@@ -1572,8 +1461,12 @@ class ADAPT(Method):
             `max_evals`. See `optimize_rounds_n` above.
         max_evals: Default `None`. Largest number of energy
             evaluations when optimization is enabled, counted as distinct
-            evaluated parameter points. A classical point is one
-            energy-and-gradient evaluation. Its work record includes its
+            inputs that the optimizer evaluates. An input consists of the
+            selected generators in order with their angles and, for a
+            Pauli-insertion derivative, the position, Pauli term and sign of
+            the insertion. All energy groups of one input count once. A
+            classical input is one
+            energy-and-gradient evaluation, whose work record includes its
             forward, derivative and reverse Taylor work.
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the known bytes of the pool, matrices, states and
@@ -1675,7 +1568,7 @@ class ADAPT(Method):
     t_auto_fraction: Annotated[Real, Field(gt=0, le=1)] = 0.20
     t_user: PositiveInt = 10
     max_iterations: PositiveInt = 8
-    overlap_cutoff: Annotated[Real, Field(gt=0)] = 1e-12
+    overlap_cutoff: Annotated[AnalysisReal, Field(gt=0)] = 1e-12
     symmetrize_matrices: bool = True
     stop_criterion: Literal["flat_counter", "residual_norm"] = "flat_counter"
     residual_tol: Annotated[Real, Field(gt=0)] | None = None
@@ -1689,6 +1582,9 @@ class ADAPT(Method):
     max_2q_depth: Count | None = None
     sampling: PencilSampling | None = None
     result_type: ClassVar[type] = ADAPTResult
+    # before_submit checks max_2q_depth, so a batch checks each circuit before
+    # preparing the next (_prepared_execution._check_depth_before_batch).
+    _checks_native_depth: ClassVar[bool] = True
 
     @field_validator("pool", mode="before")
     @classmethod
@@ -1773,8 +1669,7 @@ class ADAPT(Method):
         `2*min(pool size, max_iterations)` bounds the projected dimension. A
         `BoundedRitzGrowth` basis holds at most
         `min(BoundedRitzGrowth.max_basis_size, max_iterations + 1)` states,
-        because each round adds one chain or ends the run with one of its
-        stop reasons, and its run stops when it reaches that `max_basis_size`.
+        because each round adds at most one chain.
 
         Raises:
             ValueError: If classical execution is given shots, if `stop_criterion="residual_norm"`
@@ -1784,9 +1679,7 @@ class ADAPT(Method):
                 `basis_depth_limit` with classical execution. Also if
                 `sampling` is used with classical
                 execution, or, when the Plan measures anything, with
-                `shots=None` or a requested `matrix_measurement="termwise"`,
-                with fewer than four of its `total_shots` for each setting
-                of the largest reachable basis.
+                `shots=None` or a requested `matrix_measurement="termwise"`.
             ResourceLimitError: If `basis_growth` sets a `basis_depth_limit`
                 while the reference's CX count bound exceeds it or the
                 reference has no CX count.
@@ -1874,7 +1767,7 @@ class ADAPT(Method):
         scale = energy_scale(problem.A, max_bytes=self.max_bytes, max_products=self.max_products)
         cutoff = (DEFAULT_PAULI_CUTOFF_PER_SCALE * scale if self.pauli_cutoff is None
                   else self.pauli_cutoff)
-        inputs = prepare_adapt_inputs(
+        inputs, acquires = prepare_adapt_inputs(
             operator,
             reference,
             self,
@@ -1882,24 +1775,9 @@ class ADAPT(Method):
             shots=shots,
             original_dimension=problem.dimension,
             cutoff=cutoff,
+            scale=scale,
         )
-        if growth is None:
-            length = min(self.max_iterations, len(inputs.pool))
-            size = 2 * length
-        else:
-            length, size = growth.max_chain_length, bounded_basis_size(self)
-        # After `length` selections the legacy basis has 2 * length states
-        # (adapt_acquisition.basis_chains). A bounded basis of chains of at
-        # most `length` generators grows by one chain per round up to
-        # bounded_basis_size. That is the largest basis the controller can
-        # reach, and a bounded candidate's assembled matrices enlarge a
-        # smaller basis by one chain. The projected solve must fit both
-        # limits that adapt_acquisition._matrix_from_observations checks
-        # before each analysis. A run that might stop before reaching that
-        # basis is still refused here, so no admitted run fails these two
-        # checks at a late analysis.
-        _check_bytes(_projected_solve_bytes(size), self.max_bytes, "ADAPT projected solve")
-        _check_products(_projected_solve_work(size), self.max_products)
+        length = min(self.max_iterations, len(inputs.pool)) if growth is None else growth.max_chain_length
         commuting, vacuum_failure = True, None
         if execution == "quantum":
             # Only the route eligibility is checked here. Each generator's
@@ -1917,29 +1795,6 @@ class ADAPT(Method):
         # measured target. The recorded pauli_cutoff truncation
         # (hamiltonian_dropped_l1) defines it, so the proof says nothing
         # about imaginary entries of the original operator.
-        # A scalar processed Hamiltonian makes the legacy growth of
-        # adapt_acquisition.basis_chains measure nothing: it has no
-        # nonidentity energy settings, its commutators give no screening
-        # labels, so the controller stops before selecting a generator, and
-        # the reference diagonal has no settings. The quadratures choice is
-        # then unused, as in FixedGCIM. The bounded controller obtains the
-        # overlap row of each candidate against the reference in its first
-        # round whenever its basis can grow beyond the reference, also when
-        # an explicit cutoff leaves a scalar Hamiltonian, so that Plan
-        # acquires. An original H = cI (scale 0) ends after the reference
-        # under either growth (drive_adapt).
-        acquires = bool(inputs.nonidentity) or scale != 0 and growth is not None and bounded_basis_size(self) > 1
-        if self.sampling is not None and acquires:
-            # The supported route of PencilSampling, whose final stages
-            # choose the shots of grouped counts settings, with a selection
-            # that measures counts too. A Plan that measures nothing accepts
-            # the request without these conditions.
-            if shots is None:
-                raise ValueError("ADAPT.sampling measures the final pencil of a basis chosen with shots; give a "
-                                 "positive shots= for the queries that grow the basis")
-            if self.acquisition.matrix_measurement == "termwise":
-                raise ValueError("ADAPT.sampling chooses the shots of grouped measurement settings; use the default "
-                                 "PencilAcquisition(matrix_measurement='grouped')")
         acquisition = resolve_acquisition(
             self.acquisition, execution=execution, shots=shots, acquires=acquires,
             real_reason=lambda: real_hamiltonian_reason((t.label, t.coefficient) for t in inputs.terms)
@@ -1947,10 +1802,6 @@ class ADAPT(Method):
             scope=f"processed Hamiltonian terms after pauli_cutoff, the reference and all "
                   f"{len(inputs.pool)} admitted pool generators",
             vacuum_reason=lambda: vacuum_failure)
-        if self.sampling is not None and acquisition.matrix_measurement is not None:
-            # `size` is the largest basis this Plan can reach, the bound of
-            # both growth rules above.
-            _admit_final_stages(self, size, inputs.energy_groups, acquisition.quadratures)
         if (acquisition.pair_preparation in ("controlled", "vacuum_reference", "vacuum_restore")
                 and reference.preparation.implementation == "qiskit.supplied"):
             # Under the resolved "controlled" rule each Hadamard-test and
@@ -1992,7 +1843,6 @@ class ADAPT(Method):
         frontier = None
         if execution == "classical":
             frontier = classical_frontier_bytes(self, inputs, length, reference.basis.dimension.bit_length() - 1)
-            _check_bytes(frontier + reference_requirements[0], self.max_bytes, "ADAPT classical frontier")
         construction, experiments, blocks = _construction(
             inputs, reference, self, length, compiler_plans, slot_bound, execution, shots, acquisition, frontier
         )
@@ -2066,7 +1916,7 @@ class ADAPT(Method):
         quantum matrix stage, the ADAPT iteration checks a lower bound on the
         registered work of the stage's new pair reductions against an
         explicit ``max_products`` (``adapt_acquisition._new_pencil_queries``).
-        A resumed matrix stage skips this stage check. Each query receives the
+        A resumed stage checks the remaining reductions. Each query receives the
         whole ``max_products`` as its allowance, or None, with no pair work
         computed, when ``max_products`` is None. The work record is read,
         never changed.
@@ -2081,15 +1931,28 @@ class ADAPT(Method):
         return self.max_products
 
     def before_submit(self, plan, prepared, *, run):
-        """Refuse a circuit whose native two-qubit depth exceeds `max_2q_depth` or is unavailable, before the Run records its submission.
+        """Check the workspace of a classical query or the depth and sampling stream of a circuit.
 
         ``drive_adapt`` turns a refusal of the circuit's depth into the stop
         ``native_depth_refused`` and raises a refusal for the installed package
         versions (``provenance``) without ending the iteration.
+
+        A growth query reuses an observation it already has without a new
+        submission. Each new growth, pilot and main measurement needs its own
+        stream, because the pencil noise estimate pools a setting's shots as
+        independent draws. A fixed-seed sampler restarts at the same draws.
+        Reuse can change the pilot allocation and understate the main variance
+        even when two settings return different histograms.
         """
+        if plan.execution == "classical":
+            from .adapt_acquisition import check_classical_query
+
+            check_classical_query(plan, run, prepared[0].realization)
+            return
         from nwqlib.backends.inspection import check_native_depth_cap
 
-        check_native_depth_cap(prepared, self.max_2q_depth)
+        check_native_depth_cap(prepared, self.max_2q_depth, run=run)
+        run.admit_count_preparations(prepared, likelihood=False)
 
     def prepare_all_refusal(self):
         """ADAPT rejects ``settings="all"``, because its later queries act on generators selected from earlier results."""
@@ -2123,6 +1986,68 @@ class ADAPT(Method):
             "outcomes of earlier queries, so the experiments of its Plan are query templates and the "
             "number of queries is not known before a Run. " + ONE_QUERY_ESTIMATE
         )
+
+    def measurements(self, plan):
+        """Return what the Plan fixes of an ADAPT run: the shots of each growth query and the budget of the final stages.
+
+        The basis grows by queries whose number the outcomes of earlier
+        queries decide, so the visits and the requested shots of a complete
+        quantum run are unavailable. Each growth query requests the Plan's
+        ``shots``, or none with exact readout, in which case the requested
+        shots are exactly zero. Classical execution measures nothing, and so
+        does a quantum Plan that planning found to acquire nothing, recorded
+        as ``reconstruction.acquisition.pair_preparation is None``. That is
+        an operator that is a multiple of the identity
+        (``reconstruction.energy_scale == 0``), which stops after the
+        reference with ``constant_hamiltonian``, and an operator whose
+        ``pauli_cutoff`` leaves only its identity term under the default
+        growth, which stops before selecting a generator. Every count is then
+        zero. Under ``BoundedRitzGrowth`` the same truncated operator still
+        measures the overlap of each candidate chain with the reference once
+        the basis can hold more than the reference, so its counts stay
+        unknown.
+
+        Under ``sampling``, the final basis determines the number m of
+        grouped settings. Each needs at least two pilot and two main shots.
+        For m > 0 and ``PencilSampling.total_shots`` at least 4m, the two
+        stages request that budget in 2m visits in addition to growth.
+        Otherwise the run skips both stages.
+        """
+        from nwqlib.resources.records import MeasurementStage, PlanMeasurements, measurement_count
+
+        if plan.execution != "quantum" or plan.reconstruction.acquisition.pair_preparation is None:
+            return PlanMeasurements(requested_shots=measurement_count("shots", 0),
+                                    visits=measurement_count("settings", 0),
+                                    shots_per_point=measurement_count("shots", None, per_visit=True, varies=True, reason=(
+                                        "the Plan requests no measurement visit")))
+        growth = "the outcomes of earlier queries decide the number of growth queries"
+        if self.sampling is None:
+            return PlanMeasurements(requested_shots=measurement_count("shots", None if plan.shots else 0,
+                                                                      reason=growth),
+                                    visits=measurement_count("settings", None, reason=growth),
+                                    shots_per_point=measurement_count("shots", plan.shots or 0, per_visit=True))
+        # Planning requires shots for a sampled run that measures anything.
+        final = "the pilot split and the pilot observations on the final basis decide them"
+        return PlanMeasurements(
+            requested_shots=measurement_count("shots", None, reason=growth),
+            visits=measurement_count("settings", None, reason=growth),
+            shots_per_point=measurement_count("shots", None, per_visit=True, reason=(
+                f"each growth query requests {plan.shots} shots, and the final pilot observations decide the "
+                "shots of each final main-stage setting")),
+            stages=(
+                MeasurementStage(name="growth", shots=measurement_count("shots", None, stage="growth", reason=growth),
+                                 visits=measurement_count("settings", None, stage="growth", reason=growth),
+                                 shots_per_point=measurement_count("shots", plan.shots, stage="growth",
+                                                                   per_visit=True)),
+                MeasurementStage(
+                    name="final", shots=measurement_count("shots", self.sampling.total_shots, stage="final",
+                                                          assumptions=(
+                        "the final basis has m > 0 grouped settings and total_shots >= 4m "
+                        "(two pilot and two main shots per setting at minimum), otherwise zero final shots",)),
+                    visits=measurement_count("settings", None, stage="final", reason=(
+                        "twice the grouped settings of the final basis, measured in a pilot and a main stage")),
+                    shots_per_point=measurement_count("shots", None, stage="final", per_visit=True, reason=final)),
+            ))
 
     def prepare(self, plan, *, run, settings="first"):
         """Prepare the first new query of the ADAPT iteration (adapt_acquisition.prepare_adapt).
@@ -2169,7 +2094,7 @@ class ADAPT(Method):
     def load_archive(cls, data, files):
         from .adapt_archive import load
 
-        return load(data, files)
+        return load(cls, data, files)
 
     def save_run_context(self, context, files):
         """Save the state and action caches, without the collected observations, which the Run or Result holds.
@@ -2182,21 +2107,6 @@ class ADAPT(Method):
         from .adapt_archive import save_context
 
         return save_context(context, files)
-
-    @staticmethod
-    def _load_live_run_context(data, files, observations):
-        """Restore indices once from the collected data, without analysis."""
-        from .adapt_archive import load_context
-        from .adapt_acquisition import _observation_index
-
-        context = load_context(data, files)
-        for key, observation in _observation_index(observations.chunks).items():
-            context.observations.setdefault(key, observation)
-        for chunk in observations.chunks:
-            if chunk.content_id not in context.contribution_seen:
-                context.contribution_seen.add(chunk.content_id)
-                context.contribution_order.append(chunk.content_id)
-        return context
 
     @staticmethod
     def snapshot_result_context(context):
@@ -2231,8 +2141,7 @@ class ADAPT(Method):
                 else freeze(getattr(context, field.name))
                 for field in fields(AdaptContext)
                 if field.name not in {"gates", "adjoints", "preparations", "reference_gates", "matrix_data", "pair_values",
-                                      "observations", "contribution_order", "contribution_seen",
-                                      "pending_items"}
+                                      "observations", "screen", "pending_items"}
             }
         )
 

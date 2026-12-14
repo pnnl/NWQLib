@@ -16,8 +16,7 @@ with its parameter values and settings, the unit of input of an IBM primitive)
 carries its original coordinate and the UUID of its
 prepared circuit (``snapshot``) in circuit metadata, so decoding does not
 depend on the order of returned PUBs. The adapter follows the rules in
-``nwqlib.backends.connection``. docs/ibm.md records the offline qualification
-scope and the runs on IBM devices that were checked.
+``nwqlib.backends.connection``. docs/ibm.md describes the runs on IBM devices.
 
 Experiments whose circuits differ only in rotation angles
 (``Method.row_templates``) share one compiled parameterized template. One
@@ -47,7 +46,7 @@ from math import isfinite
 import os
 from typing import Annotated, ClassVar, Literal
 
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, model_validator
 
 from nwqlib.core.records import Record, Source, Text
 from nwqlib.execution import CountsSampling, NativeDepth
@@ -76,6 +75,42 @@ def sampler_decode_bytes(widths, shots):
     """
     widths = tuple(widths)
     return shots * (9 * sum((width + 7) // 8 for width in widths) + sum(widths) + 32)
+
+
+# IBM's job limits for the client-side Sampler and for every circuit
+# (https://quantum.cloud.ibm.com/docs/en/ibm-quantum-compute/job-limits):
+# output classical bits of one job, summed over its circuits and rows as
+# measured bits times shots, and RZ, SX and two-qubit gates of one circuit.
+# Registered in docs/ENGINEERING_CONSTANTS.md. Revisit when IBM's job-limits
+# page or the Sampler execution model changes.
+MAX_JOB_OUTPUT_BITS = 4_700_000_000
+MAX_CIRCUIT_GATES = {"rz": 30_000_000, "sx": 20_000_000}
+MAX_CIRCUIT_TWO_QUBIT_GATES = 5_000_000
+
+
+def measured_bits(circuit):
+    """The number of distinct classical bits that the circuit's top-level measurements write.
+
+    Every shot writes these bits. A measurement inside a control-flow block
+    may not run, a second measurement into the same bit adds no output bit,
+    and a classical bit that no measurement writes, such as the unused phase
+    bit of a diagonal GCiM setting, need not be an output. The count is
+    therefore a lower bound on the output bits of one shot, and a job that
+    exceeds IBM's output limit by this count is proven to exceed it.
+    """
+    return len({bit for instruction in circuit.data if instruction.operation.name == "measure"
+                for bit in instruction.clbits})
+
+
+def _output_bits(natives):
+    """The proven output bits of a Sampler job, measured bits times shots summed over its items (one per row)."""
+    bits, counted = [], {}
+    for native in natives:
+        key = id(native.circuit)
+        if key not in counted:
+            counted[key] = measured_bits(native.circuit)
+        bits.append(counted[key] * native.shots)
+    return bits
 
 
 # Reasons that _estimate_result records for an unavailable standard error.
@@ -266,18 +301,33 @@ class IBMRuntimeBackend(Record):
     read fetches the whole job payload again, and results already saved skip
     only the local decoding.
 
-    NWQLib tests this backend offline, with SDK and transport checks. The
-    [IBM Runtime guide](../ibm.md#runs-on-ibm-hardware) lists the runs on IBM
+    The [IBM Runtime guide](../ibm.md#runs-on-ibm-hardware) lists the runs on IBM
     devices that were checked and what each covered. The guide also describes
     jobs, retrieval and cancellation.
+
+    **Job limits.** Before a job's submission is recorded, NWQLib checks the
+    limits of IBM's job limits page that the compiled circuits prove: 30,000,000
+    RZ, 20,000,000 SX and 5,000,000 two-qubit gates in one circuit, and, for a
+    Sampler job, 4,700,000,000 output bits, counted as the measured classical
+    bits of each circuit or row times its shots
+    (`nwqlib.backends.ibm_runtime.measured_bits`). IBM's output-bit limit also
+    covers Estimator jobs, whose output bits NWQLib does not compute, so only
+    IBM checks that limit for them. Their jobs and attempts count in the Run
+    as any others do. IBM checks its limits again when it receives the job. A Run sends circuits that exceed the
+    output-bit limit together as several jobs, in their order. A circuit that
+    exceeds a limit alone, and a set passed to `submit_detached` that exceeds
+    it, are refused with nothing counted but their preparations
+    ([Limits of one job](../ibm.md#limits-of-one-job)).
 
     **Experiments that differ only in angles.** When a Plan's experiments
     differ only in rotation angles, as the rows of
     `LCHS(estimator="sampled_pairs")` do, preparation compiles one circuit
     with those angles as parameters for each group of experiments with the
-    same gates. One job sends all unsubmitted experiments, each group as one
+    same gates. One job sends the unsubmitted experiments, each group as one
     Sampler PUB (primitive unified bloc, the unit of input of an IBM
-    primitive) with one row of parameter values per experiment.
+    primitive) with one row of parameter values per experiment. A job size
+    from `with_batching`, or IBM's output-bit limit for one job, can split
+    them into several jobs, each with its own PUB of the rows it sends.
 
     Every experiment keeps its own preparation record (with its values in
     `PreparedArtifact.template`), attempt and requested shots, which count
@@ -348,9 +398,9 @@ class IBMRuntimeBackend(Record):
         kind: Fixed `"ibm"`, the backend type.
         device: Required. IBM device name.
         instance: Required. Full cloud resource name (CRN) from the Instances
-            page of IBM Quantum Platform. Reading or recovering a job requires
-            this string to match the CRN that IBM records for the job.
-            `"auto"` is rejected.
+            page of IBM Quantum Platform, starting with `crn:`. Reading or
+            recovering a job requires this string to match the CRN that IBM
+            records for the job, so an instance's display name is rejected.
         account_name: Default `None`. Name of a saved IBM SDK account. With
             `None`, the token is read from the variable that `token_env` names.
         token_env: Default `"NWQLIB_IBM_RUNTIME_TOKEN"`. Environment variable that
@@ -358,7 +408,10 @@ class IBMRuntimeBackend(Record):
         mode: Default `"job"`. `"batch"` or `"session"` attaches every job to the
             existing Batch or Session whose ID is `container_id`.
         container_id: Default `None`. ID of an existing Batch or Session. Required
-            in batch and session mode, and must be `None` in job mode.
+            in batch and session mode, and must be `None` in job mode. A Run
+            keeps this ID in its configuration, and `Run.change_container`
+            sends its later jobs to another container
+            ([Continue in another Batch or Session](../ibm.md#continue-in-another-batch-or-session)).
         calibration_id: Default `None`. Device calibration ID passed to the IBM
             SDK when the device is opened.
         options_json: Default `"{}"`. JSON object of the requested primitive
@@ -374,7 +427,9 @@ class IBMRuntimeBackend(Record):
             [`PreparedArtifact.state_error()`][nwqlib.execution.PreparedArtifact.state_error]
             gives no bound at any level.
         initial_layout: Default `None`. Physical qubit for each logical qubit,
-            without repeats.
+            without repeats. Every circuit must have as many qubits as the
+            layout has entries, which a counts request checks before its
+            preparation is counted.
         use_fractional_gates: Default `False`. `True` opens the device with
             IBM's fractional gates, RX(θ) at any angle and RZZ(θ) with
             0 ≤ θ ≤ π/2, and compiles for that device target, whose RZZ angle
@@ -384,12 +439,12 @@ class IBMRuntimeBackend(Record):
 
     Raises:
         ValueError: If `container_id` is given in job mode or missing in batch or
-            session mode, if `instance` is `"auto"`, or if `initial_layout`
-            repeats a qubit.
+            session mode, if `instance` does not start with `crn:`, or if
+            `initial_layout` repeats a qubit. Nothing contacts the service.
     """
 
     qualification_notice: ClassVar[str] = (
-        "IBM Runtime is checked offline (SDK, transport and result decoding) and on IBM devices only for the "
+        "IBM hardware checks cover only the "
         "small workloads listed at https://pnnl.github.io/NWQLib/ibm/#runs-on-ibm-hardware. Check the "
         "selected device, options and workload before relying on hardware results.")
     kind: Literal["ibm"] = "ibm"
@@ -407,22 +462,158 @@ class IBMRuntimeBackend(Record):
     optimization_level: Annotated[Count, Field(le=3)] = 1
     initial_layout: tuple[Count, ...] | None = None
     use_fractional_gates: StrictBool = False
+    # The submission preference of with_batching, {"max_circuits_per_job": N or None},
+    # or None when it was never set. It is not a field, so the configuration's
+    # export and content ID do not depend on it.
+    _batching: dict | None = PrivateAttr(default=None)
+    # The limit in effect in the Run whose run.backend this is, in the same form,
+    # when it differs from the choice above, such as a limit saved with a reopened
+    # Run (Run._bind_batching). Copies drop it, so a Run given this backend reads
+    # only the choice above.
+    _run_batching: dict | None = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _mode(self):
         """Check the execution mode, the instance and the explicit layout.
 
         Job mode has no container, and batch or session mode names an existing
-        one. The instance must be explicit (not ``auto``), because locators,
-        retrieval and reconciliation compare it with the job's own instance.
+        one. The instance must be a full CRN, because locators, retrieval and
+        reconciliation compare it with the job's own instance, which IBM
+        records as a CRN. A display name opens the same instance and submits,
+        but its jobs would then not be read back.
         """
         if (self.mode == "job") != (self.container_id is None):
             raise ValueError("batch/session mode requires an explicit existing container ID")
-        if self.instance == "auto":
-            raise ValueError("IBM execution requires one explicit original instance")
+        if not self.instance.startswith("crn:"):
+            raise ValueError(f"IBM instance {self.instance!r} must be the full CRN from the Instances page of IBM "
+                             "Quantum Platform, such as crn:v1:bluemix:public:quantum-computing:REGION:a/ACCOUNT-ID:"
+                             "INSTANCE-ID::, because reading or recovering a job compares it with the CRN that IBM "
+                             "records for the job")
         if self.initial_layout is not None and len(set(self.initial_layout)) != len(self.initial_layout):
             raise ValueError("initial physical layout cannot repeat a qubit")
         return self
+
+    def with_batching(self, *, max_circuits_per_job):
+        """Return a copy that sends at most `max_circuits_per_job` circuits in one IBM job, one job at a time.
+
+        By default each Method decides how its circuits share jobs: QSCI sends
+        the circuits of equal shots together, the rows of
+        `LCHS(estimator="sampled_pairs")` share one job, and the other Methods
+        send one circuit per job. With or without a limit, circuits beyond
+        IBM's output-bit limit for one job go as several jobs. With a limit N, the Run takes the next N
+        circuits of the Plan that have not been submitted, in Plan order, and
+        sends those with equal shots as one job. Circuits of equal shots share
+        a job in the built-in Methods with fixed settings, which declare their
+        settings independent, and in a Method that subclasses one of them.
+        In a Method of your own written on `Method` with its default
+        execution, only the rows of one template share a job. The Run sends
+        the next job only after every result of the previous one is saved,
+        and takes the next N
+        circuits once all of these are sent. The job of a circuit submitted
+        directly that the Run takes as that circuit's measurement counts as a
+        previous job too. A Method whose later circuits
+        depend on earlier results, such as RWPE or the growth of ADAPT, still
+        sends one circuit per job, and a pilot and a main stage, as of
+        `PencilSampling`, group only settings of the same stage. Each circuit keeps its own preparation,
+        seed, attempt, shots and result, so grouping changes how many jobs
+        carry the circuits, not what is measured. Compared with QSCI's own
+        grouping, which sends all its jobs at once, a limit adds waiting. The
+        limit applies to the jobs that `submit`, `resume` and `wait` send.
+        `submit_detached` sends the circuits it is given as one job.
+
+        The choice is not part of the configuration's fields or content ID.
+        It passes through `revise` and `model_copy`, and `prepare` or `solve`
+        saves it with the Run. `load_run` with a backend that was never given
+        a choice continues with the saved one, and with an explicit choice it
+        saves the new one first. That saved row counts against
+        `max_data_bytes`, so a Run whose saved data have reached the limit
+        refuses the new choice until the limit is raised. A new limit applies
+        only to circuits that were not yet submitted, after the jobs already
+        sent. `run.backend.max_circuits_per_job` reports the limit in effect,
+        including one saved with a reopened folder. `load_run` of another
+        folder, `prepare`, `solve`, `revise` and `model_copy` take from
+        `run.backend` only a choice made with `with_batching`. Without one,
+        the other folder continues with its own saved limit, and a new Run
+        uses the Methods' own grouping ([Group circuits into
+        jobs](../ibm.md#group-circuits-into-jobs)).
+
+        Args:
+            max_circuits_per_job (int | None): Required. Positive number of
+                circuits in one job, each row of parameter values counting as a
+                circuit. 1 sends one circuit per job. `None` restores the
+                Methods' own grouping.
+
+        Returns:
+            backend (IBMRuntimeBackend): A copy with this choice.
+
+        Raises:
+            ValueError: If `max_circuits_per_job` is not a positive integer or None.
+        """
+        if max_circuits_per_job is not None:
+            from nwqlib._validation import integer
+            max_circuits_per_job = integer(max_circuits_per_job, "max_circuits_per_job", 1)
+        copied = self.model_copy()
+        copied._batching = {"max_circuits_per_job": max_circuits_per_job}
+        return copied
+
+    @property
+    def max_circuits_per_job(self):
+        """The most circuits in one job, or `None` when the Methods' own grouping applies.
+
+        For `run.backend` it is the limit in effect in that Run, which can be a
+        limit saved with a reopened Run. Otherwise it is the limit set by
+        `with_batching`. A backend given no choice reports `None`, and
+        `load_run` with it continues with the saved limit.
+        """
+        batching = self._run_batching or self._batching
+        return None if batching is None else batching["max_circuits_per_job"]
+
+    def revise(self, **changes):
+        """Revise the configuration, keeping the choice of `with_batching`.
+
+        ``Record.revise`` and ``Record.model_copy`` rebuild the record from its
+        fields, which drops private attributes such as this choice. The limit
+        that ``run.backend`` reports from its Run (``_run_batching``) stays
+        dropped, so it does not pass to another Run.
+        """
+        revised = super().revise(**changes)
+        revised._batching = self._batching
+        return revised
+
+    def model_copy(self, *, update=None, deep=False):
+        """Copy the configuration, keeping the choice of `with_batching` as `revise` does."""
+        copied = super().model_copy(update=update, deep=deep)
+        copied._batching = self._batching
+        return copied
+
+    def counts_shot_range(self, run):
+        """The shots of one counts request: ``(t, t)`` when gate or measurement twirling is on, else None.
+
+        A twirled Sampler returns ``num_randomizations * shots_per_randomization``
+        shots of each row when both are integers, and with an automatic split
+        possibly another number, which shows only after the job is paid: the
+        decoder refuses more (``_decode``) and would keep fewer as the counts.
+        So t is that product, and twirling without two integers raises
+        ``ValueError`` here, wherever a counts request is first checked.
+        Without twirling no single count is known and this returns None. The
+        options are the effective ones that ``prepare`` saves (``_options``),
+        validated by the installed SDK without contacting the service. Every
+        counts preparation checks its shots against this range before it is
+        counted (``admit_preparation``), and a static Plan and each pilot or
+        main stage check theirs before their first preparation
+        (``_static_points_workload`` and ``_admit_stage_requests`` in
+        ``_prepared_execution``).
+        """
+        twirling = json.loads(self._options(run, "counts")[0]).get("twirling", {})
+        if not (twirling.get("enable_gates") or twirling.get("enable_measure")):
+            return None
+        split = (twirling.get("num_randomizations"), twirling.get("shots_per_randomization"))
+        if any(type(value) is not int for value in split):
+            raise ValueError("IBM twirling needs twirling.num_randomizations and twirling.shots_per_randomization "
+                             "in options_json as integers whose product is the shots of each counts request, for "
+                             "example 16 and 64 for 1024 shots, because the Sampler otherwise chooses the split and "
+                             "can return another number of shots. Nothing was prepared or sent")
+        return split[0] * split[1], split[0] * split[1]
 
     def target_for(self, observation):
         """Accept counts or a provider estimate before any contact with the service.
@@ -435,8 +626,11 @@ class IBMRuntimeBackend(Record):
         from nwqlib.backends.capabilities import BackendCapability, BackendTarget
         if observation.kind not in {"counts", "estimated_observable"}:
             raise ValueError("IBM primitives require counts or an explicitly selected provider estimate")
-        if observation.kind == "estimated_observable" and not any(observation.estimate.coefficients):
-            raise ValueError("IBM Estimator does not accept a zero observable; the method can resolve that scalar without a job")
+        if observation.kind == "estimated_observable":
+            # Each Pauli label spans the logical circuit, including identity factors.
+            self._check_layout_width(len(observation.estimate.labels[0]))
+            if not any(observation.estimate.coefficients):
+                raise ValueError("IBM Estimator does not accept a zero observable; the method can resolve that scalar without a job")
         return BackendTarget(name=self.device, provider=self.kind,
             capabilities=(BackendCapability.COUNTS, BackendCapability.ESTIMATED_OBSERVABLE,
                           BackendCapability.HARDWARE_SUBMIT, BackendCapability.NATIVE_GATE_TARGET),
@@ -503,9 +697,10 @@ class IBMRuntimeBackend(Record):
         the native depth unqualified.
 
         The effective options are the request of ``options_json`` with the
-        defaults below written in, validated by the installed SDK. ``prepare``,
-        the only caller, saves their JSON with the preparation, and
-        ``admit_batch`` builds every job's options from that saved JSON
+        defaults below written in, validated by the installed SDK.
+        ``admit_preparation`` and ``counts_shot_range`` validate them before a
+        preparation is charged. ``prepare`` saves their JSON with the
+        preparation, and ``admit_batch`` builds every job's options from that saved JSON
         without writing in any default again, so a job is sent with the
         options recorded at preparation, also after the Run is reopened with
         another SDK. Estimator precision belongs to the Plan and
@@ -682,12 +877,9 @@ class IBMRuntimeBackend(Record):
         an unqualified depth with the reason instead, and the circuit is not
         scanned.
 
-        Counts with twirling are refused here unless
-        ``twirling.num_randomizations`` times
-        ``twirling.shots_per_randomization``, both integers, equals the
-        requested shots, because otherwise the client-side Sampler chooses
-        the split and can return another number of shots, which shows only
-        after the job is paid.
+        Counts with twirling reach it only when ``twirling.num_randomizations``
+        times ``twirling.shots_per_randomization``, both integers, equals the
+        requested shots, which ``admit_preparation`` checks before the charge.
 
         A counts template from the Run's template preparation
         (``_prepared_execution._bind_template``) keeps its parameters through
@@ -705,20 +897,6 @@ class IBMRuntimeBackend(Record):
 
         self.target_for(observation)
         options_json, unqualified = self._options(run, observation.kind)
-        twirling = json.loads(options_json).get("twirling", {}) if observation.kind == "counts" else {}
-        if twirling.get("enable_gates") or twirling.get("enable_measure"):
-            # A twirled Sampler returns num_randomizations * shots_per_randomization
-            # shots of each row when both are integers, and with an automatic
-            # split possibly another number. Only the requested number is
-            # accepted here, because the decoder would refuse more only after
-            # the job is paid (_decode) and would keep fewer as the counts.
-            split = (twirling.get("num_randomizations"), twirling.get("shots_per_randomization"))
-            if any(type(value) is not int for value in split) or split[0] * split[1] != observation.shots:
-                raise ValueError(
-                    f"IBM twirling needs twirling.num_randomizations and twirling.shots_per_randomization in "
-                    f"options_json as integers whose product is the {observation.shots} shots of each experiment, "
-                    "for example 16 and 64 for 1024 shots, because the Sampler otherwise chooses the split and can "
-                    "return another number of shots")
         backend = self._backend(context)
         if backend.name != self.device or circuit.num_qubits > backend.num_qubits:
             raise ValueError("logical circuit differs from the selected IBM device or exceeds its width")
@@ -1091,17 +1269,62 @@ class IBMRuntimeBackend(Record):
             values=None if binding is None else binding.values)
 
     def admit_preparation(self, observation, *, classical_widths, run):
-        """Check what the readout and this configuration fix against the Run's data limit, before the preparation is charged.
+        """Check what the readout and this configuration fix, before the preparation is charged.
 
-        The requested options are read as JSON, of at most 4 bytes per character.
-        The decode scratch of a returned PUB grows with its shots, which never
-        exceed the requested ones (refresh), so refresh's check of each row
-        cannot refuse. The size of the QPY payload is not known yet, so it is
-        checked when the SDK writes it (``_qpy``), after the charge.
+        The requested options are read as JSON, of at most 4 bytes per character,
+        and the installed SDK validates the effective options of the readout's
+        primitive (``_options``) without contacting the service, so a private
+        job or an Estimator option that overrides the Plan's precision is
+        refused before the charge, as ``prepare`` would refuse it after.
+        With twirling, the shots of a counts request must be the product of the
+        integer split (``counts_shot_range``), which applies to the Sampler only.
+        The decode scratch of a returned
+        PUB grows with its shots, which never exceed the requested ones
+        (refresh), so refresh's check of each row cannot refuse. The size of
+        the QPY payload is not known yet, so it is checked when the SDK writes
+        it (``_qpy``), after the charge. ``prepare`` opens the Run's service
+        when it has none (``_new_service``), so a missing token variable
+        refuses here, without a request, unless a saved account is named.
         """
         run.check_data(4 * len(self.options_json))
-        if observation.kind == "counts" and classical_widths:
-            run.check_data(sampler_decode_bytes(classical_widths, observation.shots))
+        if observation.kind != "counts":
+            self._options(run, observation.kind)
+        else:
+            twirled = self.counts_shot_range(run)
+            if twirled is not None and twirled[0] != observation.shots:
+                raise ValueError(
+                    f"IBM twirling needs twirling.num_randomizations and twirling.shots_per_randomization in "
+                    f"options_json as integers whose product is the {observation.shots} shots of each experiment, "
+                    f"for example 16 and 64 for 1024 shots, but their product is {twirled[0]}. The Sampler returns "
+                    "that product's shots of each experiment. Nothing was prepared or sent")
+            if classical_widths:
+                run.check_data(sampler_decode_bytes(classical_widths, observation.shots))
+        if (self.account_name is None and "service" not in run._state["backend_context"]
+                and not os.environ.get(self.token_env)):
+            raise ValueError(f"IBM credential environment variable {self.token_env} is unavailable. Nothing was "
+                             "prepared or sent")
+
+    def admit_counts_request(self, *, width, shots):
+        """Refuse a counts request on ``width`` qubits that an explicit ``initial_layout`` cannot map, before its preparation is counted.
+
+        ``prepare`` passes the layout to Qiskit's preset pass manager, which
+        maps logical qubit i to physical qubit ``initial_layout[i]`` and so
+        needs one entry for each qubit of the circuit. The Run calls this
+        method with the qubits of the point's registers, the width of the
+        circuit that ``prepare`` compiles. ``prepare`` still checks
+        that each physical qubit exists on the device, which needs the
+        device. ``shots`` is not read here, because ``admit_preparation``
+        checks the twirling split.
+        """
+        self._check_layout_width(width)
+
+    def _check_layout_width(self, width):
+        if self.initial_layout is not None and len(self.initial_layout) != width:
+            raise ValueError(
+                f"IBM initial_layout={self.initial_layout} names {len(self.initial_layout)} physical qubits, one for "
+                f"each qubit of a circuit, but this request is for a circuit of {width} qubits. Nothing was "
+                "prepared or sent. Leave initial_layout as None, so that compilation places each circuit, or, when "
+                "every circuit of the Plan has the same width, give one physical qubit for each of its qubits.")
 
     def admit_batch(self, natives):
         """Accept the PUBs of one new primitive job and return the SDK options of that job.
@@ -1111,8 +1334,33 @@ class IBMRuntimeBackend(Record):
         before the shared execution code saves the submission intent. It is
         called only for a new submission. Retrieval of a known job does not
         call it.
+
+        IBM's job limits that the compiled circuits prove are checked too:
+        the RZ, SX and two-qubit gates of each circuit, and for a Sampler job
+        its output bits (``fitting_items``). Gates and measurements that IBM
+        adds while it runs the job, for twirling or dynamical decoupling, only
+        add to these counts.
         """
         options = self._job_options(natives)
+        for circuit in {id(native.circuit): native.circuit for native in natives}.values():
+            counts = circuit.count_ops()
+            excess = [f"{counts[name]:,} {name.upper()} gates" for name, limit in MAX_CIRCUIT_GATES.items()
+                      if counts.get(name, 0) > limit]
+            if circuit.num_nonlocal_gates() > MAX_CIRCUIT_TWO_QUBIT_GATES:
+                excess.append(f"{circuit.num_nonlocal_gates():,} two-qubit gates")
+            if excess:
+                raise ValueError(f"a compiled circuit has {' and '.join(excess)}, more than IBM allows in one "
+                                 f"circuit ({MAX_CIRCUIT_GATES['rz']:,} RZ, {MAX_CIRCUIT_GATES['sx']:,} SX and "
+                                 f"{MAX_CIRCUIT_TWO_QUBIT_GATES:,} two-qubit gates). Nothing was submitted. Fewer "
+                                 f"shots do not change this, and the circuit needs fewer gates, from a smaller "
+                                 f"problem or another Method or compilation setting")
+        fitting = self.fitting_items(natives)
+        if fitting < len(natives):
+            remedy = ("The first circuit alone exceeds the limit, so request fewer shots for it" if fitting == 0
+                      else f"Submit at most {fitting} of these circuits in one job")
+            raise ValueError(f"the circuits of this job measure at least {sum(_output_bits(natives)):,} output bits "
+                             f"(measured classical bits times shots), more than the {MAX_JOB_OUTPUT_BITS:,} that "
+                             f"IBM allows in one Sampler job. Nothing was submitted. {remedy}")
         if any(native.values is not None for native in natives):
             # The client-side SamplerV2 does not check RZZ angles (launch), so
             # this SDK check is the only one before the job is sent. The
@@ -1138,6 +1386,29 @@ class IBMRuntimeBackend(Record):
                                  f"not match its circuit. Nothing was submitted. Prepare the Plan again in a new "
                                  f"Run. SDK check: {error}") from error
         return options
+
+    def fitting_items(self, natives):
+        """The number of leading items of a new job that IBM's output-bit limit for one Sampler job allows.
+
+        The output bits of each item, one circuit or one row of a template,
+        are its ``measured_bits`` times its shots, and IBM allows
+        ``MAX_JOB_OUTPUT_BITS`` for the whole job. With twirling, the
+        randomizations times the shots of each randomization equal the
+        requested shots (preparation checks this), so the shots count once.
+        The shared execution code calls it before the intent and sends the
+        items that fit as one job and the rest in later jobs, in their order.
+        IBM's limit also covers the output of an Estimator job, which NWQLib
+        does not count, so all items of such a job pass this check.
+        Returns 0 when the first item alone exceeds the limit.
+        """
+        if natives[0].metadata["observation"].kind != "counts":
+            return len(natives)
+        total = 0
+        for count, bits in enumerate(_output_bits(natives)):
+            total += bits
+            if total > MAX_JOB_OUTPUT_BITS:
+                return count
+        return len(natives)
 
     def _job_options(self, natives):
         """Check the structure of one primitive job and return its SDK options.
@@ -1212,17 +1483,111 @@ class IBMRuntimeBackend(Record):
         rows = np.array([natives[item].values for item in items], dtype=np.float64).reshape(len(items), -1)
         return BindingsArray({native.parameters: rows})
 
+    def _container(self, context, container_id):
+        """Open the Batch or Session ``container_id`` and check that it can take this Run's jobs.
+
+        ``container_id`` is the one in effect, ``Run.container_id``: the
+        configured one, or the last that ``Run.change_container`` recorded.
+        The container opens its device with the fractional-gate choice of
+        preparation, so the target that the SDK reads when it builds the job,
+        for dynamical decoupling, is the one the circuits were compiled for.
+        The saved device and instance stay what the Run checks, so a
+        container of another device or instance is refused, and so is a
+        closed one, whose ``run`` the SDK refuses on this computer. The SDK
+        refuses one of the other mode. When ``from_id`` does not find the ID
+        in the service's active instance, it makes the instance that holds it
+        active, so a refusal makes the previous instance active again.
+        """
+        from nwqlib._optional import optional_import
+        sdk = optional_import("qiskit_ibm_runtime", extra="ibm")
+        service = self._service(context)
+        active = service._active_api_client
+        try:
+            mode = (sdk.Batch if self.mode == "batch" else sdk.Session).from_id(
+                container_id, service=service, calibration_id=self.calibration_id,
+                use_fractional_gates=self.use_fractional_gates)
+            if (mode.backend() != self.device or service.active_instance() != self.instance
+                    or mode.session_id != container_id):
+                raise ValueError("existing IBM container belongs to another device/instance or has a different ID")
+            # Session.from_id of qiskit-ibm-runtime 0.52 marks a closed container
+            # inactive, and its run then raises "The session is closed." locally.
+            if not getattr(mode, "_active", True):
+                raise ValueError(self._closed(container_id, "is closed"))
+        except BaseException:
+            service._active_api_client = active
+            raise
+        return mode
+
+    def _closed(self, container_id, reason):
+        """The refusal of a container ``container_id`` that takes no new job, with the way to continue the Run."""
+        return (f"IBM {self.mode} {container_id} {reason}, so no new job can join it. This Run keeps its saved jobs "
+                "and results, and its counted work stays counted. To send the jobs it still needs to another open "
+                f"{self.mode} of the same device and instance, pass its ID to run.change_container(container_id=...) "
+                "and call run.resume(). Jobs that the closed container cancelled or failed stay counted and are not "
+                "sent again.")
+
+    def _accepting(self, context, container_id):
+        """Open the container ``container_id`` (``_container``), read its details once and return it if it accepts jobs.
+
+        IBM's sessions API reports ``accepting_jobs`` false, or the state
+        ``pending_closed``, for a Batch or Session that refuses new jobs while
+        its state can still be ``open`` or ``active``, which ``from_id`` does
+        not mark. Such a container is refused. Missing details or fields
+        refuse nothing. A container that stops accepting jobs after this
+        read still refuses the job itself, which then stays uncertain.
+        """
+        mode = self._container(context, container_id)
+        details = mode.details() or {}
+        if details.get("state") in {"pending_closed", "closed"} or details.get("accepting_jobs") is False:
+            raise ValueError(self._closed(container_id, f"no longer accepts jobs (state {details.get('state')!r}, "
+                                                        f"accepting_jobs {details.get('accepting_jobs')!r})"))
+        return mode
+
+    def check_container(self, container_id, *, run):
+        """Check, for ``Run.change_container``, that ``container_id`` is open for this Run's jobs, without saving anything.
+
+        The check is that before each job (``_accepting``): the lookup and
+        one read of the container's details. It cannot ensure that the
+        service accepts the next job, which is checked again before it is
+        sent.
+        """
+        if self.mode == "job":
+            raise ValueError("change_container applies to an IBM Runtime Run in batch or session mode, "
+                             "not job mode")
+        self._accepting(run._state["backend_context"], container_id)
+
+    def admit_submission(self, natives, *, run):
+        """Settle the job's execution mode before the Run records the submission.
+
+        In job mode, a Session or Batch opened with ``with`` around the call
+        would take the job, so it is refused. In batch or session mode, the
+        container in effect (``Run.container_id``) is looked up, its details
+        are read once and it is checked (``_accepting``), and ``launch`` sends
+        the job into it without another lookup. These refusals, and an error
+        of the lookup itself, come before the intent, so they count no attempt
+        and no shots, and the Run's saved jobs and results stay as they are.
+        An error that ``primitive.run`` raises later, including the
+        provider's refusal, leaves the submission uncertain and counted.
+        """
+        context = run._state["backend_context"]
+        if self.mode == "job":
+            from nwqlib._optional import optional_import
+            sdk = optional_import("qiskit_ibm_runtime", extra="ibm")
+            if sdk.SamplerV2(mode=self._backend(context)).mode is not None:
+                raise ValueError("ambient IBM Session/Batch would change explicit job mode; exit its context first")
+        else:
+            context["container"] = self._accepting(context, run.container_id)
+
     def launch(self, natives, *, submission_id, run):
         """Submit one primitive job for the accepted PUBs and return its job locator.
 
         The job's structure is checked here too, and it is sent with the
         options that ``_job_options`` builds from the effective options saved
         at preparation, tagged ``nwqlib:<submission_id>`` for ``reconcile``.
-        In job mode an ambient Session or Batch context is rejected, since
-        the SDK would otherwise attach the job to that container. Batch and
-        Session modes attach only to the configured existing container.
-        ``primitive.run`` is called once. The SDK's own HTTP retries are
-        described in docs/ibm.md.
+        Batch and Session modes send it into the container in effect that
+        ``admit_submission`` found and checked before the intent, without
+        another lookup. ``primitive.run`` is called once. The SDK's own HTTP
+        retries are described in docs/ibm.md.
 
         The primitives are the client-side ``SamplerV2`` and ``EstimatorV2``
         of qiskit-ibm-runtime 0.52.0 and later. Their ``run`` builds the
@@ -1232,36 +1597,23 @@ class IBMRuntimeBackend(Record):
         shared execution code has saved the submission intent, so the Run
         keeps that submission as uncertain with its usage counted. NWQLib's
         own earlier refusals are those of preparation (``_options`` and
-        ``prepare``) and of ``admit_batch``. These primitives do not check the
+        ``prepare``), of ``admit_batch`` and of ``admit_submission``. These primitives do not check the
         RZZ angles or the instruction set of the PUBs, so the RZZ check of
         ``admit_batch`` is the only one before a job is sent.
         """
         from nwqlib._optional import optional_import
         sdk = optional_import("qiskit_ibm_runtime", extra="ibm")
-        Batch, Session, EstimatorV2, SamplerV2 = sdk.Batch, sdk.Session, sdk.EstimatorV2, sdk.SamplerV2
         from nwqlib.execution import JobLocator
         options = self._job_options(natives)
         kind = natives[0].metadata["observation"].kind
         tag = "nwqlib:" + submission_id
         options.environment.job_tags = [*(options.environment.job_tags or ()), tag]
-        if self.mode == "job":
-            mode = self._backend(run._state["backend_context"])
-        else:
-            cls = Batch if self.mode == "batch" else Session
-
-            service = self._service(run._state["backend_context"])
-            # The container opens its device with the fractional-gate choice
-            # of preparation, so the target that the SDK reads when it builds
-            # the job, for dynamical decoupling, is the one the circuits were
-            # compiled for.
-            mode = cls.from_id(self.container_id, service=service, calibration_id=self.calibration_id,
-                               use_fractional_gates=self.use_fractional_gates)
-            if (mode.backend() != self.device or service.active_instance() != self.instance
-                    or mode.session_id != self.container_id):
-                raise ValueError("existing IBM container belongs to another device/instance or has a different ID")
-        primitive = (EstimatorV2 if kind == "estimated_observable" else SamplerV2)(mode=mode, options=options)
-        if self.mode == "job" and primitive.mode is not None:
-            raise ValueError("ambient IBM Session/Batch would change explicit job mode; exit its context first")
+        context = run._state["backend_context"]
+        # admit_submission found the mode of this job before the intent.
+        mode = context.pop("container", None) if self.mode != "job" else self._backend(context)
+        if mode is None:
+            mode = self._container(context, run.container_id)
+        primitive = (sdk.EstimatorV2 if kind == "estimated_observable" else sdk.SamplerV2)(mode=mode, options=options)
 
         layout, _ = self._pub_layout(natives)
         pubs = []
@@ -1317,12 +1669,17 @@ class IBMRuntimeBackend(Record):
         with the submission's tag are requested. One verified match becomes
         the job locator. No match leaves the intent unresolved, and two raise,
         because neither case identifies the original job and neither
-        authorizes a new submission.
+        authorizes a new submission. The search includes mock devices
+        (``include_mocks`` of ``service.jobs``, present in the declared
+        minimum qiskit-ibm-runtime 0.52.0), which the SDK leaves out by
+        default, so a job on one of IBM's cloud mock devices is found too.
+        The exact device name keeps every other device's jobs out.
         """
         from nwqlib.execution import JobLocator
 
-        matches = self._service(run._state["backend_context"]).jobs(limit=2, backend_name=self.device, instance=self.instance,
-                                        program_id="executor", job_tags=["nwqlib:" + submission.submission_id])
+        matches = self._service(run._state["backend_context"]).jobs(
+            limit=2, backend_name=self.device, instance=self.instance, program_id="executor",
+            job_tags=["nwqlib:" + submission.submission_id], include_mocks=True)
         if not matches:
             return None  # Absence is not proof that a lost submission was rejected.
         if len(matches) != 1:

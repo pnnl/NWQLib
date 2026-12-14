@@ -42,7 +42,7 @@ from nwqlib.operators.access import Count
 # A Method-owned Result field change may instead bump that Method's archive
 # format when load_run checks it before restoring the journal and validating
 # the concrete Result.
-RUN_FORMAT = "nwqlib.run/26"
+RUN_FORMAT = "nwqlib.run/29"
 # Size of the ordered blocks of a saved payload. 1 MiB keeps each value far
 # below SQLite's per-value length limit and bounds the buffers of later chunked
 # reads, whatever max_data_bytes is. LocalJournal.commit writes these blocks and
@@ -54,24 +54,29 @@ PAYLOAD_BLOCK_BYTES = 1024**2
 def unsupported_run_format(found, where="saved run"):
     """Return the refusal for a Run folder written in another format.
 
-    No compatibility path converts an older development format, so the
-    message names the folder's format and the one this source reads, and
-    says that the Plan must be run again.
+    No compatibility path converts another format, so the message names the
+    folder's format and the one this source reads. Only the release that
+    wrote the folder can continue the Run and collect the jobs it still waits
+    for, so that is the first remedy, and a new Run repeats the work and its
+    cost.
     """
-    return ValueError(f"{where} format {found!r} is not {RUN_FORMAT!r}, the only Run format this "
-                      "NWQLib reads; older formats are not converted, so run the Plan again in a "
-                      "new Run folder (or open this folder with the NWQLib source that wrote it)")
+    return ValueError(f"{where} format {found!r} is not {RUN_FORMAT!r}, the only Run format this NWQLib reads. "
+                      "Continue it with the NWQLib release that wrote it, or run the Plan again in a new Run, "
+                      "which repeats its work and its cost.")
 
 
 class WorkflowItem(Record):
-    """One point of a static Plan, with its random draw and the identifiers of its preparation and acquisition.
+    """One point of a static Plan or of a stage of an iterating Method, with its random draw and the identifiers of its preparation and acquisition.
 
-    One row per point of the Plan (`StaticPoint`), keyed by the point's key:
-    the experiment name, followed by the axis values for an experiment with
-    range axes. The runtime seed is
+    A static Plan has one row per point (`StaticPoint`), keyed by the point's
+    key: the experiment name, followed by the axis values for an experiment
+    with range axes, and ``stage`` is None. A stage of an iterating Method,
+    such as the pilot of ``PencilSampling``, has one row per setting, keyed
+    ``"<stage>:<index>"``, with ``stage`` naming the workflow, its frozen
+    basis or round and the stage (``measure_stage``). The runtime seed is
     drawn once when the row is created. The three identifiers are filled in as
     the preparation charge, the preparation record and the attempt commit,
-    which lets a restart find the exact work of each experiment instead of
+    which lets a restart find the exact work of each point instead of
     starting it again.
     """
 
@@ -80,6 +85,7 @@ class WorkflowItem(Record):
     preparation_id: Text | None = None
     prepared_id: ContentID | None = None
     attempt: Text | None = None
+    stage: Text | None = None
 
 
 class PreparationCharge(Record):
@@ -93,7 +99,8 @@ class PreparationCharge(Record):
         execution: ``quantum_circuit`` or ``host_kernel``.
         preparation_id: Identifier of this attempt.
         prepared_id: Content hash of the preparation record once the preparation completed, else None.
-        checkpoint_sequence: Checkpoint of the iteration state that was current when the charge was made, or None.
+        checkpoint_sequence: Checkpoint whose pending point the iteration code prepared with this charge (``prepare_experiment``), or None for any other preparation.
+        runtime: Runtime seed of that pending point, saved with a charge that names a checkpoint, else None. A reopened Run keeps a seed that fixes the point's counts from other circuits while the preparation has no record (``Run._remember_charge``).
         synthesis_work: Exact dense synthesis work that this preparation made, saved in the transaction that first saved its lowering result.
     """
 
@@ -102,6 +109,7 @@ class PreparationCharge(Record):
     preparation_id: Text
     prepared_id: ContentID | None = None
     checkpoint_sequence: Count | None = None
+    runtime: RuntimeOptions | None = None
     synthesis_work: Count = 0
 
 

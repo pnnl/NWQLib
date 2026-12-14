@@ -312,10 +312,14 @@ CASES = [
     (6, (-3.5, 3.5), WELL, 2, CubicSchedule(s=1.0), "integrated", 4, 0.5, "dirichlet"),
     (6, (-2.5, 3.5), WELL, 1, ShiftedCubicSchedule(s=2.0), "integrated", 4, 0.5, "periodic"),
     (6, (-2.5, 3.5), WELL, 2, QuadraticSchedule(gamma=0.3), "midpoint", 4, 0.5, "periodic"),
-    (6, (-3.5, 3.5), sp.Integer(0), 1, QuadraticSchedule(gamma=0.0), "midpoint", 4, 0.5, "dirichlet"),
-    (6, (-2.5, 3.5), sp.Integer(0), 2, QuadraticSchedule(gamma=0.0), "midpoint", 4, 0.5, "periodic"),
-    (2, (-1.5, 1.5), x**2 / 2 + x / 3, 2, QuadraticSchedule(gamma=5.0), "integrated", 16, 1.0, "dirichlet"),
-    (2, (-1.5, 1.5), sp.Rational(7, 8), 1, QuadraticSchedule(gamma=3.0), "midpoint", 16, 1.0, "dirichlet"),
+    pytest.param(6, (-3.5, 3.5), sp.Integer(0), 1, QuadraticSchedule(gamma=0.0), "midpoint", 4, 0.5, "dirichlet",
+                 id="first-order-links"),
+    pytest.param(6, (-2.5, 3.5), sp.Integer(0), 2, QuadraticSchedule(gamma=0.0), "midpoint", 4, 0.5, "periodic",
+                 id="second-order-links"),
+    pytest.param(2, (-1.5, 1.5), x**2 / 2 + x / 3, 2, QuadraticSchedule(gamma=5.0), "integrated", 16, 1.0, "dirichlet",
+                 id="time-ordering"),
+    pytest.param(2, (-1.5, 1.5), sp.Rational(7, 8), 1, QuadraticSchedule(gamma=3.0), "midpoint", 16, 1.0, "dirichlet",
+                 id="midpoint-quadrature"),
 ]
 
 

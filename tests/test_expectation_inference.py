@@ -11,11 +11,9 @@ from nwqlib.core.planning import RuntimeOptions
 from nwqlib.evidence.binary import (
     BinaryInferenceOptions,
     BinaryPopulation,
-    BinaryReadoutMitigation,
-    correct_binary,
     infer_binary,
 )
-from nwqlib.execution import ObservationView, ExecutionLimits
+from nwqlib.execution import ObservationView
 from nwqlib.operators.inputs import ingest_pauli
 from nwqlib.problems.inputs import ingest_occupation
 
@@ -29,7 +27,6 @@ def make_choice(
     terms=(("Z", 1.0),),
     shots=100,
     inference=None,
-    mitigation=None,
     q=1,
     preparation="native",
     occupations=None,
@@ -41,7 +38,6 @@ def make_choice(
         method=ExpectationMethod(
             prep_choice=preparation,
             inference=inference or BinaryInferenceOptions(),
-            mitigation=mitigation,
         ),
         shots=shots,
         seed=7,
@@ -211,8 +207,6 @@ def test_beta_special_case_prior_domain_and_unknown_model(monkeypatch):
         applicability_reason=None,
     )
     assert guarded.raw_mean == -1 and guarded.point is None and (guarded.interval.status == "unavailable")
-    with pytest.raises(ValueError, match="no selected Beta"):
-        ExpectationMethod(inference=selected, mitigation=BinaryReadoutMitigation(calibration_shots=100))
 
 
 def _beta_tail_masses(interval, a, b):
@@ -300,63 +294,6 @@ def test_beta_interval_is_unavailable_above_the_validated_shape_total(zeros, one
         assert abs((endpoint + 1) / 2 - reference) <= 1e-3 * sd
 
 
-@pytest.mark.parametrize(
-    "zero,one,science,expected",
-    [
-        ((9, 1), (2, 8), (8, 2), Fraction(5, 7)),
-        ((2, 8), (9, 1), (8, 2), Fraction(-5, 7)),
-    ],
-)
-def test_affine_asymmetry_negative_contrast_and_signed_point(zero, one, science, expected):
-    inference, x = infer(population("science", *science))
-    _, z0 = infer(population("zero", *zero))
-    _, z1 = infer(population("one", *one))
-    correction = correct_binary(
-        x,
-        z0,
-        z1,
-        options=BinaryReadoutMitigation(calibration_shots=10),
-        inference=inference,
-        applicability_reason=None,
-    )
-    assert correction.point == pytest.approx(float(expected), rel=1e-14, abs=1e-14)
-    d = (zero[0] - zero[1]) / 10 - (one[0] - one[1]) / 10
-    assert correction.contrast == pytest.approx(d / 2, rel=1e-14, abs=1e-14)
-    assert correction.derivatives == pytest.approx(
-        (2 / d, -(1 + float(expected)) / d, (float(expected) - 1) / d), rel=1e-14, abs=1e-14
-    )
-    assert type(correction).model_validate_json(correction.model_dump_json()).point == correction.point
-
-
-def test_unusable_contrast_and_joint_rectangle_do_not_fallback():
-    inference, x = infer(population("science", 800, 200), "hoeffding", family=3)
-    _, zero = infer(population("zero", 900, 100), "hoeffding", family=3)
-    _, one = infer(population("one", 200, 800), "hoeffding", family=3)
-    option = BinaryReadoutMitigation(calibration_shots=1000)
-    fitted = correct_binary(x, zero, one, options=option, inference=inference, applicability_reason=None)
-    assert fitted.interval.status == "conditional" and fitted.interval_image is not None
-    assert fitted.interval.lower <= 5 / 7 <= fitted.interval.upper
-    _, same = infer(population("same", 500, 500), "hoeffding", family=3)
-    unusable = correct_binary(x, same, same, options=option, inference=inference, applicability_reason=None)
-    assert unusable.point is None and unusable.interval.status == "unavailable"
-    assert "contrast" in unusable.unavailable[0]
-    _, weak0 = infer(population("weak0", 6, 4), "hoeffding", family=3)
-    _, weak1 = infer(population("weak1", 4, 6), "hoeffding", family=3)
-    uncertain = correct_binary(
-        x, weak0, weak1, options=option, inference=inference, applicability_reason=None
-    )
-    assert uncertain.point is not None and uncertain.interval.status == "unavailable"
-    assert "denominator" in uncertain.interval.reason
-    _, high = infer(population("incompatible science", 10000, 0), "hoeffding", family=3)
-    _, tight0 = infer(population("tight zero", 600000, 400000), "hoeffding", family=3)
-    _, tight1 = infer(population("tight one", 400000, 600000), "hoeffding", family=3)
-    empty = correct_binary(
-        high, tight0, tight1, options=option, inference=inference, applicability_reason=None
-    )
-    assert empty.point == pytest.approx(5, rel=1e-14, abs=1e-14)
-    assert empty.interval.status == "empty" and empty.interval_image[0] > 1
-
-
 def test_frozen_reuse_partial_and_missing_receipts_keep_honest_inference(injected):
     """Repeated frozen samples consume execution work but do not create independent statistical
     observations.
@@ -393,14 +330,6 @@ def test_frozen_reuse_partial_and_missing_receipts_keep_honest_inference(injecte
     assert restored.statistics == again.statistics
     absent = choice.method.analyze(choice, RunData(run.observations, trace=run.trace), settings={})
     assert absent.value == 0.5 and absent.statistics.applicability_reason
-    partial_choice = make_choice(
-        inference=options, mitigation=BinaryReadoutMitigation(calibration_shots=1000)
-    )
-    injected.payloads = {"science_0": {"0": 75, "1": 25}}
-    partial = acquire(partial_choice, injected, only={"science_0"})
-    unavailable = analyze(partial_choice, partial)
-    assert unavailable.value is None and unavailable.statistics.raw_value == 0.5
-    assert "calibration" in unavailable.unavailable
 
 
 def test_independent_equal_histograms_keep_distinct_variables(injected):
@@ -480,6 +409,9 @@ def test_new_populations_accumulate_but_stopped_fixed_time_stays_unavailable(inj
     assert population.zeros + population.ones == 200 and len(population.source_ids) == 2
     assert result.value == 0
     assert len(run.prepared_artifacts) == 2
+    restored = ExpectationAnalysis.model_validate_json(result.model_dump_json())
+    restored.validate_plan(choice)
+    assert restored == result
     assert (
         result.statistics.interval.status == "conditional"
         and result.statistics.interval.kind == "time_uniform"
@@ -526,63 +458,20 @@ def test_new_populations_accumulate_but_stopped_fixed_time_stays_unavailable(inj
     assert stopped.statistics.interval.kind == "fixed_time"
 
 
-def test_imported_observed_population_does_not_start_a_fresh_statistical_prefix(injected):
-    """Importing an already observed frozen preparation must not restart a fresh statistical
-    prefix.
-    """
-    choice = make_choice(
-        inference=BinaryInferenceOptions(method="anytime_hoeffding", sampling_model="iid_bernoulli")
-    )
-    old = Run(choice)
-    for seed, payload in ((7, {"1": 100}), (8, {"0": 100})):
-        injected.payloads = {"group_0": payload}
-        handle = prepare(choice.resolve("group_0"), run=old, runtime=RuntimeOptions(seed=seed))
-        old.collect(submit(handle, run=old))
-    full = analyze(choice, old)
-    assert full.statistics.raw_value == 0
-    assert full.statistics.interval.status == "conditional"
-    restored = ExpectationAnalysis.model_validate_json(full.model_dump_json())
-    restored.validate_plan(choice)
-    assert restored == full
-    new = Run(choice)
-    new.collect(submit(handle, run=new))
-    result = analyze(choice, new)
-    assert result.statistics.raw_value == 1
-    assert new.trace.preparations == 0 and new.trace.local_prepared_ids == ()
-    assert len(new.trace.events) == 1 and new.trace.events[0].shots == 100
-    assert result.statistics.interval.status == "unavailable"
-    assert "imported" in result.statistics.interval.reason
-    assert result.value == 1
-
-
-def test_partial_count_denominator_and_public_signed_correction(injected):
+def test_partial_count_denominator(injected):
     options = BinaryInferenceOptions(method="hoeffding", sampling_model="iid_bernoulli")
     choice = make_choice(inference=options)
     injected.payloads = {"group_0": {"0": 3, "1": 1}}
     partial = analyze(choice, acquire(choice, injected))
     assert partial.value == 0.5
     assert not partial.statistics.fixed_time and partial.statistics.interval.status == "unavailable"
-    fitted = make_choice(mitigation=BinaryReadoutMitigation(calibration_shots=10))
-    injected.payloads = {"science_0": {"0": 100}, "zero_0": {"0": 6, "1": 4}, "one_0": {"0": 4, "1": 6}}
-    solved = nwqlib.solve(fitted)
-    assert solved.value == pytest.approx(5.0, rel=1e-14, abs=1e-14)
-    restored = ExpectationAnalysis.model_validate_json(solved.model_dump_json())
-    assert restored.value == solved.value and restored.statistics.raw_value == 1.0
-
-
-def test_declared_workload_caps_precede_all_preparation(injected):
-    selected = make_choice(mitigation=BinaryReadoutMitigation(calibration_shots=1000))
-    with pytest.raises(ValueError, match="shot"):
-        nwqlib.prepare(selected, limits=ExecutionLimits(max_total_shots=2099))
-    assert injected.lowered == [] and injected.calls == []
 
 
 def test_result_save_load_and_reanalysis_share_original_counts(injected, tmp_path, monkeypatch):
     selected = make_choice(
         inference=BinaryInferenceOptions(method="hoeffding", sampling_model="iid_bernoulli"),
-        mitigation=BinaryReadoutMitigation(calibration_shots=1000),
     )
-    injected.payloads = {"science_0": {"0": 80, "1": 20}, "zero_0": {"0": 1000}, "one_0": {"1": 1000}}
+    injected.payloads = {"group_0": {"0": 80, "1": 20}}
     result = nwqlib.solve(selected)
     assert result.value == 0.6 and result.statistics.fixed_time
     path = result.save(tmp_path / "result")
@@ -593,35 +482,11 @@ def test_result_save_load_and_reanalysis_share_original_counts(injected, tmp_pat
     revised = loaded.analyze()
     assert revised.value == result.value and revised.statistics == result.statistics
     assert revised.origin.invocation_id != result.origin.invocation_id and injected.calls == before
-
-
-def test_sampled_value_and_raw_value_are_checked_on_every_route(injected, tmp_path):
-    """Reanalysis and loading keep the value, and both saved values are checked at attachment.
-
-    Without mitigation the Hoeffding point is the raw mean. With mitigation
-    the corrected point differs from the raw mean. A Result whose value or
-    raw value was changed is refused when it is attached, whether it was
-    solved, reanalyzed or loaded.
-    """
-    hoeffding = BinaryInferenceOptions(method="hoeffding", sampling_model="iid_bernoulli")
-    for mitigation, payloads, folder in (
-        (None, {"group_0": {"0": 75, "1": 25}}, "raw"),
-        (BinaryReadoutMitigation(calibration_shots=100),
-         {"science_0": {"0": 75, "1": 25}, "zero_0": {"0": 95, "1": 5}, "one_0": {"0": 5, "1": 95}}, "mitigated"),
-    ):
-        injected.payloads = payloads
-        choice = make_choice(terms=(("Z", 1.0), ("I", 0.25)), inference=hoeffding, mitigation=mitigation)
-        solved = nwqlib.solve(choice)
-        assert (solved.value == solved.statistics.raw_value) == (mitigation is None)
-        again = solved.analyze()
-        assert again.value == solved.value
-        loaded = nwqlib.load_result(solved.save(tmp_path / folder))
-        assert loaded.value == solved.value
-        for result in (solved, again, loaded):
-            for changed in (result.revise(value=result.value + 0.25), result.revise(
-                    statistics=result.statistics.revise(raw_value=result.statistics.raw_value + 0.25))):
-                with pytest.raises(ValueError, match="physical expectation value differs"):
-                    changed._attach(result.plan, result.data)
+    for current in (result, revised, loaded):
+        for changed in (current.revise(value=current.value + 0.25), current.revise(
+                statistics=current.statistics.revise(raw_value=current.statistics.raw_value + 0.25))):
+            with pytest.raises(ValueError, match="physical expectation value differs"):
+                changed._attach(current.plan, current.data)
 
 
 def test_a_family_beyond_binary64_has_its_rounded_member_probability():

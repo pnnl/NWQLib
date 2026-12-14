@@ -123,13 +123,6 @@ PROBES = (
         ),
     ),
     single_replacement_probe(
-        name="lanczos_gershgorin_trailing_empty_row",
-        module="nwqlib.algorithms._eigen_inputs", qualname="_gershgorin_rows",
-        old="            radius[nonempty] = np.add.reduceat(magnitude, a.indptr[nonempty])\n",
-        new="            radius = np.add.reduceat(magnitude, a.indptr[:-1])\n",
-        pytest_args=("tests/test_lanczos.py::test_classical_gershgorin_frame_encloses_the_spectrum_with_empty_rows",),
-    ),
-    single_replacement_probe(
         name="lanczos_chebyshev_product_factor",
         module="nwqlib.algorithms.lanczos.numerical", qualname="_projected_matrices",
         old="    shifted = shifted / 4\n", new="    shifted = shifted / 2\n",
@@ -329,13 +322,6 @@ PROBES = (
         new="            if False:\n",
         pytest_args=("tests/test_expectation_inference.py::"
                      "test_stored_counts_beyond_binary64_keep_their_mean_and_an_interval_of_positive_width",),
-    ),
-    single_replacement_probe(
-        name="qhd_support_block_below_its_fixed_size",
-        module="nwqlib.algorithms.qhd.compiler", qualname="support_chunk_size",
-        old="    return min(entries, SUPPORT_BLOCK_ENTRIES)\n",
-        new="    return min(entries, 256)\n",
-        pytest_args=("tests/test_qhd_workflow.py::test_support_tables_are_evaluated_in_fixed_blocks_that_the_byte_limit_only_admits",),
     ),
     single_replacement_probe(
         name="qhd_binary_cache_follows_the_limit",
@@ -641,8 +627,8 @@ PROBES = (
         old='    parts = scipy.fft.dst(parts, type=1, axis=axis, norm="ortho", overwrite_x=True, workers=1)\n',
         new='    parts = scipy.fft.dst(parts, type=1, axis=axis, norm="backward", overwrite_x=True, workers=1)\n',
         pytest_args=(
-            "tests/test_qhd_split_step.py::test_split_step_matches_an_independent_strang_product",
-            "tests/test_qhd_split_step.py::test_kinetic_transforms_are_orthonormal_eigenbases_of_the_stencils",
+            "tests/test_qhd_split_step.py::"
+            "test_kinetic_transforms_are_orthonormal_eigenbases_of_the_stencils[dirichlet-False-finite_difference-5]",
         ),
     ),
     # The spectral energy uses the signed Fourier index. The unsigned index
@@ -654,9 +640,8 @@ PROBES = (
         old="        signed = np.where(index < -(-k // 2), index, index - k)\n",
         new="        signed = index\n",
         pytest_args=(
-            "tests/test_qhd_split_step.py::test_split_step_matches_an_independent_strang_product",
             "tests/test_qhd_split_step.py::"
-            "test_spectral_and_finite_difference_energies_at_nyquist_and_low_momentum",
+            "test_spectral_and_finite_difference_energies_at_nyquist_and_low_momentum[8]",
         ),
     ),
     # The split-step state budget charges the rounding of each kinetic angle
@@ -671,19 +656,6 @@ PROBES = (
         pytest_args=(
             "tests/test_qhd_split_step.py::"
             "test_split_step_budget_covers_the_formation_of_large_phase_angles",
-        ),
-    ),
-    # The kernel's transforms run with one worker, the setting of the
-    # scratch measurement. Without the argument SciPy takes the worker count
-    # from scipy.fft.set_workers.
-    single_replacement_probe(
-        name="qhd_split_step_fft_ambient_workers",
-        module="nwqlib.algorithms.qhd.split_step",
-        qualname="_transform",
-        old='        return call(state, axis=axis, norm="ortho", overwrite_x=True, workers=1)\n',
-        new='        return call(state, axis=axis, norm="ortho", overwrite_x=True)\n',
-        pytest_args=(
-            "tests/test_qhd_split_step.py::test_split_step_transforms_run_with_one_worker",
         ),
     ),
     # A kept classical state needs the objective constant's phase to within
@@ -710,17 +682,6 @@ PROBES = (
         new="    return _INITIAL_STATE_BYTES * d * k\n",
         pytest_args=(
             "tests/test_qhd_workflow.py::test_initial_state_planning_stage_fits_its_measured_allowance",
-        ),
-    ),
-    # The DST of the Dirichlet grids also runs with one worker.
-    single_replacement_probe(
-        name="qhd_split_step_dst_ambient_workers",
-        module="nwqlib.algorithms.qhd.split_step",
-        qualname="_dst",
-        old='    parts = scipy.fft.dst(parts, type=1, axis=axis, norm="ortho", overwrite_x=True, workers=1)\n',
-        new='    parts = scipy.fft.dst(parts, type=1, axis=axis, norm="ortho", overwrite_x=True)\n',
-        pytest_args=(
-            "tests/test_qhd_split_step.py::test_split_step_transforms_run_with_one_worker",
         ),
     ),
     # A kept native or ir_product state needs the compiled phase within an
@@ -863,32 +824,6 @@ PROBES = (
             "tests/test_qhd_workflow.py::test_classical_probabilities_do_not_depend_on_an_additive_constant",
         ),
     ),
-    # A native rejection ranks the ledger components with the native
-    # consumer terms. Without them the witness -1e16 x**2 + 3e15 names the
-    # constant instead of the projector component.
-    single_replacement_probe(
-        name="qhd_native_rejection_without_consumer_components",
-        module="nwqlib.algorithms.qhd.method",
-        qualname="_admit_compiled_phase",
-        old="        components = _native_components(reconstruction, components, walsh)\n",
-        new="        pass\n",
-        pytest_args=(
-            "tests/test_qhd_workflow.py::test_circuit_route_kept_state_needs_a_phase_allowance_below_pi",
-        ),
-    ),
-    # A binary rejection ranks the Walsh components. Taking the one-hot
-    # projector set instead leaves the Walsh formation unnamed, so the
-    # constant-table witness names the final assignment.
-    single_replacement_probe(
-        name="qhd_binary_rejection_without_walsh_components",
-        module="nwqlib.algorithms.qhd.method",
-        qualname="_admit_compiled_phase",
-        old="        components = _native_components(reconstruction, components, walsh)\n",
-        new="        components = _native_components(reconstruction, components)\n",
-        pytest_args=(
-            "tests/test_qhd_binary.py::test_kept_binary_state_charges_walsh_identity_formation[quantum-schrodinger]",
-        ),
-    ),
     # The shifted-cubic kinetic weight is (2/(s + t))**3. A square instead of
     # a cube is a plausible transcription error that still decays in t.
     single_replacement_probe(
@@ -973,7 +908,8 @@ PROBES = (
         old="    return table.permuted(bit_reversal(bits)) if relabel else table\n",
         new="    return table\n",
         pytest_args=(
-            "tests/test_qhd_binary.py::test_binary_circuit_equals_independent_product",
+            "tests/test_qhd_binary.py::"
+            "test_binary_circuit_equals_independent_product[dense-finite_difference-relabel-1]",
         ),
     ),
     # A full binary-register array reaches lexicographic grid order by reversing its variable axes, which the
@@ -1013,7 +949,8 @@ PROBES = (
         old="    return np.asarray(values, dtype=float).reshape(shape).transpose(tuple(reversed(range(support_size)))).ravel()\n",
         new="    return np.asarray(values, dtype=float).reshape(shape).ravel()\n",
         pytest_args=(
-            "tests/test_qhd_binary.py::test_binary_circuit_equals_independent_product",
+            "tests/test_qhd_binary.py::"
+            "test_binary_circuit_equals_independent_product[dense-finite_difference-relabel-1]",
         ),
     ),
     # The augmented-Lagrangian trajectories of the plan's grid oracle fix the
@@ -1282,19 +1219,6 @@ PROBES = (
         pytest_args=(
             "tests/test_trotterization.py::"
             "test_two_term_pauli_laws_zero_coefficients_and_identity_contract",
-        ),
-    ),
-    # "auto" keeps the exact census at the threshold itself, which the
-    # census-choice test reaches by moving the threshold to its own count.
-    single_replacement_probe(
-        name="trotter_census_threshold_exclusive",
-        module="nwqlib.subroutines.trotterization.error_budget",
-        qualname="choose_variant",
-        old='        return "exact_census" if selection_count <= EXACT_CENSUS_WORD_TESTS else "relaxed_prefix"\n',
-        new='        return "exact_census" if selection_count < EXACT_CENSUS_WORD_TESTS else "relaxed_prefix"\n',
-        pytest_args=(
-            "tests/test_trotterization.py::"
-            "test_census_choice_uses_counts_not_memory_and_refusals_state_the_need",
         ),
     ),
     # Ignoring the weightings keeps a cohort on the full expression one
@@ -1934,7 +1858,7 @@ PROBES = (
     single_replacement_probe(
         name="pool_doubles_index_swap",
         module="nwqlib.subroutines.fermionic_pool",
-        qualname="enumerate_uccsd_sd_pool",
+        qualname="_uccsd_pool",
         old="                            base_terms=((1.0, ((a, 1), (b, 1), (i, 0), (j, 0))),),\n",
         new="                            base_terms=((1.0, ((a, 1), (b, 1), (j, 0), (i, 0))),),\n",
         pytest_args=(
@@ -1989,7 +1913,7 @@ PROBES = (
     single_replacement_probe(
         name="ceo_ovp_drop_crossed_qe",
         module="nwqlib.subroutines.fermionic_pool",
-        qualname="enumerate_ceo_ovp_pool",
+        qualname="_ceo_pool",
         old='                        pauli = _sum_paulis((direct, tuple((p, sign * c) for p, c in crossed)))\n',
         new='                        pauli = _sum_paulis((direct,))\n',
         pytest_args=(
@@ -2041,7 +1965,7 @@ PROBES = (
         name="adapt_matrix_stage_admission_drop",
         module="nwqlib.algorithms.gcim.adapt_acquisition",
         qualname="drive_adapt",
-        old="            admit_growth(preparations=count, circuits=count, shots=count * (plan.shots or 0))\n",
+        old="            admit_growth(preparations=preparations, circuits=count)\n",
         new="            pass\n",
         pytest_args=(
             "tests/test_adapt_primary.py::"
@@ -2195,7 +2119,7 @@ PROBES = (
     single_replacement_probe(
         name="qpe_dense_power_synthesis_admission_drop",
         module="nwqlib.algorithms.qpe.powers",
-        qualname="_dense_block",
+        qualname="_dense_power_requirements",
         old="    work = matrix_work + 8 * dimension**2 + synthesis_work\n",
         new="    work = matrix_work + 8 * dimension**2 + 0 * synthesis_work\n",
         pytest_args=(
@@ -2254,7 +2178,8 @@ PROBES = (
         old="    work = 113 * size**3 // 4 + (num_qubits**2 + 16 * num_qubits + 512) * size**2\n",
         new="    work = 113 * size**3 // 8 + (num_qubits**2 + 16 * num_qubits + 512) * size**2\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[qsvt_inverse-False-gatewise]",
         ),
     ),
     single_replacement_probe(
@@ -2264,7 +2189,8 @@ PROBES = (
         old="            widths += 2 * [dimension.bit_length()]\n",
         new="            widths += []\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[qsvt_inverse-False-gatewise]",
         ),
     ),
     single_replacement_probe(
@@ -2274,7 +2200,8 @@ PROBES = (
         old="            work += physical*(synthesis_work+control_work)\n",
         new="            work += physical*control_work\n",
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_charges_the_syntheses_it_makes",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_charges_the_syntheses_it_makes[2-2-False-auto]",
         ),
     ),
     # Each dense branch, node or representative eigensystem is charged the
@@ -2286,7 +2213,8 @@ PROBES = (
         old="        work = branch_work + (len(calls)-len(timed) if not identity else len(calls))*dimension**2\n",
         new="        work = (eigensystems+len(timed))*dimension**3 + (len(calls)-len(timed) if not identity else len(calls))*dimension**2\n",
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_charges_the_syntheses_it_makes",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_charges_the_syntheses_it_makes[1-2-False-auto]",
         ),
     ),
     single_replacement_probe(
@@ -2595,7 +2523,10 @@ PROBES = (
         qualname="binary_angle_formation",
         old="                    bound = abs(exact) * radii + eps_x * total_c + _U * abs(x) * total_c\n",
         new="                    bound = eps_x * total_c + _U * abs(x) * total_c\n",
-        pytest_args=("tests/test_qhd_resources.py::test_binary_angle_formation_charges_each_component",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_binary_angle_formation_charges_each_component[walsh_coefficients]",
+        ),
     ),
     # The exponent term eps_x C matters where x = fl(dt a) is inexact, which
     # the walsh_exponent case, with a quadratic weight gamma > 0, provides.
@@ -2605,7 +2536,10 @@ PROBES = (
         qualname="binary_angle_formation",
         old="                    bound = abs(exact) * radii + eps_x * total_c + _U * abs(x) * total_c\n",
         new="                    bound = abs(exact) * radii + _U * abs(x) * total_c\n",
-        pytest_args=("tests/test_qhd_resources.py::test_binary_angle_formation_charges_each_component",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_binary_angle_formation_charges_each_component[walsh_exponent]",
+        ),
     ),
     single_replacement_probe(
         name="qhd_binary_formation_drops_walsh_angle_rounding",
@@ -2613,7 +2547,10 @@ PROBES = (
         qualname="binary_angle_formation",
         old="                    bound = abs(exact) * radii + eps_x * total_c + _U * abs(x) * total_c\n",
         new="                    bound = abs(exact) * radii + eps_x * total_c\n",
-        pytest_args=("tests/test_qhd_resources.py::test_binary_angle_formation_charges_each_component",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_binary_angle_formation_charges_each_component[walsh_angle_rounding]",
+        ),
     ),
     single_replacement_probe(
         name="qhd_binary_formation_drops_dense_kinetic_energy",
@@ -2621,7 +2558,10 @@ PROBES = (
         qualname="binary_angle_formation",
         old="                bound = _U * abs(x) * largest + eps_x * largest + abs(exact) * radius\n",
         new="                bound = _U * abs(x) * largest + eps_x * largest\n",
-        pytest_args=("tests/test_qhd_resources.py::test_binary_angle_formation_charges_each_component",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_binary_angle_formation_charges_each_component[dense_kinetic_energy]",
+        ),
     ),
     single_replacement_probe(
         name="qhd_binary_formation_drops_dense_kinetic_rounding",
@@ -2629,7 +2569,10 @@ PROBES = (
         qualname="binary_angle_formation",
         old="                bound = _U * abs(x) * largest + eps_x * largest + abs(exact) * radius\n",
         new="                bound = eps_x * largest + abs(exact) * radius\n",
-        pytest_args=("tests/test_qhd_resources.py::test_binary_angle_formation_charges_each_component",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_binary_angle_formation_charges_each_component[dense_kinetic_rounding]",
+        ),
     ),
     # A recorded count without its Plan does not prove an exact law.
     single_replacement_probe(
@@ -2666,7 +2609,10 @@ PROBES = (
         qualname="_splitting",
         old="        return alpha * beta * c / 2 + alpha * alpha * gamma / 2\n",
         new="        return alpha * beta * c / 2\n",
-        pytest_args=("tests/test_qhd_resources.py::test_evolution_bound_dominates_the_time_ordered_error",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_evolution_bound_dominates_the_time_ordered_error[first-order-links]",
+        ),
     ),
     # The time-ordering and midpoint-quadrature terms dropped, which the
     # K = 2 cases of the evolution test isolate.
@@ -2676,7 +2622,10 @@ PROBES = (
         qualname="_schedule_terms",
         old="    timing = None if c is None else delta ** 3 * (a_max * b1 + b_max * a1) * c / 12\n",
         new="    timing = None if c is None else 0 * delta ** 3 * (a_max * b1 + b_max * a1) * c / 12\n",
-        pytest_args=("tests/test_qhd_resources.py::test_evolution_bound_dominates_the_time_ordered_error",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_evolution_bound_dominates_the_time_ordered_error[time-ordering]",
+        ),
     ),
     single_replacement_probe(
         name="qhd_midpoint_quadrature_dropped",
@@ -2684,7 +2633,10 @@ PROBES = (
         qualname="_schedule_terms",
         old="    quadrature = None if mu_t is None or mu_v is None else delta ** 3 * (a2 * mu_t + b2 * mu_v) / 24\n",
         new="    quadrature = None if mu_t is None or mu_v is None else 0 * delta ** 3 * (a2 * mu_t + b2 * mu_v) / 24\n",
-        pytest_args=("tests/test_qhd_resources.py::test_evolution_bound_dominates_the_time_ordered_error",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_evolution_bound_dominates_the_time_ordered_error[midpoint-quadrature]",
+        ),
     ),
     # The coefficient residual at the step's left end instead of its
     # midpoint, and omitted projectors charged at the full projector norm
@@ -2711,7 +2663,10 @@ PROBES = (
         qualname="_splitting",
         old="    return alpha * alpha * beta * d_t / 12 + alpha * beta * beta * d_v / 24 + alpha ** 3 * (j_e / 12 + j_o / 24)\n",
         new="    return alpha * alpha * beta * d_t / 12 + alpha * beta * beta * d_v / 24\n",
-        pytest_args=("tests/test_qhd_resources.py::test_evolution_bound_dominates_the_time_ordered_error",),
+        pytest_args=(
+            "tests/test_qhd_resources.py::"
+            "test_evolution_bound_dominates_the_time_ordered_error[second-order-links]",
+        ),
     ),
     # The binary probes count b controlled phases per QFT instead of
     # b (b - 1)/2 in the binary law, two phase gates per controlled phase in
@@ -2851,8 +2806,8 @@ PROBES = (
     single_replacement_probe(
         name="qpe_dense_power_eigensystem_drop",
         module="nwqlib.algorithms.qpe.powers",
-        qualname="_dense_block",
-        old="        matrix_work = hermitian_eigensystem_work(dimension) + dimension**3\n",
+        qualname="_dense_power_requirements",
+        old="        matrix_work = hermitian_eigensystem_work(original_dimension or dimension) + dimension**3\n",
         new="        matrix_work = dimension**3\n",
         pytest_args=(
             "tests/test_dense_synthesis.py::test_dense_qpe_admission_charges_the_controlled_synthesis",
@@ -2954,7 +2909,8 @@ PROBES = (
         old="    return (2048 * gates + 16 * instructions, 1024 * gates + 320 * instructions + 65536,\n",
         new="    return (1024 * gates + 16 * instructions, 1024 * gates + 320 * instructions + 65536,\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[qsvt_inverse-False-gatewise]",
         ),
     ),
     single_replacement_probe(
@@ -2976,7 +2932,8 @@ PROBES = (
         old="            steps += 2 * [gatewise_control_counts(dimension.bit_length(), controls)]\n",
         new="            steps += []\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[qsvt_inverse-False-gatewise]",
         ),
     ),
     single_replacement_probe(
@@ -2986,7 +2943,8 @@ PROBES = (
         old="    controls = 2 if method.solver == \"shortcut_dilation\" else 1\n",
         new="    controls = 1\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[shortcut_dilation-False-auto]",
         ),
     ),
     single_replacement_probe(
@@ -3007,7 +2965,8 @@ PROBES = (
         old="            work += physical*(synthesis_work+control_work)\n",
         new="            work += physical*synthesis_work\n",
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_charges_the_syntheses_it_makes",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_charges_the_syntheses_it_makes[2-2-False-auto]",
         ),
     ),
     single_replacement_probe(
@@ -3123,20 +3082,6 @@ PROBES = (
             "tests/test_synthesis_admission.py::test_synthesis_cache_reuses_the_circuit_that_a_new_synthesis_makes",
         ),
     ),
-    # The dense control route: the rule of "auto", the whole-matrix
-    # construction and its census, and each owner's whole-matrix charge
-    # and CX law.
-    single_replacement_probe(
-        name="dense_control_route_auto_threshold_two",
-        module="nwqlib.subroutines._dense_synthesis",
-        qualname="select_dense_control_route",
-        old='        return "whole_matrix" if num_controls <= AUTO_WHOLE_MATRIX_MAX_CONTROLS else "gatewise"\n',
-        new='        return "whole_matrix" if num_controls <= AUTO_WHOLE_MATRIX_MAX_CONTROLS + 1 else "gatewise"\n',
-        pytest_args=(
-            "tests/test_dense_control_route.py::test_auto_takes_the_whole_matrix_route_for_one_control_only",
-            "tests/test_dense_control_route.py::test_qls_controlled_query_applies_the_dilation_under_its_control_value_on_both_routes",
-        ),
-    ),
     single_replacement_probe(
         name="controlled_synthesis_census_multiplexor_drop",
         module="nwqlib.subroutines._dense_synthesis",
@@ -3153,7 +3098,10 @@ PROBES = (
         qualname="_controlled_whole_matrix",
         old="        circuit.append(PhaseGate(phase) if k == 1 else PhaseGate(phase).control(k - 1), controls)\n",
         new="        pass\n",
-        pytest_args=("tests/test_dense_control_route.py::test_both_routes_give_the_controlled_matrix",),
+        pytest_args=(
+            "tests/test_dense_control_route.py::"
+            "test_both_routes_give_the_controlled_matrix[composite-2-1-whole_matrix]",
+        ),
     ),
     single_replacement_probe(
         name="whole_matrix_open_control_drop",
@@ -3161,7 +3109,10 @@ PROBES = (
         qualname="_controlled_whole_matrix",
         old="    open_controls = [qubit for qubit in controls if not state >> qubit & 1]\n",
         new="    open_controls = []\n",
-        pytest_args=("tests/test_dense_control_route.py::test_both_routes_give_the_controlled_matrix",),
+        pytest_args=(
+            "tests/test_dense_control_route.py::"
+            "test_both_routes_give_the_controlled_matrix[composite-2-1-whole_matrix]",
+        ),
     ),
     single_replacement_probe(
         name="whole_matrix_distributed_charge_drop",
@@ -3180,7 +3131,8 @@ PROBES = (
         old="                controlled_widths += 2 * [dimension.bit_length() + controls]\n",
         new="                controlled_widths += 2 * [dimension.bit_length()]\n",
         pytest_args=(
-            "tests/test_qls_quantum.py::test_controlled_dense_query_synthesis_is_admitted_at_planning",
+            "tests/test_qls_quantum.py::"
+            "test_controlled_dense_query_synthesis_is_admitted_at_planning[qsvt_inverse-False-auto]",
         ),
     ),
     single_replacement_probe(
@@ -3201,7 +3153,8 @@ PROBES = (
         old='        return controlled_synthesis_gate_census(num_system_qubits + address_bits)["cx"]\n',
         new='        return controlled_synthesis_gate_census(num_system_qubits + address_bits - 1)["cx"]\n',
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_cx_law_bounds_the_built_select",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_cx_law_bounds_the_built_select[1-2-whole_matrix]",
         ),
     ),
     single_replacement_probe(
@@ -3211,7 +3164,8 @@ PROBES = (
         old="            work += physical*synthesis_work\n",
         new="            work += synthesis_work\n",
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_charges_the_syntheses_it_makes",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_charges_the_syntheses_it_makes[2-1-False-auto]",
         ),
     ),
     single_replacement_probe(
@@ -3221,7 +3175,8 @@ PROBES = (
         old="                work += 2*16*dimension**3 + physical*dimension**3\n",
         new="                work += physical*dimension**3\n",
         pytest_args=(
-            "tests/test_lchs_resource_structural_law.py::test_dense_exact_select_charges_the_syntheses_it_makes",
+            "tests/test_lchs_resource_structural_law.py::"
+            "test_dense_exact_select_charges_the_syntheses_it_makes[3-1-True-whole_matrix]",
         ),
     ),
     single_replacement_probe(
@@ -3574,34 +3529,12 @@ PROBES = (
             "test_planning_leaves_the_controlled_synthesis_of_an_unbuilt_definition_unknown",
         ),
     ),
-    # Reserving only the declaration of a provider estimate, whose known fields are then counted after the job.
-    single_replacement_probe(
-        name="estimate_reservation_declaration_only",
-        module="nwqlib._prepared_execution",
-        qualname="readout_bytes",
-        old="        return declaration + run.backend.estimate_bytes(prepared.record, max_bytes=max_bytes)\n",
-        new="        return declaration\n",
-        pytest_args=(
-            "tests/test_ibm_backend.py::test_an_estimate_reserves_its_known_fields_before_submission",
-        ),
-    ),
-    # Bounding the provider metadata of a paid estimate by the data limit, which forces a second fetch.
-    single_replacement_probe(
-        name="paid_estimate_metadata_bounded_by_limit",
-        module="nwqlib.backends.ibm_runtime",
-        qualname="IBMRuntimeBackend._estimate_result",
-        old="        stored = encode(metadata, None)\n",
-        new="        stored = encode(metadata, run.limits.max_data_bytes)\n",
-        pytest_args=(
-            "tests/test_ibm_backend.py::test_large_provider_metadata_of_a_paid_estimate_is_saved_after_one_fetch",
-        ),
-    ),
     # Admitting the Sampler decode arrays only after the paid job returns.
     single_replacement_probe(
         name="sampler_decode_admitted_after_submission",
         module="nwqlib.backends.ibm_runtime",
         qualname="IBMRuntimeBackend.admit_preparation",
-        old="        if observation.kind == \"counts\" and classical_widths:\n",
+        old="        if classical_widths:\n",
         new="        if False:\n",
         pytest_args=(
             "tests/test_ibm_backend.py::test_sampler_decode_arrays_are_admitted_before_submission",
@@ -3709,18 +3642,6 @@ PROBES = (
         pytest_args=(
             "tests/test_block_encoding.py::"
             "test_band_offsets_fit_int64_storage_and_long_range_angles_keep_their_phase",
-        ),
-    ),
-    # A PeriodicStencil built directly refusing the NumPy width that ingest_periodic_stencil accepts.
-    single_replacement_probe(
-        name="periodic_stencil_refuses_numpy_width",
-        module="nwqlib.operators.inputs",
-        qualname="PeriodicStencil.__post_init__",
-        old="        object.__setattr__(self, \"num_qubits\", integer(self.num_qubits, \"num_qubits\", 1))\n",
-        new="        if type(self.num_qubits) is not int or self.num_qubits < 1:\n"
-            "            raise ValueError(\"num_qubits must be a positive integer\")\n",
-        pytest_args=(
-            "tests/test_input_access.py::test_integer_parameters_accept_numpy_integers_and_refuse_out_of_domain_values",
         ),
     ),
     # Automatic dense routing scanning for an exact circulant instead of one within its roundoff window.
@@ -4014,28 +3935,6 @@ PROBES = (
             "tests/test_prepared_execution.py::test_a_static_plan_refuses_a_direct_preparation_that_does_not_fit_before_any_preparation",
         ),
     ),
-    # Starting the final PencilSampling stages of ADAPT without checking their analysis on the final basis.
-    single_replacement_probe(
-        name="adapt_final_stage_analysis_unchecked",
-        module="nwqlib.algorithms.gcim.adapt_acquisition",
-        qualname="drive_adapt",
-        old="                        from .adapt import _admit_final_analysis\n",
-        new="                        _admit_final_analysis = lambda *args: None  # noqa: E731\n",
-        pytest_args=(
-            "tests/test_run_archive.py::test_adapt_checks_the_final_stage_analysis_on_the_basis_that_growth_ends_with",
-        ),
-    ),
-    # Admitting a growth query of ADAPT without the PencilSampling final shots that the Plan spends after it.
-    single_replacement_probe(
-        name="adapt_growth_admitted_without_final_shots",
-        module="nwqlib.algorithms.gcim.adapt_acquisition",
-        qualname="drive_adapt",
-        old="            run.check_capacity(preparations=preparations, circuits=circuits, shots=shots + final)\n",
-        new="            run.check_capacity(preparations=preparations, circuits=circuits, shots=shots)\n",
-        pytest_args=(
-            "tests/test_controller_frontiers.py::test_adapt_admits_a_growth_query_only_while_the_final_stage_shots_still_fit",
-        ),
-    ),
     # Preparing a statevector readout on Aer without checking its simulation against simulator_memory_mb.
     single_replacement_probe(
         name="simulator_memory_unchecked_before_preparation",
@@ -4053,7 +3952,7 @@ PROBES = (
         name="aer_saved_amplitudes_not_counted",
         module="nwqlib.backends.qiskit_aer",
         qualname="_admit_aer_saved_buffers",
-        old="            charge_power(16, width, \"saved amplitudes\")\n",
+        old="            charge(16 << width, \"saved amplitudes\")\n",
         new="            pass\n",
         pytest_args=(
             "tests/test_prepared_execution.py::test_aer_counts_the_saved_amplitudes_and_probabilities_of_a_readout",
@@ -4063,7 +3962,7 @@ PROBES = (
         name="aer_saved_probabilities_not_counted",
         module="nwqlib.backends.qiskit_aer",
         qualname="_admit_aer_saved_buffers",
-        old="            charge_power(8, len(observation.qubits), \"saved probabilities\")\n",
+        old="            charge(8 << len(observation.qubits), \"saved probabilities\")\n",
         new="            pass\n",
         pytest_args=(
             "tests/test_prepared_execution.py::test_aer_counts_the_saved_amplitudes_and_probabilities_of_a_readout",
@@ -4133,10 +4032,10 @@ PROBES = (
         name="static_points_ignore_range_axes",
         module="nwqlib.core.planning",
         qualname="Plan._static_points",
-        old="            for values in _grid(tuple(range(axis.start, axis.stop, axis.step) for axis in axes)):\n",
-        new="            for values in _grid(tuple(range(axis.start, axis.stop, axis.step) for axis in axes[:0])):\n",
+        old="            grids, offset, start = tuple(range(axis.start, axis.stop, axis.step) for axis in axes), start, 0\n",
+        new="            grids, offset, start = tuple(range(axis.start, axis.stop, axis.step) for axis in axes[:0]), start, 0\n",
         pytest_args=(
-            "tests/test_lchs_primary.py::test_sampled_pair_row_points_resolve_and_forecast_one_by_one",
+            "tests/test_lchs_primary.py::test_sampled_pair_row_points_resolve_one_by_one",
         ),
     ),
     single_replacement_probe(
@@ -4217,32 +4116,32 @@ PROBES = (
         name="static_points_read_whole_axis",
         module="nwqlib.core.planning",
         qualname="_grid",
-        old="    iterators = [iter(grid) for grid in grids]\n",
-        new="    iterators = [iter(tuple(grid)) for grid in grids]\n",
+        old="    iterators = [iter(grid) for grid in firsts]\n",
+        new="    iterators = [iter(tuple(grid)) for grid in firsts]\n",
         pytest_args=("tests/test_selected_runtime.py::test_a_trillion_point_axis_is_read_only_as_far_as_needed",),
     ),
     single_replacement_probe(
         name="static_prepare_scans_before_shot_budget",
         module="nwqlib._prepared_execution",
-        qualname="prepare_static",
-        old='    if exceeds(state["shots"] + known, limits.max_total_shots):\n',
+        qualname="_static_request_bounds",
+        old='    if exceeds(state["shots"] + known - held[2], limits.max_total_shots):\n',
         new="    if False:\n",
         pytest_args=("tests/test_selected_runtime.py::test_a_trillion_point_axis_is_read_only_as_far_as_needed",),
     ),
     single_replacement_probe(
         name="static_prepare_scans_before_circuit_budget",
         module="nwqlib._prepared_execution",
-        qualname="prepare_static",
-        old="    if exceeds(counted + total, limits.max_total_circuits):\n",
-        new="    if False:\n",
+        qualname="_static_request_bounds",
+        old="        if exceeds(used + total - covered, limits.max_total_circuits):\n",
+        new="        if False:\n",
         pytest_args=("tests/test_selected_runtime.py::test_a_trillion_point_axis_is_read_only_as_far_as_needed",),
     ),
     single_replacement_probe(
         name="static_run_holds_every_point",
         module="nwqlib._prepared_execution",
         qualname="execute_static",
-        old="    points = plan._static_points()\n",
-        new="    points = iter(tuple(plan._static_points()))\n",
+        old="    points = plan._static_points(start=position)\n",
+        new="    points = iter(tuple(plan._static_points(start=position)))\n",
         pytest_args=("tests/test_selected_runtime.py::test_a_trillion_point_axis_is_read_only_as_far_as_needed",),
     ),
     single_replacement_probe(
@@ -4260,8 +4159,8 @@ PROBES = (
         qualname="_static_items",
         old="        run.rng.backend.bit_generator.state = start\n",
         new="        pass\n",
-        pytest_args=("tests/test_ibm_backend.py::"
-                     "test_template_rows_refused_by_the_data_budget_keep_their_seeds_for_a_retry",),
+        pytest_args=("tests/test_static_runtime.py::"
+                     "test_a_charge_refused_by_the_data_budget_keeps_its_seed_for_a_retry",),
     ),
     single_replacement_probe(
         name="static_scan_resolves_every_point",
@@ -4273,15 +4172,6 @@ PROBES = (
                      "test_the_points_of_a_fixed_shot_batch_share_their_first_readout_before_preparation",
                      "tests/test_selected_runtime.py::"
                      "test_fixed_shots_refuse_from_the_axis_bounds_and_point_dependent_shots_point_by_point"),
-    ),
-    single_replacement_probe(
-        name="container_opens_device_without_fractional_gates",
-        module="nwqlib.backends.ibm_runtime",
-        qualname="IBMRuntimeBackend.launch",
-        old="                               use_fractional_gates=self.use_fractional_gates)\n",
-        new="                               )\n",
-        pytest_args=("tests/test_ibm_backend.py::"
-                     "test_an_existing_container_opens_the_device_with_the_prepared_fractional_gates",),
     ),
     single_replacement_probe(
         name="collect_progress_inside_submission",
@@ -4299,15 +4189,13 @@ PROBES = (
         qualname="Run._restore_preparations",
         old="            _index_template_record(state, record)\n",
         new="            pass\n",
-        pytest_args=("tests/test_ibm_backend.py::"
-                     "test_interrupted_template_preparation_never_compiles_a_template_twice",
-                     "tests/test_ibm_backend.py::"
-                     "test_sampled_lchs_rows_share_compiled_templates_in_one_job_and_resume_by_row"),
+        pytest_args=("tests/test_static_runtime.py::"
+                     "test_aer_binds_sampled_pair_rows_to_their_templates_with_each_rows_seed",),
     ),
     single_replacement_probe(
         name="charge_seed_kept_after_refusal",
         module="nwqlib._prepared_execution",
-        qualname="prepare_experiment",
+        qualname="_prepare_experiment",
         old="            run.rng.backend.bit_generator.state = start\n",
         new="            pass\n",
         pytest_args=("tests/test_static_runtime.py::"
@@ -4351,16 +4239,6 @@ PROBES = (
         new="        realization = plan.resolve(name,bindings=point.bindings)\n",
         pytest_args=(
             "tests/test_lchs_primary.py::test_sampled_pair_run_reports_raw_partial_sums_and_continues_only_missing_rows",
-        ),
-    ),
-    single_replacement_probe(
-        name="profile_points_skip_static_axes",
-        module="nwqlib.backends.assessment",
-        qualname="_profile_points",
-        old="            if batch.axes and catalog:\n",
-        new="            if batch.axes:\n",
-        pytest_args=(
-            "tests/test_lchs_primary.py::test_sampled_pair_row_points_resolve_and_forecast_one_by_one",
         ),
     ),
     single_replacement_probe(
@@ -4671,17 +4549,6 @@ PROBES = (
         pytest_args=(
             "tests/test_prepared_execution.py::"
             "test_an_opening_direct_preparation_is_set_as_the_aer_state_inside_the_error_bounds",
-        ),
-    ),
-    single_replacement_probe(
-        name="ionq_histogram_checked_only_after_the_job",
-        module="nwqlib.backends.ionq",
-        qualname="IonQBackend.prepare",
-        old="        if histogram > self.max_response_bytes:\n",
-        new="        if False:\n",
-        pytest_args=(
-            "tests/test_ionq_backend.py::"
-            "test_a_histogram_beyond_max_response_bytes_is_refused_at_preparation",
         ),
     ),
     single_replacement_probe(

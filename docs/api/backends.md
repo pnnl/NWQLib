@@ -1,15 +1,15 @@
-# Backends, profiles and export
+# Backends and export
 
-Choose the backend that runs a [Plan](../glossary.md#plan)'s circuits, forecast run time and memory on a device profile before a run, and export circuits as OpenQASM.
+Choose a backend to run a [Plan](../glossary.md#plan), check its supported readouts or export circuits as OpenQASM.
 
 Import the entries on this page from these modules:
 
 - the OpenQASM functions and records from `nwqlib.io`
 - `TimingObservation` from `nwqlib.execution`
-- every other entry from `nwqlib.backends`, except the forecast records `AxisAssessment`, `AssessmentDetail` and `TimePrediction`, which are defined in `nwqlib.backends.assessment`
+- every other entry from `nwqlib.backends`
 
 ```python
-from nwqlib.backends import AerBackend, Allocation, DeviceProfile, assess
+from nwqlib.backends import AerBackend
 from nwqlib.io import export_qasm, write_qasm3_file
 ```
 
@@ -41,7 +41,7 @@ print(result.value)  # 1.0
 
 Every backend except Aer runs jobs that continue after Python exits. Save the [Run](../glossary.md#run) to a directory and reopen it with `load_run`, as [Continue an interrupted run](../run_archives.md) describes.
 
-NWQLib checks the cloud and Slurm backends offline. The backend guides describe live runs on [IBM hardware](../ibm.md#runs-on-ibm-hardware) and [NERSC Perlmutter](../slurm.md#what-has-been-checked). Each Run on one of these backends issues a warning about the scope of these checks once.
+The backend guides describe the workloads checked on [IBM hardware](../ibm.md#runs-on-ibm-hardware), the [IonQ simulator](../ionq.md#what-has-been-checked), the [Nexus emulator](../nexus.md#what-has-been-checked) and [NERSC Perlmutter](../slurm.md#what-has-been-checked).
 
 [Choose a backend](../backends.md) compares the backends, and [Backend adapter contract](../development/execution.md#backend-adapter-contract) states the rules every backend implements.
 
@@ -70,7 +70,9 @@ NWQLib checks the cloud and Slurm backends offline. The backend guides describe 
 ::: nwqlib.backends.ibm_runtime.IBMRuntimeBackend
     options:
       heading_level: 3
-      members: false
+      members:
+        - with_batching
+        - max_circuits_per_job
 
 ::: nwqlib.backends.ionq.IonQBackend
     options:
@@ -82,105 +84,11 @@ NWQLib checks the cloud and Slurm backends offline. The backend guides describe 
       heading_level: 3
       members: false
 
-## Forecast cost and feasibility
+## Backend targets
 
-A `DeviceProfile` describes a machine and its time models, and an `Allocation` describes the resources granted to a workload.
-
-`nwqlib.estimate(plan, profile=profile, allocation=allocation)` returns a `PlanEstimate`. It forecasts each planned execution of the Plan if the parameters of that execution are already fixed. `assess` forecasts one such execution, for example the one that `selected.resolve("expectation")` returns in the example below. Nothing runs, and the numbers below are synthetic, not measurements of a machine.
-
-For example, the one-qubit Plan below prepares `|1>` as H, Z, H and reads `<Z>` by exact readout. Its execution counts one invocation, one exact evaluation and three logical operations, so the engineering model predicts 0.25 + 0.5 + 3 × 0.125 = 1.125 seconds:
-
-```python
-from datetime import datetime, timezone
-
-from nwqlib import Expectation, plan
-from nwqlib.algorithms import ExpectationMethod
-from nwqlib.backends import (
-    AER_STATEVECTOR_TARGET, Allocation, DeviceConfiguration, DeviceProfile,
-    ModelDomain, TimeCoefficient, TimeModel, assess,
-)
-from nwqlib.core import Limit, Source, Unit
-from nwqlib.evidence import Evidence
-from nwqlib.operators import ingest_pauli
-from nwqlib.problems.inputs import ingest_occupation
-
-problem = Expectation(state=ingest_occupation("1", num_qubits=1),
-                      observable=ingest_pauli((("Z", 1.0),), num_qubits=1))
-selected = plan(problem, method=ExpectationMethod(prep_choice="hzh"),
-                seed=7)
-
-source = Source(name="example profile", version="1",
-                domain="synthetic numbers, not a measured machine",
-                reference="api/backends.md")
-start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-end = datetime(2027, 1, 1, tzinfo=timezone.utc)
-target = AER_STATEVECTOR_TARGET  # NWQLib's declared Aer statevector target
-machine = DeviceConfiguration(
-    name="example machine", version="1", target=target, hardware=source,
-    runtime=Source(name=target.name, version="1", domain="example runtime",
-                   reference="api/backends.md"),
-    build=source, compiler=source, precision="complex128",
-    representation="statevector")
-spec = Evidence(kind="external_specification", source=source)
-grant = Allocation(
-    name="example grant", configuration_id=machine.content_id,
-    locations=("logical_device",), topology="single_device",
-    limits=(Limit(stage="execution", metric="memory",
-                  unit=Unit(symbol="byte", dimension="bytes"),
-                  kind="capacity_stock", value=2**30,
-                  scope="logical_device"),),
-    recorded_at=start, valid_until=end, evidence=spec)
-domain = ModelDomain(
-    configuration_id=machine.content_id, allocation_id=grant.content_id,
-    basis="selected_logical", batch_schedule="unspecified",
-    acquisition="direct_observation", runtime="seed_independent",
-    population="unconditional", readouts=("pauli_expectation",),
-    selection_ids=(), primitive_gates=("h", "z"),
-    min_qubits=1, max_qubits=1, min_operations=0, max_operations=10,
-    max_shots=0, max_exact_evaluations=1, max_readout_items=1,
-    max_resets=0, max_measurements=0, max_classical_work=0,
-    max_adaptive_rounds=0)
-model = TimeModel(
-    name="example timing", kind="engineering",
-    scope="selected_acquisition",
-    coefficients=(
-        TimeCoefficient(feature="invocations", seconds_per_unit=0.25,
-                        unit="s/invocation"),
-        TimeCoefficient(feature="exact_evaluations", seconds_per_unit=0.5,
-                        unit="s/exact_evaluation"),
-        TimeCoefficient(feature="logical_operations", seconds_per_unit=0.125,
-                        unit="s/logical_operation")),
-    domain=domain, recorded_at=start, valid_until=end,
-    evidence=Evidence(kind="numerical_estimate", source=source),
-    assumptions=("synthetic coefficients for this example",))
-profile = DeviceProfile(configuration=machine, recorded_at=start,
-                        valid_until=end, evidence=spec, models=(model,))
-
-forecast = assess(selected, selected.resolve("expectation"),
-                  profile=profile, allocation=grant,
-                  assessed_at=datetime(2026, 6, 1, tzinfo=timezone.utc))
-print(forecast.time.status)                  # conditional
-print(forecast.predictions[0].seconds.value)  # 1.125
-```
-
-The machine's `target` is a [`BackendTarget`][nwqlib.backends.capabilities.BackendTarget], here the built-in [`AER_STATEVECTOR_TARGET`][nwqlib.backends.targets.AER_STATEVECTOR_TARGET] for exact readouts. An engineering model's prediction is conditional on its stated assumptions. The [profiles guide](../profiles.md) defines the five axes, the memory comparison and the time models.
-
-::: nwqlib.backends.profiles.DeviceProfile
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.profiles.DeviceConfiguration
-    options:
-      heading_level: 3
-      members: false
+A target lists the readouts a backend supports. For example, Aer uses `AER_STATEVECTOR_TARGET` for exact readouts and `AER_COUNTS_TARGET` for sampled counts.
 
 ::: nwqlib.backends.capabilities.BackendTarget
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.capabilities.InstructionSupport
     options:
       heading_level: 3
       members: false
@@ -193,84 +101,9 @@ The machine's `target` is a [`BackendTarget`][nwqlib.backends.capabilities.Backe
     options:
       heading_level: 3
 
-::: nwqlib.backends.profiles.TimeModel
-    options:
-      heading_level: 3
-      members: false
+## Measured time
 
-::: nwqlib.backends.profiles.TimeCoefficient
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.profiles.ModelDomain
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.profiles.ModelUncertainty
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.profiles.CalibrationReference
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.profiles.Allocation
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.assessment.assess
-    options:
-      heading_level: 3
-
-::: nwqlib.backends.assessment.PlanEstimate
-    options:
-      heading_level: 3
-      members:
-        - assessment_for
-
-::: nwqlib.backends.assessment.ProfileAssessment
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.assessment.AxisAssessment
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.assessment.AssessmentDetail
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.backends.assessment.TimePrediction
-    options:
-      heading_level: 3
-      members: false
-
-## Compare forecasts with observed timings
-
-A Run carries a forecast when `prepare` receives a `ComparisonRow` whose estimate is a `PlanEstimate`, for example a row of `compare(problem, methods=..., profile=..., allocation=...)`. After such a Run finishes, `align_telemetry(run)` pairs each attempt's forecast with its observed timing.
-
-::: nwqlib.backends.telemetry.align_telemetry
-    options:
-      heading_level: 3
-
-::: nwqlib.backends.telemetry.PredictionLedger
-    options:
-      heading_level: 3
-      members:
-        - validate_context
-
-::: nwqlib.backends.telemetry.AttemptTiming
-    options:
-      heading_level: 3
-      members: false
+Read `event.timing.seconds` in `run.trace.events` when `event.timing` is available. For a synchronous circuit submission, the interval starts before the progress callback and any setup for saving output arrays. It ends when the backend returns or raises, before NWQLib decodes the output. For a classical kernel, the timer starts after the callback and covers the kernel call alone.
 
 ::: nwqlib.execution.TimingObservation
     options:

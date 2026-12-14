@@ -11,12 +11,14 @@ References:
     arXiv:1403.2975v3
 """
 
+from collections import Counter
 import math
 from typing import Literal
 
 from pydantic import StrictBool, model_validator
 
-from nwqlib.core.records import ContentID, Float64, Limit, Rational, Record, Source, Text, storable_integer
+from nwqlib.core.records import (ContentID, Float64, Rational, Record, Scope, Source, Text, Unit,
+                                 storable_integer)
 from nwqlib.evidence import Evidence, Fact
 from nwqlib.ir.expressions import (
     AdmissionLimits,
@@ -61,6 +63,7 @@ Metric = Literal[
     "construction_work",
     "preparation_components",
     "logical_width",
+    "statevector_bytes",
     "system",
     "clean_ancilla",
     "dirty_ancilla",
@@ -88,7 +91,7 @@ DEPTHS = frozenset(("logical_depth", "t_depth", "non_clifford_depth"))
 # estimated evidence, or from a declared size (Workspace), which no allocation
 # has confirmed. conditional: holds only under a stated premise, such as
 # a serial schedule. unavailable: no applicable law, which is never read as zero.
-Interpretation = Literal["exact", "upper_bound", "estimate", "conditional", "unavailable"]
+Interpretation = Literal["exact", "lower_bound", "upper_bound", "estimate", "conditional", "unavailable"]
 # Alternative cost questions about one construction. Quantities in different
 # bases are never converted into or added to each other.
 MetricBasis = Literal["selected_logical", "cx", "clifford_t", "toffoli"]
@@ -156,9 +159,6 @@ class ResourceContext(Record):
         resident: Default `()`. [`Workspace`][nwqlib.resources.records.Workspace]
             entries that stay in memory for the whole workload and are added
             to every memory peak.
-        capacities: Default `()`. Device capacities as `Limit` records, kept
-            for a later device assessment. The estimate itself allocates
-            nothing and queries no device.
         batch_schedule: Default `"unspecified"`. `"serial"` declares that
             the circuit executions of each measurement batch run one after
             another, so a batch memory
@@ -174,7 +174,6 @@ class ResourceContext(Record):
     precision: Float64 | None = None
     synthesis: Source | None = None
     resident: tuple["Workspace", ...] = ()
-    capacities: tuple[Limit, ...] = ()
     batch_schedule: Literal["unspecified", "serial"] = "unspecified"
 
     @model_validator(mode="after")
@@ -302,8 +301,9 @@ class ResourceQuantity(Record):
     `interpretation` says how to read the value (see [Read a
     quantity](resources.md#read-a-quantity)).
 
-    `print(quantity)` shows the value, the label (`interpretation`) and the
-    conditions (`fact.assumptions`). The fields below are read-only.
+    `print(quantity)` shows the value, the label (`interpretation`), what is
+    counted (`population`) and the conditions (`fact.assumptions`), and
+    IPython displays the same text. The fields below are read-only.
 
     Attributes:
         metric: Name of the quantity, such as `cx`, `shots` or
@@ -321,7 +321,7 @@ class ResourceQuantity(Record):
             `"prepared"`, `"submitted"` or `"observed"`. A planning estimate
             gives only `"planned"`.
         basis: Gate basis of the estimate.
-        interpretation: `"exact"`, `"upper_bound"`, `"estimate"`,
+        interpretation: `"exact"`, `"lower_bound"`, `"upper_bound"`, `"estimate"`,
             `"conditional"` or `"unavailable"`.
         location: Location of a width or byte peak, `None` for a total.
         sources: Content hashes of all evidence attached to the value,
@@ -359,8 +359,11 @@ class ResourceQuantity(Record):
         """Show this quantity and its scope without evaluating a cost rule."""
         return self._display(self.fact.reason)
 
-    def _display(self, reason):
-        """Format the quantity with the given explanation for an unavailable value."""
+    def _repr_pretty_(self, printer, cycle):
+        printer.text(f"{type(self).__name__}(...)" if cycle else str(self))
+
+    def _display(self, reason, note=None):
+        """Format the quantity with the given explanation for an unavailable value, or with the number ``note`` of a reason printed elsewhere."""
         fact = self.fact
         if isinstance(fact.value, Rational):
             value = str(fact.value.numerator)
@@ -371,7 +374,7 @@ class ResourceQuantity(Record):
         elif fact.symbol is not None:
             value = f"symbolic ({fact.symbol.name})"
         else:
-            value = f"{fact.availability}: {reason}"
+            value = f"{fact.availability}: {reason}" if note is None else f"{fact.availability} (reason {note})"
         location = "" if self.location is None else f" at {self.location}"
         lines = [
             f"{self.metric}{location}: {value} {fact.unit.symbol} [{self.interpretation}]",
@@ -425,17 +428,328 @@ class ResourceQuantity(Record):
         return self
 
 
+# The declaration behind every count of `PlanMeasurements`: the selected Plan's
+# experiments and the measurement rules of its Method (`Method.measurements`).
+MEASUREMENT_SOURCE = Source(name="plan_measurements", version="1", domain="selected Plan measurements",
+                           reference="nwqlib.algorithms.protocol.Method.measurements")
+# The run that every count of PlanMeasurements describes, as a whole, in one
+# named stage or per measurement visit (`_population`).
+COMPLETE_RUN = "one complete run of the selected Plan; excludes retries, cancellation and extra manual measurements"
+# The kinds of readout of `PlanMeasurements.readouts`, in their order, with the words
+# that `print` shows for them.
+READOUT_NAMES = {"exact": "exact simulator", "sampled": "sampled", "provider": "provider estimate"}
+
+
+def _population(stage=None, per_visit=False):
+    """Name what a measurement count covers: the complete run or one stage of it, in total or per visit."""
+    run = COMPLETE_RUN if stage is None else f"the {stage} stage of {COMPLETE_RUN}"
+    return f"each measurement visit of {run}" if per_visit else run
+
+
+def measurement_count(metric, value, *, stage=None, per_visit=False, reason=None, assumptions=(), varies=False):
+    """Return one count of a Plan's measurements as a `ResourceQuantity`.
+
+    A measurement visit measures one point or setting of an experiment once,
+    with all of its shots. Each shot repeats the circuit, and several visits
+    can share one provider job. The count's `population`, which is also its
+    `fact.scope.domain`, names what it covers: one complete run of the
+    selected Plan, the named stage of that run, or each visit of either. A
+    count read on its own therefore says whether it is a total, a stage
+    budget or the shots of one visit.
+
+    Args:
+        metric (str): `"shots"` for shots or `"settings"` for measurement
+            visits.
+        value (int | None): The count, a nonnegative integer, or `None` when
+            the Plan does not fix it.
+        stage (str | None): The name of the stage that the count covers,
+            the `name` of its `MeasurementStage`, or `None`, the default,
+            for the whole run.
+        per_visit (bool): `True` for the shots of each visit, which needs
+            metric `"shots"`. The default `False` gives a total.
+        reason (str | None): Required when `value` is `None`: why the count
+            is not fixed.
+        assumptions (tuple[str, ...]): Premises the count needs. A count with
+            premises is labeled `conditional`, one without them `exact`.
+        varies (bool): For `value=None`, `True` when a single value does not
+            apply, because the visits request different shots or because
+            there is no visit. The count is then `not_applicable` rather
+            than `unknown`.
+
+    Returns:
+        quantity (ResourceQuantity): The count in the `"selected_logical"`
+            basis, `planned`, with `MEASUREMENT_SOURCE` as its evidence.
+
+    Raises:
+        ValueError: If `value` is `None` without a reason, is negative, or
+            `per_visit` is set for metric `"settings"`.
+    """
+    if per_visit and metric != "shots":
+        raise ValueError("only shots are counted per measurement visit")
+    population = _population(stage, per_visit)
+    args = dict(quantity=metric, unit=Unit(symbol="count", dimension="count"), scope=Scope(domain=population),
+                assumptions=tuple(assumptions))
+    if value is None:
+        if not reason:
+            raise ValueError("a measurement count without a value needs its reason")
+        fact = Fact(**args, availability="not_applicable" if varies else "unknown", reason=reason)
+        interpretation = "unavailable"
+    else:
+        fact = Fact(**args, availability="concrete", value=Rational(numerator=value, denominator=1),
+                    evidence=Evidence(kind="proved_relation", source=MEASUREMENT_SOURCE))
+        interpretation = "conditional" if assumptions else "exact"
+    return ResourceQuantity(metric=metric, fact=fact, population=population, basis="selected_logical",
+                            interpretation=interpretation)
+
+
+def _count_text(quantity, visits=None):
+    """Show a measurement count as its integer, `varies`, `not applicable` or `unknown`, with `(conditional)` after a conditional value.
+
+    A count that has no single value reads `not applicable` when ``visits``,
+    the visits it belongs to, is an exact zero, and `varies` otherwise.
+    """
+    fact = quantity.fact
+    if fact.availability == "concrete":
+        return str(fact.value.numerator) + (" (conditional)" if quantity.interpretation == "conditional" else "")
+    if fact.availability == "not_applicable":
+        none = visits is not None and visits.fact.availability == "concrete" and visits.fact.value.numerator == 0
+        return "not applicable" if none else "varies"
+    return "unknown"
+
+
+def _notes(labelled, *, stated=()):
+    """Return one ``"<counts>: <note>"`` text per distinct reason or premise of the ``(label, quantity)`` counts, naming the counts it explains.
+
+    A reason in ``stated``, which another line already shows, is left out.
+    """
+    notes = {}
+    for label, quantity in labelled:
+        fact = quantity.fact
+        if fact.reason is not None and fact.reason in stated:
+            continue
+        for note in (fact.reason,) if fact.reason else tuple(f"holds if {item}" for item in fact.assumptions):
+            notes.setdefault(note, []).append(label)
+    return [(labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]) + ": " + note
+            for note, labels in notes.items()]
+
+
+def _check_count(quantity, metric, name, stage=None, per_visit=False):
+    if quantity.metric != metric or quantity.location is not None:
+        raise ValueError(f"{name} must be a total of metric {metric!r}")
+    if quantity.population != _population(stage, per_visit):
+        raise ValueError(f"{name} must count {_population(stage, per_visit)!r}; build it with "
+                         f"measurement_count({metric!r}, ..."
+                         + (f", stage={stage!r}" if stage is not None else "")
+                         + (", per_visit=True" if per_visit else "") + ")")
+
+
+class MeasurementStage(Record):
+    """One stage of a Plan's measurements whose shots are allocated separately, with its budget and visits.
+
+    [`PlanMeasurements.stages`][nwqlib.resources.records.PlanMeasurements]
+    holds these records, for example the pilot and main stages of a
+    two-stage shot allocation. Each count names this stage in its
+    `population`, so it reads correctly on its own. The fields below are
+    read-only.
+
+    Attributes:
+        name: Name of the stage, such as `"pilot"` or `"main"`.
+        shots: Shot budget of the stage, metric `"shots"`. The stage
+            requests exactly this many shots when it is `exact`, and only
+            under the premises in `shots.fact.assumptions` when it is
+            `conditional`.
+        visits: Measurement visits of the stage, metric `"settings"`. A
+            visit measures one point or setting once, with all its shots.
+        shots_per_point: The shots of every visit of the stage when they
+            are all equal, metric `"shots"`. Otherwise it is unavailable
+            with the reason, for example the observations of an earlier
+            stage that decide them, or not applicable when the visits
+            request different shots or there is no visit.
+
+    Raises:
+        ValueError: If a count has another metric, a location, or a
+            `population` other than the one that
+            [`measurement_count`][nwqlib.resources.records.measurement_count]
+            gives with `stage=name`.
+    """
+
+    name: Text
+    shots: ResourceQuantity
+    visits: ResourceQuantity
+    shots_per_point: ResourceQuantity
+
+    @model_validator(mode="after")
+    def _metrics(self):
+        _check_count(self.shots, "shots", "a stage's shots", self.name)
+        _check_count(self.visits, "settings", "a stage's visits", self.name)
+        _check_count(self.shots_per_point, "shots", "a stage's shots_per_point", self.name, per_visit=True)
+        return self
+
+    def __str__(self):
+        """Show the stage's shots, visits and shots per point, then the reason or premise of each count that is not a fixed integer."""
+        one = self.visits.fact.availability == "concrete" and self.visits.fact.value.numerator == 1
+        counts = (("shots", self.shots), ("visit" if one else "visits", self.visits),
+                  ("shots per point", self.shots_per_point))
+        shown = (f"{_count_text(q, self.visits if q is self.shots_per_point else None).removesuffix(' (conditional)')}"
+                 f" {label}" + (" (conditional)" if q.interpretation == "conditional" else "") for label, q in counts)
+        return f"{self.name.capitalize()} stage: " + ", ".join(shown) + "".join(f"; {note}" for note in _notes(counts))
+
+    def __repr__(self):
+        return str(self)
+
+    def _repr_pretty_(self, printer, cycle):
+        printer.text(f"{type(self).__name__}(...)" if cycle else str(self))
+
+
+class PlanMeasurements(Record):
+    """The measurements that one complete run of a Plan requests: total shots, measurement visits and shots per visit.
+
+    [`Plan.measurements`][nwqlib.core.planning.Plan.measurements] returns it, and
+    [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] keeps it with the
+    resource estimate. The counts come from the Plan's experiments and its
+    Method's measurement rules, without preparing, compiling or running
+    anything. They cover one complete run of the selected Plan. A Run can
+    request more, for example a resubmission or a measurement added by hand,
+    and less when it is cancelled. The Run records what it actually
+    requested and received.
+
+    Each count is a [`ResourceQuantity`][nwqlib.resources.records.ResourceQuantity]
+    whose `interpretation` says how to read it:
+
+    - `exact`: the complete run requests exactly this count. A zero is a
+      true zero, as for exact readout, which requests no shots.
+    - `conditional`: the count holds under the premises in
+      `fact.assumptions`.
+    - `unavailable`: the Plan does not fix the count, and `fact.reason`
+      says why, for example because the number of iterations depends on
+      the observations. It is never zero.
+
+    A measurement visit measures one point or setting of an experiment once,
+    with all of its shots. Each shot repeats the circuit, so the shots and
+    the visits are different counts, and several visits can share one
+    provider job. Each count names in its `population` what it covers: the
+    complete run, or each visit of it for `shots_per_point`.
+
+    `print(measurements)` shows every count and stage, and IPython displays
+    the same text. When some visits are exact readouts, it starts with
+    `readout=exact simulator`, because their zero shots are still a
+    measurement.
+
+    Attributes:
+        requested_shots: Total shots of one complete run, metric `"shots"`.
+            A budget counts once, in full, only when the Method always
+            spends it. Shots that a provider chooses itself, as for a
+            provider-managed estimator, are unavailable.
+        visits: Measurement visits of one complete run, metric
+            `"settings"`. Each point of each experiment counts once per
+            visit. An exact trajectory with several readout points is one
+            visit. Classical computations are not visits.
+        shots_per_point: The shots of every visit when they are all equal,
+            metric `"shots"`. When the observations of an earlier stage
+            decide whether they are equal, it is unavailable with the
+            reason. When the visits are known to request different shots,
+            or there is no visit, it is not applicable.
+        stages: Default `()`. The stages of a Method that allocates shots
+            in stages, in order, for example a pilot stage and a main stage
+            whose shots the pilot observations decide.
+        readouts: Default `()`. The kinds of readout of the visits, in the
+            order `"exact"`, `"sampled"`, `"provider"`. `"exact"` is a
+            readout that a simulator computes without shot sampling
+            (probabilities, Pauli expectations, amplitudes or a trajectory),
+            `"sampled"` is counts and `"provider"` a provider's estimate.
+            [`Plan.measurements`][nwqlib.core.planning.Plan.measurements]
+            sets it from the readout that each experiment of the Plan
+            declares, without resolving any point. It is empty for classical
+            execution, when there is no visit, and when a declaration leaves
+            a visit's readout open, as when the Method sets the readout of
+            each point.
+
+    Raises:
+        ValueError: If a count has another metric, a location or another
+            `population` than
+            [`measurement_count`][nwqlib.resources.records.measurement_count]
+            gives it, or two stages share a name.
+    """
+
+    requested_shots: ResourceQuantity
+    visits: ResourceQuantity
+    shots_per_point: ResourceQuantity
+    stages: tuple[MeasurementStage, ...] = ()
+    readouts: tuple[Literal["exact", "sampled", "provider"], ...] = ()
+
+    @model_validator(mode="after")
+    def _metrics(self):
+        _check_count(self.requested_shots, "shots", "requested_shots")
+        _check_count(self.visits, "settings", "visits")
+        _check_count(self.shots_per_point, "shots", "shots_per_point", per_visit=True)
+        if len({stage.name for stage in self.stages}) != len(self.stages):
+            raise ValueError("measurement stages need distinct names")
+        return self
+
+    def _run_request(self):
+        """Return the ``Run.check_capacity`` request of a controller that prepares and submits one circuit per visit.
+
+        Each visit is one circuit preparation and one circuit in the Run's
+        circuit count, and the shots are the requested shots. Both counts must be exact.
+
+        Raises:
+            ValueError: With the reason, when either count is not exact.
+        """
+        for quantity in (self.visits, self.requested_shots):
+            if quantity.interpretation != "exact":
+                raise ValueError(quantity.fact.reason or f"the Plan's {quantity.metric} count is only "
+                                 f"{quantity.interpretation}")
+        visits = self.visits.fact.value.numerator
+        return dict(preparations=visits, circuits=visits, shots=self.requested_shots.fact.value.numerator)
+
+    def _readout(self):
+        """Return `readout=exact simulator`, with the other kinds of readout after it, when some visits are exact readouts, else ''.
+
+        The summaries show it beside the counts, so that the zero shots of an
+        exact readout do not read as no measurement.
+        """
+        return ("readout=" + " and ".join(READOUT_NAMES[kind] for kind in self.readouts)
+                if "exact" in self.readouts else "")
+
+    def _head(self):
+        """Return the counts as `requested_shots=..., visits=..., shots_per_point=...` for a one-line summary, after `_readout` when it applies."""
+        readout = self._readout()
+        return (f"{readout + ', ' if readout else ''}requested_shots={_count_text(self.requested_shots)}, "
+                f"visits={_count_text(self.visits)}, shots_per_point={_count_text(self.shots_per_point, self.visits)}")
+
+    def _lines(self):
+        """Return one line per stage, then one line per distinct reason or premise of the counts that no stage line already states."""
+        stated = {fact.reason for stage in self.stages
+                  for fact in (stage.shots.fact, stage.visits.fact, stage.shots_per_point.fact)}
+        notes = _notes((("requested shots", self.requested_shots), ("visits", self.visits),
+                        ("shots per point", self.shots_per_point)), stated=stated)
+        return [str(stage) for stage in self.stages] + [note[0].upper() + note[1:] for note in notes]
+
+    def __str__(self):
+        return "\n".join(("Measurements of one complete run: " + self._head(), *self._lines()))
+
+    def __repr__(self):
+        return str(self)
+
+    def _repr_pretty_(self, printer, cycle):
+        printer.text(f"{type(self).__name__}(...)" if cycle else str(self))
+
+
 class WorkloadEstimate(Record):
     """Resource estimate of a planned computation: one quantity per metric and location.
 
-    [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] returns it when no
-    device profile is given, and so does [`estimate`][nwqlib.resources.fold.estimate].
+    Both [`nwqlib.estimate(plan)`][nwqlib.scientist.estimate] and
+    [`estimate`][nwqlib.resources.fold.estimate] return this record.
     The estimate is of the logical circuit description, before compilation,
     routing or error correction.
 
     Read one metric with `quantity(metric)`, or a width or byte peak with
-    `quantity(metric, location=...)`. List everything with `quantities` or
-    `print(workload)`.
+    `quantity(metric, location=...)`. `quantities` lists every count of the
+    circuit description, and `print(workload)` shows them after the Plan's
+    `measurements` when the estimate keeps them. At a location with
+    `logical_width`, `statevector_bytes` gives a lower bound for one dense
+    complex128 state vector, excluding simulator workspace. See
+    [State-vector memory](../resources.md#state-vector-memory).
 
     A metric whose value cannot be determined is present and labeled
     `unavailable`, never zero. An example is a gate count that no exact gate
@@ -447,7 +761,22 @@ class WorkloadEstimate(Record):
     `settings` there do not mean that running it is free. The fields below
     are read-only.
 
+    The quantities count the planned circuit description (the Program), as
+    their population says. `nwqlib.estimate(plan)` also keeps the Plan's
+    `measurements`, the shots and measurement visits of one complete run of
+    that Plan, and `print` shows them first. The two can differ. An
+    experiment read outside a measurement batch is in the Plan's
+    measurements but not in the Program's `shots`, and a Method that
+    measures its settings in a pilot and a main stage visits each setting
+    twice. Read the requested shots of a Plan from `measurements`.
+    `nwqlib.resources.estimate(construction)` estimates a construction
+    alone, and its `plan_id` and `measurements` are `None`.
+
     Attributes:
+        plan_id: Default `None`. Content hash of the Plan whose
+            `measurements` are kept, set exactly when `measurements` is.
+        measurements: Default `None`. The Plan's
+            [`PlanMeasurements`][nwqlib.resources.records.PlanMeasurements].
         construction_id: Content hash of the planned circuit description
             that was estimated.
         context: The [`ResourceContext`][nwqlib.resources.records.ResourceContext]
@@ -468,7 +797,7 @@ class WorkloadEstimate(Record):
         limits: The AdmissionLimits of the planned circuit description.
         assumptions: Conditions of the whole estimate, such as
             `"serial schedule of the Program order; no physical QEC/routing/factory projection"`.
-        schema_version: Format version of the record, 2.
+        schema_version: Format version of the record, 3.
 
     Examples:
         A two-dimensional Lanczos Plan, estimated in the CX basis, has an
@@ -495,7 +824,9 @@ class WorkloadEstimate(Record):
         'unavailable'
     """
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
+    plan_id: ContentID | None = None
+    measurements: PlanMeasurements | None = None
     construction_id: ContentID
     context: ResourceContext
     quantities: tuple[ResourceQuantity, ...]
@@ -520,6 +851,8 @@ class WorkloadEstimate(Record):
         ``sources`` and every symbolic value names an expression in
         ``expressions``.
         """
+        if (self.plan_id is None) != (self.measurements is None):
+            raise ValueError("a Plan's measurements and its plan_id are kept together")
         if self.evaluated_contexts > self.work_units:
             raise ValueError("evaluated_contexts exceeds work_units, but each evaluated context costs at least one work unit")
         table = {item.id: item.value for item in self.expressions}
@@ -583,22 +916,39 @@ class WorkloadEstimate(Record):
                              "inspect .quantities for declared metric/location pairs")
         return matches[0]
 
+    def _for_plan(self, plan):
+        """Return this Program estimate with the Plan's content hash and `Plan.measurements` kept beside it.
+
+        The Program quantities are unchanged, so one Program estimate serves
+        every Plan of the same construction, each with its own measurements.
+        """
+        if self.construction_id != plan.construction.content_id:
+            raise ValueError("a Plan's measurements belong to the estimate of its own construction")
+        fields = {name: getattr(self, name) for name in type(self).model_fields if name != "parent_id"}
+        return type(self).model_validate(dict(fields, plan_id=plan.content_id, measurements=plan.measurements))
+
     def __str__(self):
-        """Display the resource totals, including unavailable costs and conditions.
+        """Display the Plan's measurements, when kept, then the Program totals, including unavailable costs and conditions.
 
         Unavailable quantities whose entries differ only in the metric name
         share one entry that lists each of those metrics, so a block without a
         gate-count rule is named once rather than once per gate metric. Every
         quantity keeps its own reason in `fact.reason`. When many blocks
         lack the same gate-count rule, the summary gives their number and
-        three example names. `quantities` holds every quantity in full,
-        and `model_dump()` returns every field.
+        three example names. A reason that several entries or the conditions
+        share is printed once at the end, as `Reason 1: ...`, and each of
+        them shows `unknown (reason 1)` or `reason 1` in its place.
+        `quantities` holds every quantity in full, and `model_dump()`
+        returns every field.
         """
-        lines = [f"Selected resources ({self.context.basis}):"]
+        lines = [] if self.measurements is None else [str(self.measurements)]
+        lines.append(f"Program resources ({self.context.basis}):" if self.measurements is not None
+                     else f"Selected resources ({self.context.basis}):")
         entries, groups = [], {}
+        common = ": no selected law/decomposition"
         for quantity in self.quantities:
             if quantity.interpretation != "unavailable":
-                entries.append((None, str(quantity)))
+                entries.append((None, quantity, None, None))
                 continue
             metric = quantity.metric
             rule = f": no selected {metric} law/decomposition"
@@ -607,21 +957,34 @@ class WorkloadEstimate(Record):
             if len(blocks) > 8 and all(block.endswith(rule) for block in blocks):
                 examples = ", ".join(block.removesuffix(rule) for block in blocks[:3])
                 reason = f"{len(blocks)} blocks (including {examples}){rule}"
-            text = quantity._display(reason)
-            common = ": no selected law/decomposition"
-            shared = text.removeprefix(metric).replace(rule, common)
             # Distinct sets of blocks can have the same three examples.
-            key = (shared, quantity.fact.reason.replace(rule, common))
+            key = (quantity._display(reason).removeprefix(metric).replace(rule, common),
+                   quantity.fact.reason.replace(rule, common))
             if key in groups:
                 groups[key].append(metric)
             else:
                 groups[key] = [metric]
-                entries.append((key, text))
-        for key, text in entries:
-            metrics = groups.get(key, ())
-            lines.append(", ".join(metrics) + key[0] if len(metrics) > 1 else text)
+                entries.append((key, quantity, reason, rule))
+        # The reason each entry shows: its own, or the common one for an entry of several metrics.
+        shown = [None if key is None else reason if len(groups[key]) == 1 else reason.replace(rule, common)
+                 for key, _, reason, rule in entries]
+        uses = Counter(item for item in shown if item is not None)
+        uses.update(set(self.assumptions))
+        notes = {}
+        for item in (*(item for item in shown if item is not None), *self.assumptions):
+            if uses[item] > 1:
+                notes.setdefault(item, len(notes) + 1)
+        for (key, quantity, _, _), reason in zip(entries, shown, strict=True):
+            if key is None:
+                lines.append(str(quantity))
+                continue
+            text = quantity._display(reason, note=notes.get(reason))
+            metrics = groups[key]
+            lines.append(", ".join(metrics) + text.removeprefix(quantity.metric) if len(metrics) > 1 else text)
         if self.assumptions:
-            lines.append("Conditions: " + "; ".join(self.assumptions))
+            lines.append("Conditions: " + "; ".join(f"reason {notes[item]}" if item in notes else item
+                                                    for item in self.assumptions))
+        lines.extend(f"Reason {number}: {reason}" for reason, number in notes.items())
         return "\n".join(lines)
 
     def __repr__(self):

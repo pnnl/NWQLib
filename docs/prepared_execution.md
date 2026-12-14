@@ -45,12 +45,13 @@ Work is counted against the Run's limits ("charged" in messages and records) whe
 
 ## Run on a provider
 
-For a provider, pass a backend object and a folder for the Run's saved state to `prepare`. This IBM template needs the `ibm` extra and an account authorized for the named device and instance. It continues the example of [Run locally with limits](#run-locally-with-limits) and uses its `plan`:
+For a provider, pass a backend object and a folder for the Run's saved state to `prepare`. This IBM template needs the `ibm` extra and an account authorized for the named device and instance. Pass the full CRN of the instance as `instance`, because reading or recovering a job compares it with the CRN that IBM records for the job ([Credentials](ibm.md#credentials)). It continues the example of [Run locally with limits](#run-locally-with-limits) and uses its `plan`:
 
 ```python
 from nwqlib.backends import IBMRuntimeBackend
 
-backend = IBMRuntimeBackend(device="YOUR-IBM-DEVICE", instance="YOUR-IBM-INSTANCE")
+backend = IBMRuntimeBackend(device="YOUR-IBM-DEVICE",
+                            instance="crn:v1:bluemix:public:quantum-computing:REGION:a/ACCOUNT-ID:INSTANCE-ID::")
 prepared = nwqlib.prepare(plan, backend=backend, directory="my-run")
 with prepared.run as run:
     nwqlib.submit(prepared)
@@ -60,22 +61,24 @@ with prepared.run as run:
 
 Constructing the backend reads no credentials and does not contact the service. Remote execution requires a Run folder. When `directory` is omitted, the Run creates `~/.nwqlib/runs/<run_id>`, which `run.directory` reports. The `Plan` and the prepared backend circuits are saved before submission. Preparation may itself wait for remote compilation.
 
-`run.resume()` retrieves the outcomes of outstanding jobs from the provider and lets the Method take its next step. `run.wait()` repeats that operation until a [Result](glossary.md#result) is available or its explicit timeout expires. A retrieval error is raised to the caller. The Run keeps the locator of the original provider job (the saved reference to the job, such as its job ID), and nothing is submitted again. To collect the jobs later, close the Run and reopen its folder with `load_run`, as [Continue an interrupted run](run_archives.md#save-and-reopen-pending-work) shows.
+Until the original Result is ready, `run.resume()` retrieves the outcomes of outstanding jobs from the provider and lets the Method take its next step. `run.wait()` repeats that operation until a [Result](glossary.md#result) is available or its explicit timeout expires. Once the original Result is ready, both calls return immediately. To retrieve a pending [additional measurement](run_archives.md#additional-measurements), call `refresh_submissions(run=run)` from `nwqlib.execution`.
+
+A retrieval error is raised to the caller after the other pending jobs have been read and their results saved. The Run keeps the locator of the original provider job (the saved reference to the job, such as its job ID), and nothing is submitted again. To collect the jobs later, close the Run and reopen its folder with `load_run`, as [Continue an interrupted run](run_archives.md#save-and-reopen-pending-work) shows. A second `submit(prepared)` raises `RuntimeError` and submits nothing ([Run a Plan again](#run-a-plan-again)).
 
 The [IBM](ibm.md), [IonQ](ionq.md), [Nexus](nexus.md), [Slurm](slurm.md) and [NWQ-Sim](nwqsim.md) pages give each backend's constructor, supported readouts and the scope of its testing.
 
 ## Limits on circuits, shots and data {#limits-on-circuits-shots-and-data}
 
-`ExecutionLimits` caps the work of one Run. Before the first preparation of a `Plan` with fixed [settings](glossary.md#setting), the Run compares the circuits and shots of the whole `Plan` with their limits. Each backend call sets its circuits and shots aside before it starts.
+`ExecutionLimits` caps the work of one Run. Before preparing or executing a `Plan` with fixed [settings](glossary.md#setting), the Run checks how many circuit preparations, measurements and shots the Plan still needs. The pilot and main stages of Lanczos with `SensitivitySampling` and of `FixedGCIM` and QFD with `PencilSampling` need two circuits per setting and the `total_shots` of both stages. A Plan of these Methods without a setting to measure, as for an operator that is a multiple of the identity, needs no circuit and no shot. Quantum RWPE checks one circuit and one shot at each step. [ADAPT](algorithms/gcim.md#continue-and-reanalyze) checks the remaining queries for the current matrix, extension rows, gradient screen or energy evaluation. With `PencilSampling`, it checks both [final stages](algorithms/gcim.md#pilot-and-main-stages-in-adapt) once growth has selected the basis. Each backend call sets its circuits and shots aside before it starts.
 
-A Run of such a `Plan` compares again before it prepares or submits more, when it is reopened, when it retries after a refusal, and after code has prepared or submitted a circuit on it directly ([settings submitted directly](run_archives.md#settings-submitted-directly)). It adds the circuits and shots that the Run has already set aside, whatever its measurements returned, to those of the settings that have no measurement yet. A further measurement of a setting stays counted in full and stands in for no other setting. When the sum exceeds a limit, the Run refuses before any new preparation or job. After `run.extend_limits` raises the limit, `run.resume()` keeps the measurements the Run already has and measures each remaining setting once.
+Each new step compares the work already counted plus the outstanding requests with the current limits. If you prepared the first of two settings and then request both, only the second needs a new preparation. If you already measured the first, the Run also subtracts that measurement and its requested shots from the remaining work. A [direct submission](run_archives.md#settings-submitted-directly) checks just the work you requested. A further measurement of a setting stays counted in full. After `run.extend_limits` raises a limit, `run.resume()` continues unfinished work. To request [additional counts](run_archives.md#additional-measurements) after the original Result is ready, use `run.measure_extra(source)`.
 
 | Field | Default | What it caps |
 | --- | --- | --- |
 | `max_total_circuits` | `None` (no limit) on Aer and local NWQ-Sim, 512 on other backends | Quantum preparations, and separately circuit measurement attempts, over the Run |
 | `max_total_shots` | `None` (no limit) on Aer and local NWQ-Sim, 1,000,000 on other backends | Raw shots set aside, including uncertain attempts |
 | `max_data_bytes` | `None` (no limit) | Saved Run data (arrays, serialized backend circuits and run-log output) beyond which the Run starts no new work. It does not cap the memory of the computer |
-| `simulator_memory_mb` | `None` (physical memory of the computer) | Simulator memory allowance in MiB. Aer receives it as its cap on quantum-state storage. On Aer, the Run checks the statevector simulation of a readout other than counts against it before preparation |
+| `simulator_memory_mb` | `None` (physical memory of the computer) | Simulator memory allowance in MiB. Aer receives it as its cap on quantum-state storage. On Aer, the Run checks the statevector simulation of a readout other than counts against it before preparation, and before submission for a circuit prepared under another value |
 
 These limits count the work and data that the Run records. They are not provider billing, process memory (RSS) or proven CPU-time bounds.
 
@@ -97,7 +100,7 @@ These syntheses have no time limit, and their work grows about eightfold with ea
 Saved data are checked stage by stage, because what results will save is not known in advance and a sum of upper bounds could refuse a `Plan` that fits. Before a circuit or classical computation runs, the Run sets aside room for its declared results under `max_data_bytes`. A `Plan` that passed the circuit and shot comparison can therefore still stop partway at this limit. What stays counted, and how to continue, depend on where the limit stops the Run:
 
 - **A stage is refused before it starts.** The stage counts nothing, and the circuits, shots and results already recorded stay as they are. To continue the stage, call `run.extend_limits(max_data_bytes=...)` followed by `run.resume()`.
-- **The limit interrupts saving an already counted preparation.** That preparation stays counted without a preparation record. In a `Plan` with fixed settings, after raising the limit, `run.resume(rebuild_preparations=True)` prepares it again in the same Run without repeating any job ([rebuild an interrupted preparation](run_archives.md#rebuild-an-interrupted-preparation)). A Method whose later settings depend on earlier outcomes cannot prepare it again. A new Run with a larger limit prepares the `Plan` again and can repeat earlier jobs, and the original saved observations stay readable.
+- **The limit interrupts saving an already counted preparation.** That preparation stays counted without a preparation record. After raising the limit, `run.resume(rebuild_preparations=True)` prepares it again in the same Run without repeating any job. This holds for a `Plan` with fixed settings and for the pilot or main setting, RWPE step or ADAPT growth query whose preparation stopped ([rebuild an interrupted preparation](run_archives.md#rebuild-an-interrupted-preparation), which also lists the exceptions). A new Run with a larger limit instead prepares the `Plan` from its start and can repeat earlier jobs, and the original saved observations stay readable.
 - **The records of a started execution take the saved data past the limit.** These records, such as the status, timing, provider messages and the descriptive data saved with the results, are always saved at their actual size. The Run's saved data can therefore exceed `max_data_bytes` by an amount that depends on those records. The Run then refuses new work, a new Result and `run.save` to a new folder until `run.extend_limits(max_data_bytes=...)` raises the limit above the saved total. The saved observations stay readable, and `load_run` reopens such a folder.
 
 ### Memory of the prepared circuits {#memory-of-the-prepared-circuits}
@@ -119,13 +122,17 @@ On Aer, a reopened Run compares each saved circuit with the limit before reading
 
 ### Raise a limit during a run
 
+A refusal by an execution limit ends with the next step that applies when you read it. While you hold the open Run, raise the limit with `run.extend_limits` and continue with `run.resume()`. `solve` and `prepare` close a Run that fails before they return it. If that Run has a folder, the message names it, and you reopen it with `load_run` before raising the limit. Without a folder, call `solve` or `prepare` again with `limits=ExecutionLimits(...)`, which repeats the work from its start. For `simulator_memory_mb`, `None` selects the physical memory that the computer reports, and for the other limits it removes the limit.
+
 `run.extend_limits(max_total_shots=128)` sets a new cumulative cap of 128. It does not add 128 shots, reset usage or change scientific settings. Each increase appends one `LimitAmendment` record to `run.limit_amendments`, with the old and new limits, a timestamp and the counters immediately before the change. Equal values change nothing. The new cap and its record are saved together. A failed limit check or write saves neither. Recording an increase adds saved data, so later writes can need a larger `max_data_bytes`. A Result keeps the limits and their history as they were when the Result was created, so increasing the Run's limits later does not alter an earlier Result. [Execution accounting](development/execution.md#execution-accounting) lists the recorded counters.
 
 ### Checks just before submission {#checks-just-before-submission}
 
-The circuit and shot limits of `ExecutionLimits` are checked for the whole fixed workload before preparation. A Method can also check each prepared circuit just before its submission. `FixedGCIM`, ADAPT-GCiM (`ADAPT`) and quantum filter diagonalization (QFD) check their `max_2q_depth` there, because the native two-qubit depth, the two-qubit gate depth of the circuit compiled for the device, is known only after the backend has compiled the circuit ([IBM Runtime](ibm.md#native-two-qubit-depth)). A refused circuit has been prepared, and its preparation stays counted, but the Run records no submission and spends no shots on it. When one submission sends several prepared circuits, a single refused circuit refuses all of them.
+The circuit and shot limits of `ExecutionLimits` are checked for the whole fixed workload before preparation. A Method can also check each prepared circuit just before its submission. `FixedGCIM`, ADAPT-GCiM (`ADAPT`) and quantum filter diagonalization (QFD) check their `max_2q_depth` there, because the native two-qubit depth, the two-qubit gate depth of the circuit compiled for the device, is known only after the backend has compiled the circuit ([IBM Runtime](ibm.md#native-two-qubit-depth)). A refused circuit has been prepared, and its preparation stays counted, but the Run records no submission and spends no shots on it. When preparing a group of circuits for automatic submission with these Methods, the Run checks each circuit as soon as it is prepared and prepares no further circuit of the group after one that the limit refuses. Circuits in the group can go to different jobs if they require different numbers of shots. On backends that support `prepare(plan, settings="all")`, you can still prepare all fixed settings for inspection before the submission check.
 
-Only IBM Runtime computes this depth. On IBM Runtime, `prepare(plan, settings="all")` is refused ([Prepare every setting before measuring](#prepare-every-setting-before-measuring)). `prepare` therefore builds the first setting and `submit` each later setting when it reaches it, so a deeper setting is found and refused only after the earlier settings have run. Their counts and shots stay in the Run. For `FixedGCIM` and QFD, `plan.method.analyze(plan, run.data, settings={})` then returns a Result that lists the settings without data in `missing` and has no projected matrices.
+Only IBM Runtime computes this depth. On IBM Runtime, `prepare(plan, settings="all")` is refused ([Prepare every setting before measuring](#prepare-every-setting-before-measuring)). `prepare` therefore builds the first setting and `submit` each later setting when it reaches it. With one setting per job, the default for these Methods, a deeper setting is found and refused only after the earlier settings have run, and their counts and shots stay in the Run. With a [job size](ibm.md#group-circuits-into-jobs) from `with_batching`, the Run checks the settings prepared together before sending any of them, even when their shot counts put them in different jobs. For `FixedGCIM` and QFD, `plan.method.analyze(plan, run.data, settings={})` then returns a Result that lists the settings without data in `missing` and has no projected matrices.
+
+Aer uses the Run's current `simulator_memory_mb`. The limit can change after `run.extend_limits` or when you reopen the Run on a computer with a different default. For outputs other than counts, NWQLib repeats the simulation memory checks before recording an attempt under the new limit. A refusal leaves the preparation counted and adds no attempt. A circuit that sets its first direct state preparation as Aer's initial state also needs room for that state and Aer's copy of it, $32\cdot 2^n$ bytes on $n$ qubits besides the live state. When they do not fit, `prepare_experiment(point, run=run)` builds the state preparation as a circuit instead. Aer checks the memory of a counts simulation itself and raises an error when the simulation does not fit, after the Run has counted its attempt.
 
 ## Cancel, close and handle failures
 
@@ -136,11 +143,15 @@ Only IBM Runtime computes this depth. On IBM Runtime, `prepare(plan, settings="a
 A request can fail, for example because the provider refuses to cancel a job that has already finished. A failed request is recorded as not sent, and cancellation proceeds as follows:
 
 - The other jobs still receive their requests, and the job of the failed request is still read.
-- The Run saves what the read found, so the result of a finished job is collected and a finished compilation keeps its record. The Run then raises the first error of a failed request from `cancel`, `resume` or `wait`.
+- The Run saves what the read found, so the result of a finished job is saved, where `run.completed_observation(attempt)` returns it, and a finished compilation keeps its record. The Run then raises the first error of a failed request from `cancel`, `resume` or `wait`.
 - If the read of that job fails too, the raised error is the request's, with a note naming the read's error.
 - While the job has not ended, a later `run.cancel()` or `run.resume()` sends the request again and reads the job.
 
-A job recorded as ended receives no further request. `run.wait()` returns the Result when the saved outcomes complete it. Otherwise, a cancelled Run starts no new work and `run.wait()` raises `RuntimeError` naming its folder.
+A job recorded as ended receives no further request. `run.wait()` returns the Result when the saved outcomes complete it. On cancellation, [RWPE](algorithms/qpe.md#continuation-and-saved-evidence) returns the Gaussian after the steps it has applied, or the prior if there were none. [ADAPT](algorithms/gcim.md#continue-and-reanalyze) can report the last pencil it solved during growth once it has no pending growth queries. If it has yet to solve one, the Result has no energy. A remote compilation that has ended before submission leaves no job to wait for.
+
+If cancellation leaves the Method without a Result, `run.wait()` raises `RunFailed` when a required operation has failed or was cancelled. Otherwise it raises `RuntimeError` and names the Run's folder if it has one.
+
+A cancellation after the Run has returned its Result is recorded in the Run, in `run.trace.cancel_requested`, and leaves that Result unchanged. The Result, also as the reopened Run returns it, keeps the `cancel_requested` and `termination_reason` of its trace as they were when the Run returned it, as it keeps the limits. Its reanalysis therefore treats the data as it did before the cancellation, for example in deciding whether `ExpectationMethod` can report a fixed-time interval.
 
 Three other cases affect cancellation:
 
@@ -156,11 +167,11 @@ Inspect `prepared.circuits` before closing a Run. Those returned circuit copies 
 
 ### Handle failures
 
-`run.wait()` raises `nwqlib.execution.RunFailed` when an original compilation or execution is confirmed failed or cancelled and the Method has not returned a valid Result. The exception provides `stage`, `status`, `locator`, `failure`, `directory`, and unchangeable copies of `trace` and `exposure` taken when the error is raised. Pending work still raises `TimeoutError` when the requested timeout expires. A retrieval error keeps its original exception and locator and is not reclassified as a failed job. Whether a partial result is returned depends on the Method. No failure causes an automatic replacement submission.
+`run.wait()` raises `nwqlib.execution.RunFailed` when a confirmed failure or cancellation of an original compilation or execution prevents the Method from returning a valid Result. The exception provides `stage`, `status`, `locator`, `failure`, `directory`, and unchangeable copies of `trace` and `exposure` taken when the error is raised. Pending work still raises `TimeoutError` when the requested timeout expires. A retrieval error keeps its original exception and locator and is not reclassified as a failed job. Whether a partial result is returned depends on the Method. No failure causes an automatic replacement submission. A `Plan` whose settings are fixed in advance needs a measurement of each setting. If a job fails, is cancelled or ends without a result, the Run keeps any valid measurements and still reads pending jobs. While any required setting in that job lacks a valid measurement, `resume` and `wait` prepare and submit no further setting, and `wait` raises `RunFailed` for that job. A failed or cancelled job does not block the Run if every required setting in that job has a valid measurement. For example, the final counts for a [Nexus](nexus.md#counts-and-job-status) setting can pass the checks even if they cover fewer shots than requested.
 
 `run.trace.submissions[i].refresh_failure` holds the text of the last failed read or cancellation request of that job. The next successful read clears this text. It therefore remains on a completed submission only when the request failed in the same refresh whose read found the job finished.
 
-When a provider or the local system confirms that a job ended with no result so far, the submission stays `uncertain` and `run.wait()` raises `RunFailed` with `stage="recovery"` instead of polling. A later `run.resume()` can still collect a result that arrives afterwards, without a replacement job, and the counted circuits and shots stay counted.
+When a provider or the local system confirms that a required job ended with no result so far, the submission stays `uncertain` and `run.wait()` raises `RunFailed` with `stage="recovery"` instead of polling. A later `run.resume()` can still collect a result that arrives afterwards, without a replacement job, and the counted circuits and shots stay counted.
 
 Once its failure is saved, a classical computation that raised an exception has event status `failed`. Its original exception propagates from `submit`. A later `wait`, or reopening the Run, exposes `RunFailed` with the recorded failure. The invocation and its work stay counted. Unused output capacity can be released, and that work stays counted. Process interruption, or failure to save completion, leaves the attempt `uncertain`. Such an attempt is not treated as a completed failure of a classical computation or retried implicitly.
 
@@ -180,14 +191,15 @@ Recovery covers an interrupted process (an exception, a keyboard interrupt or a 
 
 By default, `prepare` prepares the setting that the Method submits first, and `submit` prepares each later setting when it reaches it. For a `Plan` whose settings are fixed in advance, the setting submitted first is its first experiment.
 
-`prepare(plan, settings="all")` prepares every fixed setting in `Plan` order and submits nothing. `prepared.circuits`, `prepared.inspect_resources(index=...)` and [logical compilation](fault-tolerant-resources.md#compile-every-setting-of-a-plan) therefore reach every circuit before any measurement. `prepared.setting_names[i]` is the name of the `Plan` experiment (an entry of `plan.experiments`) that circuit i implements.
+`prepare(plan, settings="all")` prepares every fixed setting in `Plan` order and submits nothing. `prepared.circuits`, `prepared.inspect_resources(index=...)` and [logical compilation](fault-tolerant-resources.md#compile-every-setting-of-a-plan) therefore reach every circuit before any measurement. `prepared.setting_names[i]` is the name of the `Plan` experiment (an entry of `plan.experiments`) that circuit i implements. If one experiment covers a range of parameter values, its name appears once for each point, in the order of the range.
 
-These Methods refuse `settings="all"` before a Run is created, because their later settings depend on earlier outcomes:
+The Methods below refuse `settings="all"` before a Run is created, because their later settings or shot counts depend on earlier outcomes.
 
-| Method | How later settings depend on earlier outcomes |
+| Method | What depends on earlier outcomes |
 | --- | --- |
 | ADAPT | Its later queries act on generators chosen from earlier outcomes. |
-| Lanczos with `SensitivitySampling` | The main stage of `SensitivitySampling` allocates its shots from the estimates of its first, pilot stage. |
+| Lanczos with `SensitivitySampling` | The pilot measurements determine the main-stage shots for each moment. |
+| `FixedGCIM` or QFD with [`PencilSampling`](algorithms/gcim.md#pilot-and-main-shot-allocation) | The pilot measurements determine the main-stage shots for each setting of the projected matrices. |
 | Random-walk phase estimation (RWPE) | Each RWPE feedback angle depends on the outcomes before it. |
 
 For these Methods, `prepare(plan)` prepares the next setting.
@@ -200,7 +212,7 @@ The default mode and `"all"` both draw each setting's runtime seed in `Plan` ord
 
 `"all"` needs local Aer, local NWQ-Sim or classical execution. Remote backends are [open work](ROADMAP.md#preparing-every-setting-on-remote-backends). Another backend, such as IBM Runtime, IonQ, Nexus or Slurm, is refused before a Run is created, because its preparation can be a remote compilation that the provider charges for.
 
-Here, exact readouts are probabilities, Pauli expectation values or amplitudes that a simulator computes with `shots=None`, without shot sampling, subject to numerical rounding. The construction is the same on every backend, so for counts and exact readouts, preparing on Aer shows the circuit of every setting whose simulation fits `simulator_memory_mb`.
+Here, exact readouts are probabilities, Pauli expectation values or amplitudes that a simulator computes without shot sampling, subject to numerical rounding. The construction is the same on every backend, so for counts and exact readouts, preparing on Aer shows the circuit of every setting whose simulation fits `simulator_memory_mb`.
 
 ## Inspect prepared circuits
 
@@ -214,7 +226,7 @@ An Aer noise model attached to the backend can select a narrower gate basis. Whe
 
 A Run keeps the prepared circuit of each point while it is open, so a `Plan` with one circuit per sampled row grows with its rows. For linear combination of Hamiltonian simulation (LCHS) with `estimator="sampled_pairs"` on a two-qubit input, with 198 instructions per circuit on Aer and every circuit still held, 20,000 rows raised the resident memory by 611 MB and 100,000 rows by 3135 MB, or 31 to 32 kB per row (Python 3.12.14, Qiskit 2.6.0, Aer 0.18.0, macOS, one thread). One million rows would be about 32 GB by extrapolation, which was not run. These values describe this example and are not a limit that the Run enforces.
 
-For a long open Run with a folder, `run.release_native()` frees the in-memory Qiskit circuits whose results the Method has fully collected, that are not in use and that already have saved QPY copies (QPY is Qiskit's binary circuit format). Only Aer circuits are released, so this call makes no room on another backend. It returns `released` and `kept`:
+For a long open Run with a folder, `run.release_native()` frees the in-memory Qiskit circuits whose measurements have completed, that are not in use and that already have saved QPY copies (QPY is Qiskit's binary circuit format). Before the Run's Result, the Method must also have collected their results. After it, this includes the circuits of [additional measurements](run_archives.md#additional-measurements), whose saved data stay available for `run.analyze`. Only Aer circuits are released, so this call makes no room on another backend. It returns `released` and `kept`:
 
 - `released`, the content hashes of the freed preparations
 - `kept`, pairs of a content hash and the reason the circuit was kept
@@ -223,14 +235,12 @@ Circuits of other backends, unsaved circuits, unsubmitted work and circuits that
 
 Keep the Run folder available for later inspection. Inspecting a released circuit loads its saved QPY once, without rebuilding, transpiling or submitting it, and an explicit repeated submission can use that same restored input. What `release_native()` returns describes released circuits, not measured bytes or RSS. References you hold can keep circuits in memory.
 
-## Forecasts and allocations
-
-When supplied, `run.forecast` and `run.allocation` keep the `PlanEstimate` and `Allocation` chosen for the Run ([Check device fit and run time](profiles.md)). The same immutable values appear in `run.data` and the Result's data and survive save and reopen. When the Run is created, it checks that they belong to its original `Plan` and checks their sources. Before each new submission or classical computation, it records the matching assessment in `ConsumptionEvent.assessment_id`. For a circuit setting chosen from earlier results, `ConsumptionEvent.assessment_id` is `None` when the forecast contains no matching assessment. Neither continuation nor opening a saved Result reevaluates models, changes shots or configures a backend from an Allocation.
-
 ## Progress display
 
-In an interactive notebook, `solve` and `prepare` update one compact progress display. It shows input checks, preparation, submission, collected observations and analysis. Preparation and collection counts come from saved arrays and observations, and unknown totals stay unknown. Scripts are quiet by default. Use `progress=False` to turn the display off, or supply a synchronous `progress(stage, done, total)` callable. If the callable fails, the Run turns it off and records a notice for the current process in `run.warnings`. The Run never retries scientific work, draws another seed or resubmits a job. A finished analysis stage reports the progress of execution, not the accuracy of the result.
+In an interactive notebook, `solve` and `prepare` update one compact progress display. It shows input checks, preparation, submission, collected observations and analysis, and the job size of an IBM backend from `with_batching` when the Run is prepared or reopened. Preparation and collection counts come from saved arrays and observations, and unknown totals stay unknown. Scripts are quiet by default. Use `progress=False` to turn the display off, or supply a synchronous `progress(stage, done, total)` callable. Its stages are `"input"`, `"prepare"`, `"submit"`, `"collect"` and `"analyze"`, and `"jobs"` with the job size as `done`. If the callable fails, the Run turns it off and records a notice for the current process in `run.warnings`. The Run never retries scientific work, draws another seed or resubmits a job. A finished analysis stage reports the progress of execution, not the accuracy of the result.
 
-## Submit the same Prepared again
+## Run a Plan again
 
-The first `submit(prepared)` starts its Run. Calling `submit` again on the same `Prepared` creates a new Run with new cumulative limits and the original randomness of the `Plan`. It does not continue the first Run. To continue existing work, use the returned Run's `resume()` or `wait()`. The original folder is not reused. Synchronous local work gets no new run log unless it is prepared with a directory. A remote Run chooses its own folder. The same `Plan` seed can reproduce the same sampled stream, so a new Run does not establish statistical independence.
+`submit(prepared)` starts the Run of a `Prepared` once. Another call with the same `Prepared` raises `RuntimeError` before it prepares or submits anything, also when the first call raised, so the Run's jobs are not sent twice. A notebook cell that also calls `prepare` starts a new Run each time it runs. While a Run is open, `prepared.run.wait()` or `prepared.run.resume()` continues it, and `load_run` reopens a Run with a folder after it is closed.
+
+To run the `Plan` again, call `prepare` for a new Run. Every Run of a `Plan` starts its seed draws at the same state, so on a sampler that takes the seed, such as Aer's, the new Run can repeat the random draws of the first. For new samples, plan again with another `seed`.

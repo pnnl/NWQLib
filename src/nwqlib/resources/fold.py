@@ -15,7 +15,7 @@ bookkeeping") describes how the fold combines these costs.
 from dataclasses import dataclass, replace
 from types import MappingProxyType
 
-from nwqlib.core.records import STORABLE_INTEGER_BOUND, Float64, Rational, Scope, Source, Symbol, Unit
+from nwqlib.core.records import STORABLE_INTEGER_BOUND, Float64, Rational, Scope, Source, Symbol, Unit, storable_power
 from nwqlib.evidence import Evidence, Fact
 from nwqlib.blocks.records import SelectedConstruction
 from nwqlib.ir import (
@@ -23,7 +23,7 @@ from nwqlib.ir import (
     Measure, MeasurementBatch, Parallel, Release, Repeat, Reset, Sequence,
 )
 from nwqlib.ir.expressions import Binary, Constant, ExprRef, Expression, ParameterRef, number
-from nwqlib.ir.validation import UNSTORABLE_INTEGER, _Admission
+from nwqlib.ir.validation import UNSTORABLE_INTEGER, _Admission, children
 from .records import (CLIFFORD_ANGLES, COUNTS, DEPTHS, GATES, T_ANGLES,
                       TYPICAL_ROTATION_SYNTHESIS, ResourceContext, ResourceQuantity, WorkloadEstimate)
 
@@ -150,11 +150,10 @@ class _Fold:
     accepts or rejects the Program, in its own admission instance and then
     continues on that instance, reusing its node tables, exact integer and
     depth limits and work counter. Node visits are cached per
-    (node, binding, live footprint, classical availability) and cost-rule
-    lookups per (selection content hash, cost parameters).
-
-    ``nwqlib.estimate``, ``compare``, ``search.scan`` and the device
-    assessment in ``backends.assessment`` use the fold.
+    (node, binding, live footprint, classical availability), except the
+    visit of a definition that the traversal reaches at most once
+    (``single_visits``), and cost-rule lookups per (selection content hash,
+    cost parameters).
 
     Attributes:
         construction: The SelectedConstruction being folded.
@@ -169,7 +168,10 @@ class _Fold:
         expr: Output expression table, local ID to Expression.
         expr_keys: Structural key to local ID, so equal expressions are stored once.
         contexts: Program expression values per distinct binding.
-        memo: Cache of the ``visit`` result per distinct node context.
+        memo: Cache of the ``visit`` result per distinct node context, for
+            definitions outside ``once``.
+        once: Definitions that the traversal visits at most once, from ``single_visits``.
+        evaluated: Number of node contexts that ``visit`` has evaluated rather than read from ``memo``.
         leaves: ``leaf`` result per (selection content hash, cost parameters).
         quantum_footprints: Cache from a running width aggregate of ``update_live`` to its width quantities per (role, location) and total logical width per location, filled by ``quantum_snapshot``.
         zero_costs: Shared exact-zero cost map, the additive identity element of ``merge_cost``.
@@ -213,6 +215,8 @@ class _Fold:
         self.expr_keys = {}
         self.contexts = {}
         self.memo = {}
+        self.once = self.single_visits()
+        self.evaluated = 0
         self.leaves = {}
         self.quantum_footprints = {}
         self.zero_costs = MappingProxyType(dict.fromkeys(COUNTS, _EMPTY))
@@ -233,6 +237,41 @@ class _Fold:
         self.rotation_t = (typical_rotation_t(context.precision.value)
                            if context.basis == "clifford_t" and context.precision is not None
                            and context.synthesis == TYPICAL_ROTATION_SYNTHESIS else None)
+
+    def single_visits(self):
+        """Return the definitions that the one traversal from the root visits at most once.
+
+        ``run`` visits the root once. A child is then visited at most once
+        when its only reference among all declared definitions comes from a
+        definition in the set that visits it once per own visit. A
+        MeasurementBatch visits its body once per setting, so each setting
+        counts as one reference. Repeat and AdaptiveLoop visit their body
+        once per own visit, whatever their count, because ``visit`` scales
+        the body's costs instead of unrolling it. Other nodes visit each child
+        once per listing. Counting the references of unreached definitions
+        too can only leave a definition out of the set, and a definition left
+        out keeps its cached result.
+        """
+        nodes = self.admission.nodes
+        references = {}
+        for node in nodes.values():
+            refs = children(node)
+            self.admission.tick(1 + len(refs))
+            weight = len(node.settings) if isinstance(node, MeasurementBatch) else 1
+            for ref in refs:
+                references[ref] = references.get(ref, 0) + weight
+        once, pending = {self.program.root}, [self.program.root]
+        while pending:
+            node = nodes[pending.pop()]
+            refs = children(node)
+            self.admission.tick(1 + len(refs))
+            if isinstance(node, MeasurementBatch) and len(node.settings) != 1:
+                continue
+            for ref in refs:
+                if references[ref] == 1 and ref not in once:
+                    once.add(ref)
+                    pending.append(ref)
+        return once
 
     def source(self, evidence):
         """Add one evidence record to the shared source table and return its content hash."""
@@ -720,6 +759,33 @@ class _Fold:
             groups.pop(key, None)
         return tuple(sorted(groups.items()))
 
+    def live_required(self, live):
+        """Return the resolved live width per location.
+
+        A register of unresolved width holds a nonnegative number of qubits,
+        so the sum of the resolved widths is a lower bound on the width that
+        is live at once.
+        """
+        held = {}
+        for (_, location), (numeric, _) in live:
+            self.admission.tick()
+            if numeric:
+                held[location] = held.get(location, 0) + numeric
+        return held
+
+    def raise_required(self, required, other):
+        """Return the per-location larger of two required widths.
+
+        Both hold on every path when both come from parts that every path runs.
+        """
+        if not other:
+            return required
+        result = dict(required)
+        for location, item in other.items():
+            self.admission.tick()
+            result[location] = max(item, result.get(location, 0))
+        return result
+
     def quantum_snapshot(self, live):
         """Expand a live-width aggregate into located width quantities, cached per aggregate."""
         if live not in self.quantum_footprints:
@@ -745,7 +811,9 @@ class _Fold:
         result = dict(self.quantum_snapshot(live))
         def add(key, value):
             result[key] = self.combine(result.get(key, _Value()), value)
-        for name, certain in classical:
+        # Symbolic sums name new expressions in the order they are formed, so
+        # the set of classical values is read in a fixed order.
+        for name, certain in sorted(classical):
             self.admission.tick()
             value = self.admission.classical[name]
             kind = "exact" if certain else "upper_bound"
@@ -756,7 +824,8 @@ class _Fold:
             self.admission.tick()
             # A declared size is not an observed allocation, so it and every peak it
             # enters are estimates (Workspace).
-            value = _unknown(f"{item.location}: unknown {item.purpose} workspace "
+            purpose = "" if item.purpose == "workspace" else f"{item.purpose} "
+            value = _unknown(f"{item.location}: unknown {purpose}workspace "
                 f"({item.source.name}: {item.source.domain})") if item.bytes is None else _Value(
                 item.bytes, "estimate", sources=frozenset((self.source(Evidence(kind="external_specification", source=item.source)),)))
             add(("memory", item.location), value)
@@ -777,7 +846,9 @@ class _Fold:
         """
         self.admission.tick(len(left) + len(right))
         result = {}
-        for key in left.keys() | right.keys():
+        # A fixed order names the new symbolic maxima the same way in every
+        # process, whatever its string hash seed.
+        for key in sorted(left.keys() | right.keys()):
             a, b = left.get(key, _Value()), right.get(key, _Value())
             invariant = _same_footprint(a, b)
             value = self.combine(a, b, "max", bound=bound and not invariant)
@@ -846,38 +917,69 @@ class _Fold:
                 still occupies storage in the peak.
 
         Returns:
-            ``(costs, peaks, live, classical)``: per-metric work of the node,
-            per-(metric, location) maximum footprint while it runs, and the
-            footprint and classical values it leaves behind.
+            ``(costs, peaks, live, classical, required)``: per-metric work of
+            the node, per-(metric, location) maximum footprint while it runs,
+            the footprint and classical values it leaves behind, and the
+            required width per location.
 
-        MeasurementBatch settings are independent experiments. Their summed
-        depth is an upper bound for running the jobs one after another, not a
-        per-circuit depth, and a peak that reuses space across settings
-        requires a serial schedule. The batch's observation kind decides what
-        it contributes. ``counts`` adds shots, ``pauli_expectation`` and
-        ``probabilities`` add exact evaluations, and ``estimated_observable``
-        leaves shots unknown because the provider chooses them. A known kind
-        proves the other count zero even when repetitions are unknown.
+        Each MeasurementBatch setting starts with fresh wires and classical
+        scope. This says nothing about statistical independence. Summed
+        depth bounds the serial workload, and a peak that reuses space
+        across settings requires a serial schedule. ``counts`` adds shots.
+        ``pauli_expectation``, ``probabilities`` and ``trajectory`` add exact
+        evaluations. ``estimated_observable`` leaves shots unknown because
+        the provider chooses them. A known kind proves the other count
+        zero even when repetitions are unknown.
+
+        The required width of a location is a number L of qubits such
+        that every execution path of the node runs a circuit
+        that holds at least L qubits at that location at once. Peaks are
+        maxima over all paths and settings and may need a serial schedule.
+        L is a lower bound over paths and holds under any schedule,
+        because it describes one circuit. Its rules:
+
+        - The resolved widths of the live registers count at entry and exit,
+          and a block call adds its known extra workspace to them.
+        - Sequence and Parallel take the largest requirement of their
+          children, since every path runs every child. Parallel children
+          need not hold their extra workspace at the same time, so it is
+          not added.
+        - A Branch whose condition is decided at run time takes the
+          smaller requirement of its two arms, and nothing at a location
+          that one arm leaves out.
+        - Repeat passes its body's requirement only for a count that is
+          positive by value or by a parameter's lower bound. AdaptiveLoop
+          may stop before a round, so it passes none.
+        - MeasurementBatch passes the largest requirement of the settings
+          whose repetitions are positive by value or by a parameter's lower
+          bound and whose axes have points.
+
+        No requirement at a location does not mean that the location needs
+        no qubits.
         """
         self.admission.tick(1 + len(bindings) + len(live) + len(classical))
         key = (name, tuple(sorted(bindings.items())), live, classical)
         if key in self.memo:
             return self.memo[key]
+        self.evaluated += 1
         node = self.admission.nodes[name]
         costs = self.zero_costs
         peaks = self.snapshot(live, classical, bindings)
+        required = self.live_required(live)
         if isinstance(node, Sequence):
             for child in node.children:
-                part, child_peaks, live, classical = self.visit(child, bindings, live, classical)
+                part, child_peaks, live, classical, child_required = self.visit(child, bindings, live, classical)
                 costs = self.merge_cost(costs, part)
                 peaks = self.peaks(peaks, child_peaks)
+                required = self.raise_required(required, child_required)
         elif isinstance(node, Parallel):
             workspace = []
             extra_qubits = {}
             for child in node.children:
-                part, child_peaks, _, _ = self.visit(child, bindings, live, classical)
+                part, child_peaks, _, _, child_required = self.visit(child, bindings, live, classical)
                 costs = self.merge_cost(costs, part, parallel=True)
                 peaks = self.peaks(peaks, child_peaks)
+                required = self.raise_required(required, child_required)
                 workspace.extend(self.call_workspace(self.admission.nodes[child]))
                 call = self.admission.nodes[child]
                 extra = self.selected[call.signature].semantics.workspace
@@ -900,7 +1002,8 @@ class _Fold:
             self.defined.update((self.identities[node.signature], *(call.definition.content_id
                                                                     for call in selected.calls)))
             # A composite's children run one after another, so its peak is the
-            # largest of theirs.
+            # largest of theirs. Every child runs at least once (StructuredCall.count >= 1).
+            entry = required
             for definition in tuple(call.definition for call in selected.calls) or (selected,):
                 call_peaks = self.snapshot(live, classical, bindings, self.call_workspace(node, definition))
                 extra = definition.semantics.workspace
@@ -913,6 +1016,9 @@ class _Fold:
                         if metric != "logical_width":
                             value = _unknown("extra workspace clean/dirty role not declared")
                         call_peaks[key_peak] = self.combine(call_peaks.get(key_peak, _Value()), value)
+                    if extra is not None:
+                        width = self.admission.bounded(entry.get(location, 0) + extra)
+                        required = self.raise_required(required, {location: width})
                 peaks = self.peaks(peaks, call_peaks)
         elif isinstance(node, (Measure, Reset)):
             costs = dict(self.zero_costs)
@@ -952,11 +1058,12 @@ class _Fold:
                 else:
                     peaks[("memory", "host")] = _unknown("selected host native workspace is unavailable")
         elif isinstance(node, CoherentRegion):
-            costs, peaks, live, classical = self.visit(node.body, bindings, live, classical)
+            costs, peaks, live, classical, body_required = self.visit(node.body, bindings, live, classical)
+            required = self.raise_required(required, body_required)
         elif isinstance(node, Branch):
             self.unique_conditional = True
-            ca, pa, la, va = self.visit(node.when_true, bindings, live, classical)
-            cb, pb, lb, vb = self.visit(node.when_false, bindings, live, classical)
+            ca, pa, la, va, ra = self.visit(node.when_true, bindings, live, classical)
+            cb, pb, lb, vb, rb = self.visit(node.when_false, bindings, live, classical)
             costs = self.merge_cost(ca, cb, branch=True)
             # Scaling by an exact one keeps every value and attaches the branch
             # assumption to each metric.
@@ -966,12 +1073,18 @@ class _Fold:
             if la != lb:
                 raise ValueError("admitted branch paths disagree on live footprint")
             live, classical = la, self.join_classical(va, vb)
+            # Every path runs one arm, so only the smaller requirement of the two holds on every path.
+            arms = {}
+            for location in ra.keys() & rb.keys():
+                self.admission.tick()
+                arms[location] = min(ra[location], rb[location])
+            required = self.raise_required(required, arms)
         elif isinstance(node, (Repeat, AdaptiveLoop)):
             count = self.scalar(node.count if isinstance(node, Repeat) else node.max_rounds, bindings)
             if isinstance(node, AdaptiveLoop) or isinstance(count, str):
                 self.unique_conditional = True
             if count != 0:
-                part, child_peaks, end_live, end_classical = self.visit(node.body, bindings, live, classical)
+                part, child_peaks, end_live, end_classical, body_required = self.visit(node.body, bindings, live, classical)
                 if isinstance(node, AdaptiveLoop):
                     end_classical = self.define_classical(end_classical, node.policy.outputs)
                     classical = self.join_classical(classical, end_classical)
@@ -991,7 +1104,9 @@ class _Fold:
                     positive = type(count) is int and count > 0 or self.admission.positive_parameter_count(node.count)
                     classical = end_classical if positive else self.join_classical(classical, end_classical)
                     live = end_live
-                    if not positive:
+                    if positive:
+                        required = self.raise_required(required, body_required)
+                    else:
                         child_peaks = {key: self.combine(value, _Value(1), "multiply", bound=True)
                                        for key, value in child_peaks.items()}
                 peaks = self.peaks(peaks, child_peaks)
@@ -1036,7 +1151,7 @@ class _Fold:
                     if terminal:
                         costs["settings"] = self.combine(costs["settings"], _Value(axis_count))
                     continue
-                part, child_peaks, _, _ = self.visit(node.body, point)
+                part, child_peaks, _, _, body_required = self.visit(node.body, point)
                 if node.axes:
                     # Parameter-dependent range sums are not n*f(one selected point).
                     part = {metric: (_unknown("axis-dependent aggregate is outside the supported scalar-law subset")
@@ -1048,6 +1163,10 @@ class _Fold:
                 if not positive_repetitions:
                     child_peaks = {key: self.combine(value, _Value(1), "multiply", bound=True)
                                        for key, value in child_peaks.items()}
+                elif axis_count > 0:
+                    # The resolved widths of the body hold at every axis point, before the
+                    # serial condition below, which concerns reuse across executions.
+                    required = self.raise_required(required, body_required)
                 if not (len(node.settings) == 1 and axis_count == 1 and repetitions == 1):
                     child_peaks = self.batch_peaks(child_peaks, point)
                 scaled = {metric: self.combine(value, factor, "multiply") for metric, value in part.items()}
@@ -1068,11 +1187,8 @@ class _Fold:
                             scaled["shots"] = self.combine(acquisitions,
                                 _unknown("provider-managed sampling cost is unavailable"), "multiply")
                         else:
-                            # A nonempty trajectory folds one exact evaluation of its
-                            # selected body and reports its readout items separately
-                            # (assessment's readout_items). An empty observation
-                            # request has zero acquisitions: it declares no
-                            # experiment.
+                            # A nonempty trajectory uses one exact evaluation.
+                            # An empty observation request declares no experiment.
                             metric = "shots" if node.observation_kind == "counts" else "exact_evaluations"
                             scaled[metric] = acquisitions
                         # The kind excludes the opposite population independently
@@ -1082,12 +1198,16 @@ class _Fold:
         else:
             raise ValueError(f"unsupported resource node: {node.kind}")
         peaks = self.peaks(peaks, self.snapshot(live, classical, bindings))
-        # The memo stores four existing immutable values. Arithmetic, footprint
-        # updates and dictionary construction are counted where they happen, and
-        # storing their references copies no child field again.
-        self.admission.tick(4)
-        result = (costs, peaks, live, frozenset(classical))
-        self.memo[key] = result
+        required = self.raise_required(required, self.live_required(live))
+        # The result holds five existing values that are not changed later.
+        # Arithmetic, footprint updates and dictionary construction are counted
+        # where they happen, and holding their references copies no child field
+        # again. A definition that the traversal visits at most once is never
+        # looked up again, so its result is not kept.
+        self.admission.tick(5)
+        result = (costs, peaks, live, frozenset(classical), required)
+        if name not in self.once:
+            self.memo[key] = result
         return result
 
     def quantity(self, metric, value, *, location=None, population="dynamic workload"):
@@ -1210,7 +1330,7 @@ class _Fold:
         schedule condition as a declared footprint of the catalog.
         """
         bindings = {item.parameter: number(item.value) for item in self.program.bindings}
-        costs, peaks, _, _ = self.visit(self.program.root, bindings)
+        costs, peaks, _, _, required = self.visit(self.program.root, bindings)
         costs = dict(costs)
         costs["expected_operations"] = _unknown("expected cost requires a probability/history model; no model was supplied")
         # Distinct terminal points and dynamic visits are different populations.
@@ -1257,8 +1377,22 @@ class _Fold:
                        population=populations.get(metric, "workload schedule envelope" if metric in DEPTHS and value.interpretation == "upper_bound" else "dynamic workload"))
                       for metric, value in costs.items()]
         footprint = "simultaneous live footprint" if self.catalog is None else _CATALOG_FOOTPRINT
-        quantities += [self.quantity(metric, value, location=location, population=footprint)
-                       for (metric, location), value in sorted(peaks.items())]
+        for (metric, location), value in sorted(peaks.items()):
+            quantities.append(self.quantity(metric, value, location=location, population=footprint))
+            if metric != "logical_width":
+                continue
+            # Each path reaches at least q simultaneous qubits in one circuit (visit).
+            # A dense complex128 vector has 2**q amplitudes of 16 bytes each.
+            # A query catalog can skip all of its templates.
+            q = required.get(location) if self.catalog is None else None
+            if q is None:
+                body = _unknown("no positive circuit width established on every path")
+            else:
+                size = storable_power(16, q)
+                body = (_Value(size, "lower_bound") if size is not None else
+                        _unknown(f"16 * 2**{q} bytes exceeds the integer range of a saved record"))
+            quantities.append(self.quantity("statevector_bytes", body, location=location,
+                              population="one dense complex128 state vector, excluding workspace"))
         if self.catalog is not None:
             work = _unknown(self.catalog)
         else:
@@ -1282,7 +1416,7 @@ class _Fold:
         return WorkloadEstimate(construction_id=self.construction.content_id, context=self.context,
             quantities=quantities, expressions=tuple(self.expr.values()), parameters=self.program.parameters,
             sources=tuple(self.evidence.values()), defined_selections=tuple(sorted(self.defined)),
-            work_units=self.admission.steps, evaluated_contexts=len(self.memo) + len(self.leaves), limits=self.program.limits,
+            work_units=self.admission.steps, evaluated_contexts=self.evaluated + len(self.leaves), limits=self.program.limits,
             assumptions=self.program.premises + self.readiness.blockers + ("serial schedule of the Program order; no physical QEC/routing/factory projection",)
             + (() if self.catalog is None else (self.catalog,)))
 

@@ -139,7 +139,7 @@ from nwqlib._numerics import stable_complex_sum, _occupation_bits
 from nwqlib.operators._pauli import apply_terms, combine_terms
 from nwqlib.operators import FactorizedOperatorProduct, fermion_table
 from nwqlib.operators.access import _check_bytes, _check_products
-from nwqlib.operators._fermion import mapping_requirements, _check
+from nwqlib.operators._fermion import mapping_requirements
 from nwqlib.core.records import InputRef, Source
 
 if TYPE_CHECKING:
@@ -370,10 +370,12 @@ def enumerate_spin_adapted_gsd_pool(n_spatial_orbitals: int) -> tuple[FermionicG
     Returns:
         The generators in pool-index order.
     """
+    return _spin_adapted_pool(n_spatial_orbitals, _Pool())
 
+
+def _spin_adapted_pool(n_spatial_orbitals, generators):
     n_spatial_orbitals = integer(n_spatial_orbitals, "n_spatial_orbitals", 1)
     num_qubits = 2 * n_spatial_orbitals
-    generators: list[FermionicGenerator] = []
 
     for p in range(n_spatial_orbitals):
         for q in range(p, n_spatial_orbitals):
@@ -381,6 +383,7 @@ def enumerate_spin_adapted_gsd_pool(n_spatial_orbitals: int) -> tuple[FermionicG
             if terms:
                 generators.append(
                     _generator(
+                        pool=generators,
                         family="single",
                         spatial_indices=(p, q),
                         pool_index=len(generators),
@@ -407,6 +410,7 @@ def enumerate_spin_adapted_gsd_pool(n_spatial_orbitals: int) -> tuple[FermionicG
                         if terms:
                             generators.append(
                                 _generator(
+                                    pool=generators,
                                     family=family,
                                     spatial_indices=(p, q, r, s),
                                     pool_index=len(generators),
@@ -442,10 +446,12 @@ def enumerate_uccsd_sd_pool(reference_occupations) -> tuple[FermionicGenerator, 
         ValueError: If `reference_occupations` is empty or contains a value
             other than 0 or 1.
     """
+    return _uccsd_pool(reference_occupations, _Pool())
 
+
+def _uccsd_pool(reference_occupations, generators):
     bits, occupied, virtual = _occupation_sets(reference_occupations)
     num_qubits = len(bits)
-    generators: list[FermionicGenerator] = []
 
     for i in occupied:
         for a in virtual:
@@ -453,6 +459,7 @@ def enumerate_uccsd_sd_pool(reference_occupations) -> tuple[FermionicGenerator, 
                 continue
             generators.append(
                 _generator(
+                    pool=generators,
                     family="uccsd_single",
                     spatial_indices=(i // 2, a // 2),
                     spin_orbital_indices=(i, a),
@@ -470,6 +477,7 @@ def enumerate_uccsd_sd_pool(reference_occupations) -> tuple[FermionicGenerator, 
                         continue
                     generators.append(
                         _generator(
+                            pool=generators,
                             family="uccsd_double",
                             spatial_indices=(i // 2, j // 2, a // 2, b // 2),
                             spin_orbital_indices=(i, j, a, b),
@@ -513,10 +521,10 @@ def enumerate_qeb_sd_pool(reference_occupations) -> tuple[FermionicGenerator, ..
         ValueError: If `reference_occupations` is empty or contains a value
             other than 0 or 1.
     """
+    return _qeb_pool(reference_occupations, _Pool())
 
-    bits, occupied, virtual = _occupation_sets(reference_occupations)
-    num_qubits = len(bits)
-    generators: list[FermionicGenerator] = []
+
+def _qubit_singles(occupied, virtual, num_qubits, generators, family):
 
     for i in occupied:
         for a in virtual:
@@ -524,15 +532,20 @@ def enumerate_qeb_sd_pool(reference_occupations) -> tuple[FermionicGenerator, ..
                 continue
             generators.append(
                 _pauli_generator(
-                    family="qeb_single",
+                    family=family,
                     spatial_indices=(i // 2, a // 2),
                     spin_orbital_indices=(i, a),
                     pool_index=len(generators),
                     num_qubits=num_qubits,
-                    pauli=_qubit_single_excitation_generator(a, i, num_qubits=num_qubits),
+                    pauli=_qubit_single_excitation_generator(a, i, num_qubits=num_qubits, pool=generators),
                 )
             )
 
+
+def _qeb_pool(reference_occupations, generators):
+    bits, occupied, virtual = _occupation_sets(reference_occupations)
+    num_qubits = len(bits)
+    _qubit_singles(occupied, virtual, num_qubits, generators, "qeb_single")
     for i_position, i in enumerate(occupied):
         for j in occupied[i_position + 1 :]:
             for a_position, a in enumerate(virtual):
@@ -547,7 +560,7 @@ def enumerate_qeb_sd_pool(reference_occupations) -> tuple[FermionicGenerator, ..
                             pool_index=len(generators),
                             num_qubits=num_qubits,
                             pauli=_qubit_double_excitation_generator(
-                                a, b, i, j, num_qubits=num_qubits
+                                a, b, i, j, num_qubits=num_qubits, pool=generators
                             ),
                         )
                     )
@@ -584,24 +597,13 @@ def enumerate_ceo_ovp_pool(reference_occupations) -> tuple[FermionicGenerator, .
         ValueError: If `reference_occupations` is empty or contains a value
             other than 0 or 1.
     """
+    return _ceo_pool(reference_occupations, _Pool())
 
+
+def _ceo_pool(reference_occupations, generators):
     bits, occupied, virtual = _occupation_sets(reference_occupations)
     num_qubits = len(bits)
-    generators: list[FermionicGenerator] = []
-
-    for single in enumerate_qeb_sd_pool(bits):
-        if single.family != "qeb_single":
-            continue
-        generators.append(
-            _pauli_generator(
-                family="ceo_ovp_single",
-                spatial_indices=single.spatial_indices,
-                spin_orbital_indices=single.spin_orbital_indices,
-                pool_index=len(generators),
-                num_qubits=num_qubits,
-                pauli=single.pauli_terms,
-            )
-        )
+    _qubit_singles(occupied, virtual, num_qubits, generators, "ceo_ovp_single")
 
     occupied_by_spin = {
         spin: tuple(mode for mode in occupied if mode % 2 == spin) for spin in (0, 1)
@@ -617,14 +619,14 @@ def enumerate_ceo_ovp_pool(reference_occupations) -> tuple[FermionicGenerator, .
                         virt_beta,
                         occ_alpha,
                         occ_beta,
-                        num_qubits=num_qubits,
+                        num_qubits=num_qubits, pool=generators,
                     )
                     crossed = _qubit_double_excitation_generator(
                         occ_alpha,
                         virt_beta,
                         virt_alpha,
                         occ_beta,
-                        num_qubits=num_qubits,
+                        num_qubits=num_qubits, pool=generators,
                     )
                     for family, sign in (("ceo_ovp_plus", 1.0), ("ceo_ovp_minus", -1.0)):
                         # The crossed excitation (virt_alpha, occ_beta) -> (occ_alpha, virt_beta)
@@ -649,7 +651,7 @@ def enumerate_ceo_ovp_pool(reference_occupations) -> tuple[FermionicGenerator, .
                 for virt_pos, virt_a in enumerate(virtual_by_spin[spin]):
                     for virt_b in virtual_by_spin[spin][virt_pos + 1 :]:
                         modes = tuple(sorted((occ_a, occ_b, virt_a, virt_b)))
-                        qes = _same_spin_qubit_excitations(modes, num_qubits=num_qubits)
+                        qes = _same_spin_qubit_excitations(modes, num_qubits=num_qubits, pool=generators)
                         for left_pos, left in enumerate(qes):
                             for right in qes[left_pos + 1 :]:
                                 for family, sign in (
@@ -687,31 +689,34 @@ def _occupation_sets(
     return bits, occupied, virtual
 
 
-def _reference_pool_size(family, reference_occupations) -> int:
-    """Return how many members a reference-dependent pool has, without building any.
+class _Pool(list):
+    """Accumulate actual ladder mappings and the generator records they produce.
 
-    ``family`` is ``uccsd_sd``, ``qeb_sd`` or ``ceo_ovp``. Let ``o_s`` and
-    ``v_s`` count the occupied and virtual spin orbitals of spin ``s``, where
-    even modes are up and odd modes down. Every family has the
-    ``o_up v_up + o_dn v_dn`` same-spin singles. The UCCSD and QEB
-    enumerators emit one double per same-spin quadruple,
-    ``C(o_s, 2) C(v_s, 2)`` for each spin, and one per opposite-spin
-    quadruple, ``o_up o_dn v_up v_dn``. The CEO enumerator emits a plus and a
-    minus member per opposite-spin quadruple and six per same-spin quadruple,
-    the sums and differences of the three pairs of its three qubit
-    excitations.
+    The logical storage counts q+64 bytes per Pauli row, 48 per ladder
+    string plus 48 per operator, and 64 plus the family name and 16 per
+    orbital index for identification. During a mapping the preceding
+    members and the current mapping arrays coexist. Normal ordering and
+    combining Pauli rows are outside the mapping work count.
     """
-    _, occupied, virtual = _occupation_sets(reference_occupations)
-    o = tuple(sum(1 for mode in occupied if mode % 2 == spin) for spin in (0, 1))
-    v = tuple(sum(1 for mode in virtual if mode % 2 == spin) for spin in (0, 1))
-    singles = o[0] * v[0] + o[1] * v[1]
-    same_spin = sum(o[s] * (o[s] - 1) // 2 * (v[s] * (v[s] - 1) // 2) for s in (0, 1))
-    opposite_spin = o[0] * o[1] * v[0] * v[1]
-    if family == "ceo_ovp":
-        return singles + 2 * opposite_spin + 6 * same_spin
-    if family in ("uccsd_sd", "qeb_sd"):
-        return singles + opposite_spin + same_spin
-    raise ValueError("unknown reference-dependent ADAPT pool")
+
+    def __init__(self, max_bytes=None, max_products=None):
+        super().__init__()
+        self.max_bytes = max_bytes
+        self.max_products = max_products
+        self.held = self.work = 0
+
+    def check_mapping(self, size, work):
+        _check_bytes(self.held + size, self.max_bytes, "ADAPT pool and ladder mapping")
+        self.work += work
+        _check_products(self.work, self.max_products)
+
+    def append(self, member):
+        indices = len(member.spatial_indices) + len(member.spin_orbital_indices or ())
+        self.held += (64 + len(member.family) + 16 * indices
+                      + (member.num_qubits + 64) * len(member.pauli_terms)
+                      + sum(48 * (1 + len(ops)) for _, ops in member.fermion_terms))
+        _check_bytes(self.held, self.max_bytes, "ADAPT pool")
+        super().append(member)
 
 
 def _pauli_generator(
@@ -745,7 +750,7 @@ def _pauli_generator(
 
 
 def _qubit_single_excitation_generator(
-    create: int, annihilate: int, *, num_qubits: int
+    create: int, annihilate: int, *, num_qubits: int, pool
 ) -> tuple[tuple[str, complex], ...]:
     """Pauli sum of ``Q_create^dagger Q_annihilate - h.c.``, Yordanov et al., arXiv:2011.10540v2, Eq. (17)."""
     return _ladder_expansion_terms(
@@ -753,7 +758,7 @@ def _qubit_single_excitation_generator(
             (1.0, ((create, 1), (annihilate, 0))),
             (-1.0, ((annihilate, 1), (create, 0))),
         ),
-        num_qubits, mapping="z_free",
+        num_qubits, mapping="z_free", pool=pool,
     )
 
 
@@ -763,7 +768,7 @@ def _qubit_double_excitation_generator(
     annihilate_a: int,
     annihilate_b: int,
     *,
-    num_qubits: int,
+    num_qubits: int, pool,
 ) -> tuple[tuple[str, complex], ...]:
     """Pauli sum of the double qubit excitation ``T_ijkl`` of Yordanov et al., arXiv:2011.10540v2, Eq. (18).
 
@@ -775,14 +780,14 @@ def _qubit_double_excitation_generator(
             (1.0, ((create_a, 1), (create_b, 1), (annihilate_a, 0), (annihilate_b, 0))),
             (-1.0, ((annihilate_a, 1), (annihilate_b, 1), (create_a, 0), (create_b, 0))),
         ),
-        num_qubits, mapping="z_free",
+        num_qubits, mapping="z_free", pool=pool,
     )
 
 
 def _same_spin_qubit_excitations(
     modes: tuple[int, int, int, int],
     *,
-    num_qubits: int,
+    num_qubits: int, pool,
 ) -> tuple[tuple[tuple[str, complex], ...], ...]:
     """Return the three qubit double excitations among four same-spin modes.
 
@@ -794,13 +799,13 @@ def _same_spin_qubit_excitations(
     """
     a, b, c, d = modes
     return (
-        _qubit_double_excitation_generator(c, d, a, b, num_qubits=num_qubits),
-        _qubit_double_excitation_generator(b, d, a, c, num_qubits=num_qubits),
-        _qubit_double_excitation_generator(b, c, a, d, num_qubits=num_qubits),
+        _qubit_double_excitation_generator(c, d, a, b, num_qubits=num_qubits, pool=pool),
+        _qubit_double_excitation_generator(b, d, a, c, num_qubits=num_qubits, pool=pool),
+        _qubit_double_excitation_generator(b, c, a, d, num_qubits=num_qubits, pool=pool),
     )
 
 
-def _native_ladder_sum(terms, num_qubits, *, mapping, max_bytes=None, labels=False):
+def _native_ladder_sum(terms, num_qubits, *, mapping, max_bytes=None, labels=False, pool=None):
     """Map ordered ladder terms to a Pauli ``OperatorInput`` with equal labels summed.
 
     ``mapping`` is ``jw`` (Jordan-Wigner, Eq. (E8)) or ``z_free`` (qubit
@@ -808,21 +813,25 @@ def _native_ladder_sum(terms, num_qubits, *, mapping, max_bytes=None, labels=Fal
     ``mapping_requirements`` is checked before the first product. Returns the
     operator.
     """
+    if pool is not None:
+        max_bytes = pool.max_bytes
     table = fermion_table(terms, num_modes=num_qubits, max_bytes=max_bytes)
     lengths = (int(table.offsets[i+1])-int(table.offsets[i]) for i in range(len(table)))
-    _check(max_bytes, mapping_requirements(lengths, num_modes=num_qubits, max_bytes=max_bytes, labels=labels))
+    law = mapping_requirements(lengths, num_modes=num_qubits, max_bytes=max_bytes, labels=labels)
+    if pool is not None:
+        pool.check_mapping(law[1], law[2])
     return table.to_pauli(mapping=mapping, max_bytes=max_bytes)
 
 
 def _ladder_expansion_terms(terms, num_qubits, *, mapping, coefficient_cutoff=GENERATOR_COEFFICIENT_CUTOFF,
-                            max_bytes=None):
+                            max_bytes=None, pool=None):
     """Return the ``(label, coefficient)`` Pauli terms of ordered ladder terms.
 
     All contributions to a label are summed before the absolute
     ``coefficient_cutoff`` is applied to the sum. ``_fermion_terms_to_pauli``
     adds the conversion to a Qiskit ``SparsePauliOp``.
     """
-    native = _native_ladder_sum(terms, num_qubits, mapping=mapping, max_bytes=max_bytes, labels=True)
+    native = _native_ladder_sum(terms, num_qubits, mapping=mapping, max_bytes=max_bytes, labels=True, pool=pool)
     labels = native.pauli_terms().labels(max_bytes=max_bytes)
     return tuple((label, value) for label, value in labels
                  if hypot(value.real, value.imag) > coefficient_cutoff)
@@ -1109,6 +1118,7 @@ def _generator(
     num_qubits: int,
     base_terms: Iterable[tuple[complex, NormalTerm]],
     spin_orbital_indices: tuple[int, ...] | None = None,
+    pool=None,
 ) -> FermionicGenerator:
     """Build one pool member ``A`` from the base operator ``B`` of a fermionic family.
 
@@ -1121,7 +1131,7 @@ def _generator(
     """
     normal_terms = _normalized_anti_hermitian_terms(base_terms)
     pauli = _ladder_expansion_terms(tuple((coefficient, ops) for ops, coefficient in normal_terms.items()),
-                                   num_qubits, mapping="jw")
+                                   num_qubits, mapping="jw", pool=pool)
     return FermionicGenerator(
         family=family,
         spatial_indices=spatial_indices,

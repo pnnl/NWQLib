@@ -69,7 +69,7 @@ class CountsSources:
         encoded = encode(fields, None if limit is None else limit // 3)
         return "sha256:" + sha256(encoded.encode("utf-8")).hexdigest()
 
-    def _preparation(self, prepared_id):
+    def _preparation(self, prepared_id, *, receipt=None):
         """Return the cached CountsSource that one preparation record determines.
 
         A fixed-seed record yields a stream identifier (seed, backend
@@ -84,7 +84,11 @@ class CountsSources:
         """
         cached = self.preparations.get(prepared_id)
         if cached is None:
-            receipt = self.receipt_for(prepared_id)
+            # A preparation joins this index only when its submission
+            # commits. Until then the caller supplies the record.
+            supplied = receipt is not None
+            if not supplied:
+                receipt = self.receipt_for(prepared_id)
             if receipt is not None and (type(receipt) is not PreparedArtifact or receipt.observation.kind != "counts"):
                 raise ValueError("counts source requires its actual counts preparation receipt")
             if receipt is None or receipt.counts_sampling.kind != "fixed_seed":
@@ -101,18 +105,20 @@ class CountsSources:
                     receipt.native_quantum_layout, receipt.native_classical_layout,
                     receipt.quantum_layout, receipt.classical_layout))
                 cached = CountsSource(identity, stream, "fixed_seed")
-            self.preparations[prepared_id] = cached
+            if not supplied:
+                self.preparations[prepared_id] = cached
         return cached
 
-    def admit_preparation(self, prepared_id, *, provider=None):
-        """Reject likelihood input already known to be unusable before a new submission."""
-        source = self._preparation(prepared_id)
+    def admit_preparation(self, receipt, *, provider=None):
+        """Check a prospective receipt and return its source without reserving the stream."""
+        source = self._preparation(receipt.content_id, receipt=receipt)
         if not source.identified:
             raise ValueError("count likelihood updates require an identified preparation")
         if source.kind == "unknown" and provider not in _CLOUD_PROVIDERS:
             raise ValueError("independent count likelihoods require known sampling preparation semantics")
         if source.kind == "fixed_seed" and (source.identity in self.counted or source.stream in self.streams):
             raise ValueError("one fixed sampling stream cannot supply another independent likelihood population")
+        return source
 
     def reserve_preparation(self, prepared_id):
         """Keep a saved fixed stream, including unused or uncertain attempts.

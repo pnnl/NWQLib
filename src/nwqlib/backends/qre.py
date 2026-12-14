@@ -194,6 +194,11 @@ def _estimated_counts(workload):
     its ``settings``, ``shots`` plus ``exact_evaluations`` and
     ``adaptive_rounds`` are exact and equal (0, 0, 0), a construction without
     a terminal measurement batch, or (1, 1, 0), one setting run once.
+
+    Only these Program counts decide it. The Plan's ``measurements`` that
+    ``nwqlib.estimate(plan)`` keeps beside them are not read: a direct readout
+    outside any batch, exact or with 100 shots, still describes one execution
+    of the same circuit, and its shots are no physical cost of that circuit.
     """
     if workload.context.basis != "clifford_t":
         raise ValueError("physical projection of a resource estimate requires counts in the clifford_t basis")

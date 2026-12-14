@@ -7,6 +7,7 @@ the selection and projection code.
 import subprocess
 import sys
 from itertools import combinations
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -15,8 +16,9 @@ from qiskit import QuantumCircuit
 import nwqlib
 from nwqlib import ActiveSpaceProblem, compare, estimate, load_result, solve
 from nwqlib.algorithms import ADAPT, QCELS, QFD, ApplicabilityError, Lanczos, QSCI, ResourceLimitError
-from nwqlib.algorithms.qsci import (CountStratum, LogicalPreparation, SpinStrings, occupation_counts,
+from nwqlib.algorithms.qsci import (CountStratum, LogicalPreparation, QSCIResult, SpinStrings, occupation_counts,
                                     quartet_preparations, run_counts)
+from nwqlib.core.analysis import Result
 from nwqlib.algorithms.qsci.integrals import read_uhf_fcidump, uhf_rows
 from nwqlib.algorithms.qsci.kernels import action_bytes, reference_projection_bytes
 from nwqlib.algorithms.qsci.quartets import circuit_of
@@ -166,6 +168,79 @@ print(repr(result.eigenvalue), len(result.acquisition.strata), result.acquisitio
     assert out.split() == [repr(live.eigenvalue), "2", "64", str(live.dimension), "64"]
 
 
+class _Energy(Result):
+    """A Result class of a Method author's own, which subclasses only the public Result."""
+
+    eigenvalue: float
+
+
+class _EnergyQSCI(QSCI):
+    """A QSCI subclass that returns only the eigenvalue, in the Result class above."""
+
+    result_type: ClassVar[type] = _Energy
+
+    def analyze(self, plan, data, *, settings):
+        found = super().analyze(plan, data, settings=settings)
+        return _Energy(**{name: getattr(found, name) for name in _Energy.model_fields})
+
+
+class _Study(QSCIResult):
+    """A QSCIResult with a label of the author's own."""
+
+    label: str = "near"
+
+
+class _StudyQSCI(QSCI):
+    """A QSCI subclass that copies the public fields of its Result into the labeled class above."""
+
+    result_type: ClassVar[type] = _Study
+
+    def analyze(self, plan, data, *, settings):
+        found = super().analyze(plan, data, settings=settings)
+        return _Study(**{name: getattr(found, name) for name in QSCIResult.model_fields})
+
+
+@pytest.mark.parametrize("method_type", [_EnergyQSCI, _StudyQSCI])
+def test_a_result_class_of_the_authors_own_comes_from_one_analysis_of_the_measured_counts(method_type, tmp_path,
+                                                                                         monkeypatch):
+    """A subclass's own Result is published, reopened and, when it keeps the arrays, printed, saved and reanalyzed.
+
+    The two preparations of the two-site Hubbard model above return all four determinants of the sector, so the
+    eigenvalue is the closed form EXACT (1e-12 covers the 4x4 eigensolve). The Run records the reduction of the
+    counts before the subclass's analyze runs once, so neither the Run nor the publication reads a field that
+    the subclass's Result does not have. Reopening the Run measures nothing again.
+    """
+    analyses = []
+
+    def counted(self, plan, data, *, settings, analyze=QSCI.analyze):
+        analyses.append(type(self))
+        return analyze(self, plan, data, settings=settings)
+
+    monkeypatch.setattr(QSCI, "analyze", counted)
+    library = ingest_occupation((1, 0, 1, 0), num_qubits=4)
+    caller = QuantumCircuit(4)  # modes 1 and 2, or modes 1 and 3, with probability 1/2 each
+    caller.x(1)
+    caller.h(2)
+    caller.cx(2, 3)
+    caller.x(3)
+    method = method_type.from_preparations((library, caller), reference=(0, 2), caps=(1, 2, 4))
+    plan = nwqlib.plan(_hubbard(), method=method, shots=64, seed=11)
+    with Run(plan, directory=tmp_path / "run", progress=False) as run:
+        result = run.wait()
+    assert type(result) is method_type.result_type and analyses == [method_type]
+    assert result.eigenvalue == pytest.approx(EXACT, abs=1e-12)
+    with nwqlib.load_run(tmp_path / "run", method=method_type, progress=False) as reopened:
+        assert type(reopened.result) is method_type.result_type
+        assert reopened.result.eigenvalue == result.eigenvalue and len(reopened.trace.events) == 2
+    if method_type is _StudyQSCI:
+        assert result.label == "near" and str(result)
+        assert result.determinants == [5, 6, 9, 10] and np.linalg.norm(result.coefficients) == pytest.approx(1)
+        loaded = load_result(result.save(tmp_path / "result"), method=method_type)
+        assert type(loaded) is _Study and loaded.determinants == result.determinants
+        assert np.array_equal(loaded.coefficients, result.coefficients)
+        assert loaded.analyze().eigenvalue == result.eigenvalue
+
+
 def test_counts_collected_out_of_plan_order_export_in_plan_order_with_their_own_acquisitions(tmp_path):
     # Setting 0 prepares |a0 b0> (label 5) and setting 1 |a1 b0> (label 6). Both are submitted, collected in
     # reverse order, and the Run is closed and reopened.
@@ -176,6 +251,9 @@ def test_counts_collected_out_of_plan_order_export_in_plan_order_with_their_own_
     with Run(plan, directory=tmp_path / "run", progress=False) as run:
         chunks = [submit_experiment(prepare_experiment(plan.resolve(e.name), run=run), run=run)
                   for e in plan.experiments]
+        with pytest.raises(ValueError, match="primary=True") as incomplete:
+            run_counts(run)
+        assert all(chunk.attempt in str(incomplete.value) for chunk in chunks)
         for chunk in reversed(chunks):
             run.collect(chunk)
     with nwqlib.load_run(tmp_path / "run", progress=False) as run:
@@ -378,14 +456,17 @@ def test_spin_partners_follow_the_operator_and_not_the_order_its_strings_are_wri
         check = QSCI(reference=(0, 2), caps=(2,)).analyze_counts(_hubbard(extra=site, beta_modes=beta_modes),
                                                                  acquisition=_counts()).spin_partners
         assert (check.skew, check.realized) == (skew, realized)
-    # An alpha-only term d n_0 changes one coefficient by d in either spelling, d n_0 or d (1 - a_0 a+_0). At the
-    # allowance of 1e-9 hartree partners are added, one ulp above it they are not, and without the value of one
-    # hartree an explicit request is refused.
-    for d, realized in ((1e-9, "on"), (np.nextafter(1e-9, 1.0), "off")):
+    # An alpha-only term d n_0 changes one coefficient by d in either spelling, d n_0 or d (1 - a_0 a+_0). One ulp
+    # below and at the allowance of 1e-9 hartree partners are added, one ulp above it they are not and an explicit
+    # request is refused, and without the value of one hartree an explicit request is refused.
+    for d, realized in ((np.nextafter(1e-9, 0.0), "on"), (1e-9, "on"), (np.nextafter(1e-9, 1.0), "off")):
         for extra in ([(d, ((0, 1), (0, 0)))], [(d, ()), (-d, ((0, 0), (0, 1)))]):
             check = QSCI(reference=(0, 2), caps=(2,)).analyze_counts(_hubbard(extra=extra),
                                                                      acquisition=_counts()).spin_partners
             assert (check.skew, check.tolerance, check.realized) == (d, 1e-9, realized)
+            if realized == "off":
+                with pytest.raises(ApplicabilityError, match="above 1e-09"):
+                    measured.revise(spin_partners="on").analyze_counts(_hubbard(extra=extra), acquisition=_counts())
             with pytest.raises(ApplicabilityError, match="hartree_in_unit"):
                 measured.revise(spin_partners="on").analyze_counts(
                     _hubbard(extra=extra, unit=None), acquisition=_counts())
@@ -769,6 +850,49 @@ def test_the_counts_of_a_run_whose_analysis_failed_after_the_shots_are_reanalyze
     again = method.analyze_counts(problem, acquisition=counts)
     assert again.dimension >= 29 and sum(event.shots for event in again.data.trace.events) == 0
     assert np.array_equal(again.acquisition.outcomes(0)[1], counts.outcomes(0)[1])
+
+
+def test_each_chosen_table_of_a_setting_measured_twice_names_its_own_counts_and_analysis(tmp_path):
+    """The counts are exported once the first table is chosen, then again after choosing a second table.
+
+    Each export is named by the Run and the attempt chosen for each setting,
+    so the two analyses have different Plans even though the Run, Method and
+    seed are the same, and each Result belongs to its own Plan only.
+    """
+    problem = _hubbard()
+    state = QuantumCircuit(4)  # mostly |a0 b0>, with a small weight on other determinants
+    state.ry(0.28, 1)
+    state.cx(1, 0)
+    state.x(0)
+    state.cry(1.57, 1, 3)
+    state.cx(3, 2)
+    state.x(2)
+    method = QSCI.from_preparations((state,), reference=(0, 2), caps=(1, 2, 3), spin_partners="off",
+                                    candidates="measured", solver="nested")
+    plan = nwqlib.plan(problem, method=method, shots=64, seed=2026)
+    point = plan.resolve(plan.experiments[0].name)
+    with Run(plan, directory=tmp_path / "run", progress=False) as run:
+        first_table = submit_experiment(prepare_experiment(point, run=run), run=run)
+        run.collect(first_table)
+        first = run_counts(run)
+        assert run_counts(run).reference == first.reference
+        second_table = submit_experiment(prepare_experiment(point, run=run), run=run)
+        with pytest.raises(ValueError, match="primary=True"):
+            run_counts(run)
+        run.collect(second_table, primary=True)
+        second = run_counts(run)
+        final = run.wait()
+        assert run.trace.jobs == 2
+    assert [dict(c.strata[0].provenance)["attempt"] for c in (first, second)] == [first_table.attempt,
+                                                                                    second_table.attempt]
+    assert first.reference != second.reference == final.acquisition.reference
+    analyses = [method.analyze_counts(problem, acquisition=counts) for counts in (first, second)]
+    assert analyses[0].plan.content_id != analyses[1].plan.content_id
+    for result, other in (analyses, analyses[::-1]):
+        with pytest.raises(ValueError, match="Plan"):
+            result.validate_plan(other.plan)
+    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
+        assert run_counts(run).reference == second.reference
 
 
 def test_compare_keeps_supplied_preparations_for_complex_hopping():

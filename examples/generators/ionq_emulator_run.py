@@ -13,7 +13,7 @@
 # >
 # > - Section 1: the order of the qubits in a count, and what the noise-model simulator is
 # > - Section 2: your IonQ API key
-# > - Section 3: run the same Plan on the simulator, or reopen your saved Result
+# > - Sections 3 and 4: run your Plan, reopen the Result or add 64 shots
 
 # %%
 import nwqlib
@@ -176,3 +176,24 @@ if ACTION == "reopen" or (ACTION == "run" and live is not None):
           f"from the counts {energy(live_counts, coefficients=my_terms):+.4f}, exact {my_exact:+.4f}")
 elif ACTION is None:
     print("Live mode is off. Nothing was submitted and no key was read.")
+
+# %% [markdown]
+# ## 4. Add 64 shots on the IonQ simulator
+#
+# After Section 3 finishes with `ACTION = "run"`, set `ADD_SHOTS` to `True` here to submit one more circuit to the simulator. The first 64 shots used the original budget. Raising the totals to two circuits and 128 shots allows one more measurement in that Run.
+#
+# `measure_extra` returns the second count table. The [additional analysis](../docs/run_archives.md#additional-measurements) uses both tables and leaves the Result saved in Section 3 unchanged. An extra measurement can give the same energy, especially for this computational basis state.
+
+# %%
+ADD_SHOTS = False
+if ADD_SHOTS and ACTION == "run" and live is not None:
+    with nwqlib.load_run(RUN_DIR, backend=backend, progress=False) as run:
+        original = run.wait()
+        source, = original.data.observations.chunks
+        run.extend_limits(max_total_circuits=2, max_total_shots=128)
+        extra = run.measure_extra(source)
+        combined = run.analyze(additional=[extra])
+    print(f"IonQ, original {source.returned_shots} shots: E = {original.value:+.4f}")
+    print(f"IonQ, combined {source.returned_shots + extra.returned_shots} shots: E = {combined.value:+.4f}")
+else:
+    print("No additional measurement requested.")

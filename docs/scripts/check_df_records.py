@@ -1,4 +1,4 @@
-"""Fresh-process supplied-DF conversion/FixedGCIM scan import-attempt audit."""
+"""Check supplied DF conversion and FixedGCIM estimates without chemistry packages or SDKs."""
 
 import argparse
 
@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 
-def supplied_df_scan():
-    """Convert supplied two-orbital factors, plan FixedGCIM and scan it with the conversion cost.
+def supplied_df():
+    """Convert supplied two-orbital factors and plan FixedGCIM.
 
     The factors satisfy V=((3,-4),(4,3))/5, w=(1,2), T=-B^2/2 and E0=3. The occupation
     column |0011> has Rayleigh quotient 3556/625 Ha, a trial energy rather than a ground claim.
@@ -26,7 +26,6 @@ def supplied_df_scan():
     from nwqlib.operators import ingest_df
     from nwqlib.problems.inputs import ingest_occupation
     from nwqlib.resources import ResourceContext
-    from nwqlib.search import Candidate, Objective
 
     energy = Unit(symbol="Ha", dimension="energy")
     source = InputRef(
@@ -56,19 +55,10 @@ def supplied_df_scan():
     )
     occupation = ingest_occupation((1, 1, 0, 0), num_qubits=4)
     selected = nwqlib.plan(problem, method=FixedGCIM(basis=(occupation,)), seed=7)
-    # Ranking includes the actual conversion occurrence as prior work.
-    searched = nwqlib.scan(
-        (Candidate(selected, prior_work=(converted.work_fact,)),),
-        objectives=(Objective(kind="logical_width"),),
-        context=ResourceContext(batch_schedule="serial"),
-    )
-    return converted, searched, searched.comparison.rows[0].estimate
+    return converted, selected, nwqlib.estimate(selected, context=ResourceContext(batch_schedule="serial"))
 
 
 def main(argv=None):
-    """Exercise finite supplied-factor conversion and scan while blocking chemistry and SDK
-    dependencies.
-    """
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--poison", action="store_true", help="inject a forbidden import; this audit must fail")
     args = parser.parse_args(argv)
@@ -124,20 +114,15 @@ def main(argv=None):
         except ImportError:
             pass
     from nwqlib.operators import DFConversionReceipt
-    from nwqlib.search import SearchSelection
 
-    converted, searched, resources = supplied_df_scan()
+    converted, selected, resources = supplied_df()
     receipt = DFConversionReceipt.model_validate_json(converted.receipt.model_dump_json())
     assert receipt.output == converted.operator.manifest
-    selection = SearchSelection.model_validate_json(searched.selection.model_dump_json())
-    selection.validate_comparison(searched.comparison)
-    assert selection.prior_work[0][0].evidence.artifact == receipt.content_id
-    assert resources.construction_id == searched.select(0).plan.construction.content_id
+    assert converted.work_fact.evidence.artifact == receipt.content_id
+    assert resources.construction_id == selected.construction.content_id
     loaded = [name for name in sys.modules if forbidden(name)]
     assert not (attempts or loaded), f"DF isolation violation: attempts={attempts}, loaded={loaded}"
-    print(
-        "Supplied DF conversion, receipt, FixedGCIM resources/scan passed; attempts=[], loaded=[]"
-    )
+    print("Supplied DF conversion and FixedGCIM estimate passed without SDK imports.")
 
 
 if __name__ == "__main__":

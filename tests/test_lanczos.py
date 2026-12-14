@@ -189,6 +189,81 @@ def test_shared_moment_covariance_and_rank_policy():
     assert values[0] == pytest.approx(3e307, rel=2e-15, abs=0) and values[1] == -np.inf
 
 
+def test_two_stage_allocation_spends_exactly_its_budget_beyond_binary64():
+    from nwqlib.algorithms.lanczos.method import SensitivitySampling, sensitivity_split
+
+    # Expected values are exact integer arithmetic: the minimum 2 per setting,
+    # then divmod of the rest with the leftover to the largest remainders.
+    assert numerical._allocate(280, np.ones(3)).tolist() == [94, 93, 93]
+    quotient, leftover = divmod(2**56 - 6, 3)
+    assert leftover == 1
+    assert numerical._allocate(2**56, np.ones(3)).tolist() == [
+        quotient + 3, quotient + 2, quotient + 2,
+    ] == [24019198012642646, 24019198012642645, 24019198012642645]
+    # Both stages of B = 2**57, f = 1/2 over three settings, with every pilot
+    # shot returned: the stage totals add up to B.
+    pilot, main = sensitivity_split(SensitivitySampling(total_shots=2**57, pilot_fraction=0.5), 3)
+    assert (pilot, main) == (2**56, 2**56)
+    pilot_shots = numerical._allocate(pilot, np.ones(3))
+    allocation, _, binding = numerical._apply_pilot_floor(
+        numerical._allocate(main, np.ones(3)), pilot_shots
+    )
+    assert sum(map(int, pilot_shots)) + sum(map(int, allocation)) == 2**57 and binding == 0
+    # One setting: 2**54 + 9 shots split into a pilot 2**53 + 4 and a main 2**53 + 5.
+    assert numerical._allocate(2**53 + 5, np.ones(1)).tolist() == [2**53 + 5]
+    assert numerical._allocate(2**63, np.ones(2)).tolist() == [2**62, 2**62]
+    # Integer weights 2**60 and 2**60 + 1 round to the same binary64 value, whose
+    # equal shares would give the leftover shot to the first. Exactly, 3 shots
+    # leave remainders 2**60 - 1 and 2**60 + 2 over 2**61 + 1, so it goes to the second.
+    assert numerical._allocate(3, np.array([2**60, 2**60 + 1]), minimum=0).tolist() == [1, 2]
+
+    # The pilot floor F = min(max(2, r), C) with C = 2 + (U - 2)//2 for the uniform main share U
+    # (numerical._apply_pilot_floor). M = 15, proposal (2, 5, 8), 4 pilot shots each: U = 5 gives
+    # C = F = 3, and the 6 left go by the surpluses (0, 2, 5): 12/7 and 30/7 floor to 1 and 4, and the
+    # larger remainder 5/7 takes the last shot, giving (3, 5, 7).
+    allocation, floor, binding = numerical._apply_pilot_floor(np.array([2, 5, 8]), np.full(3, 4))
+    assert (allocation.tolist(), floor.tolist(), binding) == ([3, 5, 7], [3, 3, 3], 1)
+    # Weights (1, 0, 0) propose (M - 4, 2, 2). M = 600 with 200 pilot shots each (B = 1200, f = .5)
+    # has U = 200, C = 101, so 600 - 303 = 297 shots follow the weights: (398, 101, 101), where
+    # F = min(r, U) left only the uniform split. Swapping the weights moves those shots to the second
+    # setting. f = .2 (M = 960, r = 80 < C = 161) keeps the full pilot floor. A short pilot return of
+    # 96 lowers its own floor, an odd M = 601 has U = (201, 200, 200), M = 120 with r = 360 has C = 21,
+    # M = 2k = 6 is all floor, and a uniform fallback stays uniform.
+    for main, pilot, weights, expected in (
+            (600, (200, 200, 200), (1, 0, 0), [398, 101, 101]), (600, (200, 200, 200), (0, 1, 0), [101, 398, 101]),
+            (960, (80, 80, 80), (1, 0, 0), [800, 80, 80]), (600, (200, 96, 200), (1, 0, 0), [403, 96, 101]),
+            (601, (200, 200, 200), (1, 0, 0), [399, 101, 101]), (120, (360, 360, 360), (1, 0, 0), [78, 21, 21]),
+            (6, (398, 398, 398), (1, 0, 0), [2, 2, 2]), (600, (200, 1, 200), (1, 1, 1), [200, 200, 200])):
+        allocation, _, _ = numerical.main_allocation(main, np.array(weights, dtype=float), np.array(pilot))
+        assert allocation.tolist() == expected
+    # The same rule with D = 2**62 and M = 2D + 1, beyond int64: the floor 3 takes
+    # 9, the remaining 2D - 8 is one less than the donors' surplus 2D - 7, and the
+    # larger donor (fraction 1/2 - 1/(2(2D-7)) of a shot) gives up that one shot.
+    big = 2**62
+    allocation, floor, binding = numerical._apply_pilot_floor(
+        np.array([2, big, big - 1]), np.full(3, 3)
+    )
+    assert (allocation.tolist(), floor.tolist(), binding) == ([3, big - 1, big - 1], [3, 3, 3], 1)
+    # Three int64 counts that add up to 2**63 + 1 keep their nonbinding allocation.
+    allocation, _, binding = numerical._apply_pilot_floor(
+        np.full(3, 3074457345618258603), np.full(3, 3)
+    )
+    assert allocation.tolist() == [3074457345618258603] * 3 and binding == 0
+
+    # One setting requests at most L = 2**63 - 1 shots, and only the final
+    # main allocation must respect it. Weights (1, 0, 0) propose M - 4, 2, 2.
+    # With 64 pilot shots each the floor is 64, the M - 192 left all go to the
+    # first setting, and the result is (M - 128, 64, 64), so M = L + 5 is legal
+    # although its proposal is L + 1. With 38 pilot shots the result is
+    # (M - 76, 38, 38): L + 76 gives exactly L, and L + 77 is refused.
+    limit = 2**63 - 1
+    for main, pilot, first in ((limit + 5, 64, limit - 123), (limit + 76, 38, limit)):
+        allocation, floor, binding = numerical.main_allocation(main, np.array([1., 0., 0.]), np.full(3, pilot))
+        assert allocation.tolist() == [first, pilot, pilot] and binding == 2
+    with pytest.raises(ValueError, match="gives one setting 9223372036854775808 shots"):
+        numerical.main_allocation(limit + 77, np.array([1., 0., 0.]), np.full(3, 38))
+
+
 def test_sampling_cutoff_does_not_treat_zero_sample_variance_as_certainty():
     kwargs = dict(sampled=True, variances=np.zeros(4), moment_shots=[0, 100, 400, 1],
                   policy="confidence")

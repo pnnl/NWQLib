@@ -4,7 +4,7 @@
 
 - `QCELS` fits one complex exponential $z_p\approx ae^{-ip\theta}$ at integer powers $p$ and returns the energy $\theta/\tau$ ([Ding and Lin (2023)](https://arxiv.org/abs/2211.11973v2), Eqs. (2) and (9)–(12), [Result 3](../mathematics.md#r3)).
 - `SPE`, statistical phase estimation, estimates the lowest energy in the prepared spectral support from the first point where a filtered estimate of the spectral cumulative distribution crosses half a declared lower bound $\eta$ on the target component's probability ([Wan et al. (2022)](https://arxiv.org/abs/2110.12071v2), Eqs. (2) and (6) and Algorithm 1, [Result 4](../mathematics.md#r4)).
-- `RFE`, randomized Fourier estimation, draws powers uniformly, forms sampled Fourier coefficients of the signal at $K$ frequencies $j=0,\dots,K-1$ and returns the grid angle $2\pi j/K$ of the frequency whose sampled coefficient has the largest magnitude ([Kshirsagar et al. (2024)](https://arxiv.org/abs/2209.11322v3), Eqs. (5)–(7) and Algorithm 1, [Result 4](../mathematics.md#r4)).
+- `RFE`, randomized Fourier estimation, draws powers uniformly, forms sampled Fourier coefficients of the signal at $K$ frequencies $j=0,\dots,K-1$ and returns the grid angle $2\pi j/K$ of the frequency whose sampled coefficient has the largest magnitude ([Kshirsagar et al. (2024)](https://arxiv.org/abs/2209.11322v3), Eqs. (5)–(7) and Algorithm 1, [Result 4](../mathematics.md#r4)). If the sampled powers force equivalent peaks on that grid, [RFE](#rfe) reports the ambiguity.
 - `RWPE`, random-walk phase estimation, updates a Gaussian estimate of the phase from one measured bit per step and reports its mean with a Gaussian interval ([Granade and Wiebe (2022)](https://arxiv.org/abs/2208.04526v1), Eq. (7) and Algorithm 1, [Result 5](../mathematics.md#r5)).
 
 The preparation determines which part of the spectrum is observed. A single-mode estimate establishes neither that the value is the ground energy nor that it covers the dominant component. The four methods share the controlled-power construction and the execution steps. For the lowest eigenvalue in a trial space built from one initial state, use [Chebyshev Lanczos](lanczos.md), and for supplied or adaptively grown trial states, use [GCiM](gcim.md).
@@ -39,11 +39,11 @@ The RWPE interval is neither a frequentist coverage interval nor a total physica
 
 ## Inputs
 
-The input is either an `Eigenproblem` together with `initial_state` on the method, or a `SpectralEstimation`, which holds its Hamiltonian or unitary and its initial state. With an `Eigenproblem`, each method requires `initial_state`. A `SpectralEstimation` already holds its initial state, so the method then rejects an `initial_state` of its own.
+The input is either an `Eigenproblem` together with `initial_state` on the method, or a `SpectralEstimation`, which holds its Hamiltonian or unitary and its initial state. With an `Eigenproblem`, each method requires `initial_state` and evolves the full operator. For an explicit trial subspace, use `FixedGCIM` with the corresponding basis. A `SpectralEstimation` already holds its initial state, so the method then rejects an `initial_state` of its own.
 
 Changing the method's `initial_state` does not change the target of the `Eigenproblem`. With an initial state that is an excited eigenstate, the method can return that excited energy while the problem still asks for the smallest eigenvalue, and the [Result](../glossary.md#result), the analyzed output, states this limitation. RWPE needs a Hamiltonian, because its evolution times are not integer powers of a unitary ([RWPE](#rwpe)).
 
-A small dense Hamiltonian $A$ whose dimension $D$ is not a power of two is padded to the next power of two with a Hermitian dummy block with diagonal entries $\operatorname{tr}(A)/D$, and the initial state is padded with zeros. The Result still refers to the original problem and initial state. A unitary is padded with an identity block. Scalar targets use one control qubit and no system register or state-preparation block.
+A small dense Hamiltonian $A$ whose dimension $D$ is not a power of two is padded to the next power of two with a Hermitian dummy block with diagonal entries $\operatorname{tr}(A)/D$, and the initial state is padded with zeros. The Result still refers to the original problem and initial state. A unitary is padded with an identity block. The eigendecomposition acts on the original block. Verification groups only those eigenvalues, including any physical eigenvalue that equals a padding value. Scalar targets use one control qubit and no system register or state-preparation block.
 
 Dense input uses `ctrl_power="dense_exact"` by default. A Hamiltonian power is the exact spectral power, formed from one eigendecomposition shared by all powers, so the algorithmic error recorded for its controlled block is 0.
 
@@ -82,17 +82,23 @@ For quantum execution with exact readout, each saved ancilla expectation of the 
 | `interval` | RWPE's nominal model interval, `None` for the other estimators ([Intervals and sampling error](#intervals-and-verification)). |
 | `fit` | QCELS search record: effective grid, objective evaluations, residual and interval method. |
 | `gaussian` | RWPE's Gaussian phase mean and standard deviation. |
-| `exposure` | One `QPEExposure` per sampled SPE or RFE query, that is, per measured (power, quadrature) setting, with its draw `multiplicity` and its `requested` and `received` shots. |
-| `requested_exposure_complete` | Whether every sampled query returned its requested shots. |
+| `exposure` | One `QPEExposure` per sampled SPE or RFE query (power and quadrature). It records the draw `multiplicity`, shots `requested` for one table, `selected_requested` for all tables in this analysis and `received` from those tables. |
+| `requested_exposure_complete` | Whether `received` equals `selected_requested` for every sampled SPE or RFE query. |
 | `minimum_effective_shots_per_draw` | The smallest `received/multiplicity` over the queries, as an exact (numerator, denominator) pair. |
-| `rfe_coordinate_variance_upper` | An upper bound, in units of squared ancilla expectation, on the received-count variance proxy of each real and imaginary coordinate of the sampled Fourier coefficients. It concerns the conditional shot contribution under independent stationary shots, not the random-draw term, and gives no energy confidence interval. |
-| `stop_reason` | Why measurement stopped or no estimate is identified (for QCELS, also that the fit is aliased). |
+| `rfe_coordinate_variance_upper` | Conditional shot variance bound in squared ancilla expectation units for each real and imaginary Fourier coordinate, under the assumptions below. It excludes uncertainty from drawing powers and gives no energy confidence interval. |
+| `stop_reason` | Why measurement stopped or no estimate is identified. Also reports a QCELS alias or an RFE tie. |
 | `missing` | The planned queries without data. |
 | `complete` | Whether all planned data and an estimate are present (for RWPE, whether every planned step was processed). |
 
-Each sampled SPE or RFE query contributes its mean over the shots returned, weighted by its draw multiplicity, the number of times the random schedule drew its power. Every sampled query needs at least one valid shot.
+For QCELS, SPE and RFE with counts, `result = run.wait()` uses one measurement per setting. To [repeat one](../run_archives.md#additional-measurements), take its measurement as `source` from `result.data.observations.chunks` and call `extra = run.measure_extra(source)`. This repeats the original shot request. `run.analyze(additional=[extra])` computes a new estimate from the original tables and the one you added. It checks the analysis limits on all those tables. For each setting, subtract the total ones from the total zeros and divide the difference by the shots received to obtain the mean. QCELS keeps the same powers and grid.
 
-Under outcome-independent sampling with stationary independent shots, the expected weighted contribution is the multiplicity times the query signal, and its shot variance scales as the square of the multiplicity divided by the received shots. Sampling bounds use these shot numbers and keep the uncertainty from drawing Fourier powers separate. When every query receives its requested shots, the pooled data have the distribution of separate draws measured with equal shots, while a query that returns fewer shots has a different shot-noise distribution. The recorded measurements and seeds describe the pooled shots of each query, and a record for each individual draw would require separate measurements.
+Each additional table for an existing query costs 64 work units for pooling. It adds 256 bytes for QCELS or 128 bytes for RFE and SPE. For RFE and SPE, $T$ tables covering $Q$ distinct quadratures on a grid of $G$ points cost $64T+16GQ$ work units. Each quadrature enters the grid calculation once. Here $G$ is `num_frequencies` for RFE or `grid_size` for SPE. These counts apply to `max_work` and `max_bytes`. They do not measure elapsed time or total process memory.
+
+For SPE and RFE, let $s$ be `plan.shots` and $m$ the number of draws of a power. Each table for one quadrature requests $P=sm$ shots and must return between 1 and $P$. Selecting $t$ tables gives `selected_requested` $=tP$. For example, two full tables of 8 shots each give `requested=8`, `selected_requested=16` and `received=16`. These extra shots leave the draw multiplicity at $m$.
+
+Conditional on the drawn schedule, assume independent shots with the same mean $\mu$ for that setting. Suppose the choice of tables and the number $n$ of shots received are independent of their outcomes. A single $\pm1$ shot has variance $1-\mu^2$, so the mean of $n$ shots weighted by $m$ has expectation $m\mu$ and variance $m^2(1-\mu^2)/n$. Selecting a table because of the observed values can bias that mean and invalidate the variance bound.
+
+Under those assumptions, when $n/m$ equals the same positive integer for every query, each query's shots can be divided equally among its draws. The pooled means then have the distribution obtained by measuring the draws separately with equal shots. A full extra table for just one quadrature changes its $n/m$ even when `requested_exposure_complete` is true.
 
 NWQLib's two-qubit tests count the circuit submissions to Aer and their shots, verify multiplicities and check dense synthesis reuse without computing reference spectral weights. They do not establish mixed-spectrum accuracy or interval coverage.
 
@@ -102,7 +108,7 @@ QCELS returns `interval=None`, because the finite complex fit has no matched unc
 
 A [`Plan`](../glossary.md#plan) is the construction and its costs, computed before any circuit exists. Its error model lists every QPE error source as unknown ([How a PASS is reached](../verification.md#how-a-pass-is-reached)).
 
-`result.facts` holds the Result's [error evidence](../glossary.md#error-evidence), its error bounds, reference comparisons and check results. With exact readout, `result.facts` states a zero `sampling` error for QCELS, whose schedule is fixed, and for an RWPE Result that reports its prior without an update. SPE and RFE average over randomly drawn frequencies or powers, and each RWPE update uses one random bit, which classical execution emulates from the exact signal. Their estimates can therefore change with the seed even with exact readout.
+`result.facts` holds the Result's [error evidence](../glossary.md#error-evidence), its error bounds, reference comparisons and check results. When QCELS returns an estimate from exact readout, the fixed schedule gives zero `sampling` error. If analysis returns no estimate, the Result gives no zero-error claim. It states the same zero for an RWPE Result that reports its prior without an update, with or without shots, because the prior uses no observation. A bit that the Run collected for an update it never applied, for example before a cancellation, enters neither the estimate nor this fact, and the Run still counts its shot. SPE and RFE average over randomly drawn frequencies or powers, and each RWPE update uses one random bit, which classical execution emulates from the exact signal. Their estimates can therefore change with the seed even with exact readout.
 
 The sample-count conditions of [Wan et al. (2022)](https://arxiv.org/abs/2110.12071v2), Eq. (11), and of [Kshirsagar et al. (2024)](https://arxiv.org/abs/2209.11322v3), Theorem 2.1, control the sampling error. NWQLib attaches no bound derived from them, so `result.assess(component="sampling", ...)` stays INCONCLUSIVE with `sampling` among the remaining sources.
 
@@ -110,7 +116,7 @@ The sample-count conditions of [Wan et al. (2022)](https://arxiv.org/abs/2110.12
 
 | Method | Estimator controls and defaults | Meaning |
 | --- | --- | --- |
-| `QCELS` | `num_times=16`, `max_time=None`, `grid_size=4096` | Integer powers plus zero and paired quadratures. `None` selects maximum power 10. A supplied `max_time` selects `floor(max_time/tau)` (unitary: `floor(max_time)`). Complex least squares uses a finite grid with bounded bracket refinement. |
+| `QCELS` | `num_times=16`, `max_time=None`, `grid_size=4096` | Paired quadratures at power 0 and [positive integer powers](#qcels-schedule). The default window ends at 10. With `num_times=1`, the only positive power is 1. Complex least squares uses a finite grid with bounded bracket refinement. |
 | `SPE` | Required `overlap_lower_bound`, `num_samples=32`, `fourier_degree=11`, `filter_beta=6`, `grid_size=4096` | Sample positive odd Fourier frequencies proportional to their coefficient magnitudes, measure paired quadratures, and locate the first crossing of $\eta/2$ by the approximate cumulative distribution. |
 | `RFE` | `num_samples=97`, `num_frequencies=49` | Draw $M$ independent uniform powers from 0 through $K-1$, measure both quadratures for each draw, and select the largest sampled Fourier coefficient. |
 | `RWPE` | `max_steps=14`, `prior_mean=0`, `prior_std=pi` | Basic Gaussian random walk with one datum per continuous-time experiment. Zero steps reports the prior without measurement. |
@@ -126,11 +132,11 @@ Each method also accepts these shared controls:
 
 `max_power` and `max_trotter_steps` default to `None`, no limit. When set, `max_power` caps the absolute evolution time in units of $\tau$, including RWPE's noninteger times, and `max_trotter_steps` caps the product-formula steps of each power ([Numerical scope and planning limits](#numerical-scope-and-planning-limits)).
 
-QCELS, SPE and RFE fix their measurement schedule when the `Plan` is made, and by default they use exact readout of one controlled trajectory ([How the signal is measured](#how-the-signal-is-measured)). A positive `shots` sets the shots per elementary QCELS setting and per random SPE or RFE draw. An SPE or RFE setting drawn $m$ times therefore receives $m$ times `shots`, and backend limits on shots per circuit apply to that combined number. RWPE uses one shot per feedback step and defaults to 14 steps. It rejects a different requested shot count, because its update is defined for one Bernoulli datum.
+QCELS, SPE and RFE fix their measurement schedule when the `Plan` is made, and by default they use exact readout of one controlled trajectory ([How the signal is measured](#how-the-signal-is-measured)). A positive `shots` sets the shots per elementary QCELS setting and per random SPE or RFE draw. An SPE or RFE setting drawn $m$ times therefore requests $m$ times `shots`, and backend limits on shots per circuit apply to that combined number. RWPE uses one shot per feedback step and defaults to 14 steps. It rejects a different requested shot count, because its update is defined for one Bernoulli datum.
 
-The default shot workload is 22 elementary settings for QCELS and 14 one-shot measurements for RWPE. SPE draws 32 paired frequencies, so its 64 quadrature draws request 64 times `shots` coherent shots. RFE draws 97 paired frequencies, so its 194 quadrature draws request 194 times `shots` coherent shots. SPE and RFE make one query per distinct drawn (power, quadrature), so U distinct drawn powers give 2U queries. At RFE's defaults the expected number of distinct settings is about 84.7. With quantum execution and exact readout, every query is observed once, on one controlled trajectory. A repeated sampled query receives the combined number of fresh shots.
+The default shot workload is 22 elementary settings for QCELS and 14 one-shot measurements for RWPE. SPE draws 32 paired frequencies, so its 64 quadrature draws request 64 times `shots` coherent shots. RFE draws 97 paired frequencies, so its 194 quadrature draws request 194 times `shots` coherent shots. SPE and RFE make one query per distinct drawn (power, quadrature), so U distinct drawn powers give 2U queries. At RFE's defaults the expected number of distinct settings is about 84.7. With quantum execution and exact readout, every query is observed once, on one controlled trajectory. Each sampled query requests the combined shots of its draws.
 
-With quantum execution, RWPE plans `max_steps` circuit preparations, measurements and one-shot observations, and it checks all three totals before preparing the first feedback query. A [Run](../glossary.md#run) is the execution of a `Plan`. It records its submissions and observations and can be saved and reopened. The caller can cancel the Run before all steps are done. The feedback angle depends on the preceding outcomes, so only the next circuit is prepared at a time.
+Each quantum RWPE step uses one circuit and one shot. A [Run](../glossary.md#run) checks its remaining limits before preparing the next feedback query. The feedback angle depends on preceding outcomes. You can cancel the Run before reaching `max_steps`.
 
 When a trajectory repeats controlled applications of one base unitary, the number of applications is the largest requested power. A trajectory of dense gap powers has its own matrix-construction and gate costs. Resource reports name the construction and count each executed increment once. A quantum QCELS, SPE or RFE `Plan` with exact readout is therefore submitted to Aer once, and the operation count in its preparation record counts the executed circuit operations through the last measurement point once.
 
@@ -229,13 +235,13 @@ The accuracy results of [Ding and Lin (2023)](https://arxiv.org/abs/2211.11973v2
 
 ### Choose num_times and max_time {#qcels-schedule}
 
-With `max_time=None` the maximum power is 10. A supplied `max_time` $T$ gives the maximum power $P=\lfloor T/\tau\rfloor$, or $\lfloor T\rfloor$ for a unitary, and a `max_time` below one positive power is rejected. When `num_times` is at least $P$, the schedule holds the consecutive powers 0 through $P$. Otherwise it keeps power 0 and spreads `num_times` integer powers over 1 through $P$.
+The window ends at $A=10$ for `max_time=None`. A supplied `max_time` $T$ sets $A=\lfloor T/\tau\rfloor$ for a Hamiltonian or $A=\lfloor T\rfloor$ for a unitary. Planning requires $A\ge 1$. With `num_times=1`, the schedule uses powers 0 and 1. With `num_times` at least $A$, it uses all powers from 0 through $A$. Otherwise it uses power 0 and spreads `num_times` positive integer powers from 1 through $A$, including both endpoints. `max_power` limits the largest power used. Read `plan.reconstruction.queries` for the power and quadrature of each measurement.
 
 The point estimator is dimensionless, so changing energy and time units together preserves its physical meaning for the same powers. The default integer schedule is independent of units. With a supplied `max_time`, the schedule is preserved when the floored dimensionless ratios agree. The strict floor has discontinuities, and binary64 unit conversion at an integer boundary can change the final power by one. Inputs immediately below that boundary must remain below it, since no near-integer snapping or decimal reinterpretation is applied.
 
 !!! warning "A spread schedule can fit a replica of the energy"
 
-    A spread schedule can make the objective nearly periodic, and the Result does not report that. For maximum power $P$, its positive powers are $p_j=\lfloor1+j\bar g\rfloor$ with $\bar g=(P-1)/(N_t-1)$, where $N_t$ is `num_times`. At $\theta+2\pi/\bar g$ each term $e^{ip_j\theta}$ turns by $2\pi(1-f_j)/\bar g$, where $f_j$ is the fractional part of $1+j\bar g$, and the power-0 term does not turn. Every turn lies in $[0,2\pi/\bar g]$, about one radian for $\bar g$ near 6, so the rotated terms stay nearly aligned and the objective there keeps most of the depth of the minimum at $\theta$.
+    A spread schedule can make the objective nearly periodic, and the Result does not report that. For maximum power $P$ and $2\le N_t<P$, its positive powers are $p_j=\lfloor1+j\bar g\rfloor$ with $\bar g=(P-1)/(N_t-1)$, where $N_t$ is `num_times`. At $\theta+2\pi/\bar g$ each term $e^{ip_j\theta}$ turns by $2\pi(1-f_j)/\bar g$, where $f_j$ is the fractional part of $1+j\bar g$, and the power-0 term does not turn. Every turn lies in $[0,2\pi/\bar g]$, about one radian for $\bar g$ near 6, so the rotated terms stay nearly aligned and the objective there keeps most of the depth of the minimum at $\theta$.
 
     With a mixed spectrum, finite shots or evolution error, such a replica minimum can win the fit and move the energy by $2\pi/(\bar g\tau)$.
 
@@ -255,7 +261,7 @@ A power's summed signal counts as zero when it lies within the error that its ex
 - For classical execution it is `NUMERICAL_RELATION_RTOL`, a dimensionless tolerance of the library's input checks.
 - Count data use an exact-zero test instead.
 
-Data from exact readout whose signal vanishes in exact arithmetic therefore report aliasing or a flat objective despite their roundoff. RFE applies the same test before it calls a sampled Fourier spectrum flat.
+Data from exact readout whose signal vanishes in exact arithmetic therefore report aliasing or a flat objective despite their roundoff. RFE uses the same test to identify the powers contributing to a flat or periodic Fourier spectrum.
 
 ### Reanalyze the fit {#qcels-reanalysis}
 
@@ -318,6 +324,16 @@ For an eigenstate with $U|\psi\rangle=e^{i\phi}|\psi\rangle$, where $\phi$ is th
 
 The note on p. 1 of [Kshirsagar et al. (2024)](https://arxiv.org/abs/2209.11322v3) records that Eq. (4) and the output line of Algorithm 1 were corrected for a missing sign. With the paper's S gate before the final Hadamard, outcome 0 has probability $(1-\sin(k\phi))/2$, so the raw imaginary outcome has mean $-\sin(k\phi)$ and the printed output is $2\pi-2\pi j/K$. NWQLib's imaginary quadrature uses ancilla phase $-\pi/2$ and measures $+\operatorname{Im}z_k$ directly, so its output needs no reflection.
 
+A finite set of powers can give several equivalent peaks even when $\tau R<\pi$ puts the entire spectrum on one phase branch. Take a power $k_0$ with nonzero summed signal and let $d$ be the greatest common divisor of $K$ and the differences $k-k_0$ over all such powers. Shifting $j$ by $K/d$ multiplies each contributing term by the same factor $e^{-2\pi i k_0/d}$. The magnitude therefore repeats every $K/d$ grid points.
+
+Before measurement, `print(plan)` and `compare` report a periodicity forced by the planned powers alone. The field `aliasing_bound_sufficient` concerns the phase branch, so it can be true even when the grid has repeated peaks. Removing powers with vanishing signal can only preserve or increase their common divisor. For an energy estimate, the Plan also warns when $\tau R+\pi/K\ge\pi$. The nearest grid point can then reach the principal branch cut even if the underlying phase lies inside the branch. Here $\pi/K$ is half a grid spacing. This warning uses the bound $R$, so it need not apply to the eigenstate you prepared.
+
+For $d>1$, `result.stop_reason` gives the equivalent peak indices, `result.complete` is false and the estimate is unavailable. For example, with $K=16$ and powers $10,8,2,6$, peaks at 6 and 14 have equal magnitude. With $\tau=\pi/2$ they correspond to energies $-1.5$ and $0.5$. Repeating those powers cannot break the symmetry. A different draw can. A flat spectrum also gives no estimate. Even with $d=1$, different eigenstates can give equal peaks.
+
+For example, equal weights at phases $\pm\pi/4$ give $z_k=\cos(k\pi/4)$. Every term has a real amplitude, so $f_{K-j}=\overline{f_j}$ for any draw of powers. With $K=16$, a maximum at 2 also occurs at 14. If the powers are $15,11,7,13$, all are odd, so $f_{j+8}=-f_j$. The two symmetries together give maxima at 2, 6, 10 and 14. RFE compares the largest magnitude in each repeating group and reports both groups in `result.stop_reason`. When more than eight groups tie, the message shows the first eight and gives the total. Use the indices and `result.samples` with independent information about the target, such as an energy interval. The estimator alone cannot choose between these energies.
+
+A single phase halfway between grid points can also give a tie ([Kshirsagar et al. (2024), Appendix A](https://arxiv.org/pdf/2209.11322v3#page=11)). If two adjacent points tie above the rest of the grid, RFE reports the lower grid index and names both in `stop_reason`. Adjacency wraps around at zero. For energy output the two sides of the principal branch cut are far apart, so a tie across that cut gives no estimate. The [numerical comparison](../ENGINEERING_CONSTANTS.md) allows for rounding. It does not test whether unequal measured peaks are statistically distinguishable.
+
 Work is $O(UK)$ for the U distinct drawn powers, with $O(K)$ workspace. These sizes depend on the estimator budget, not the Hilbert-space dimension.
 
 ### Default workload and the sample bound
@@ -340,7 +356,7 @@ RWPE implements the basic Gaussian update of [Granade and Wiebe (2022)](https://
 
 This implementation omits the consistency checks and unwinding of Algorithm 2 of [Granade and Wiebe (2022)](https://arxiv.org/abs/2208.04526v1). As discussed after Eq. (8), the basic walk has a finite exploration range. The mean can move at most $\sigma_0/(\sqrt e-\sqrt{e-1})$, about 2.96 prior widths (the paper prints 2.95), so a shrinking Gaussian width alone does not establish convergence. The Result reports when the scaled spectral radius and the prior mean reach that range.
 
-RWPE's planned times do not determine its future feedback angles. A device-profile estimate (`estimate(plan, profile=...)`, see [Check device fit and run time](../profiles.md)) and a `compare(...)` row therefore give no forecast for the circuits with those angles. When a `scan` over Plans with different shot counts uses an objective that sums the forecasts of the individual circuits, it reports that objective as unavailable, with the reason. These forecasts neither choose a feedback angle nor run the update.
+RWPE's planned times do not determine its feedback angles. Each update uses the previous measurement.
 
 `estimate(plan)` of a quantum RWPE `Plan` adds up its `max_steps` circuits. Its settings, its shots and, with product-formula powers, its operations do not depend on a feedback angle, so these totals are exact. The CX total comes in the same way from `estimate(plan, context=ResourceContext(basis="cx"))`. Dense powers leave the operation and CX totals unavailable.
 
@@ -369,6 +385,8 @@ The comparison reports discrepancy, overlap, numerical adjustment, resolution an
 - `component_error` against `tolerance`, in the output unit,
 - `overlap_deficit = max(0, minimum_overlap - weight)` against zero.
 
+For QCELS, RFE and RWPE, several clusters can tie for the largest weight within the [projector roundoff window](../ENGINEERING_CONSTANTS.md). In that case `component_error` is `unknown` and the corresponding check is `INCONCLUSIVE`. Read `facts[0].fact.reason` for the possible reference values in output units. The overlap check still compares the maximum weight with `minimum_overlap`. If rounding leaves that comparison undecided too, the overlap check is also `INCONCLUSIVE`.
+
 For QCELS, SPE and RFE, `method_resolution` is the Result's grid spacing in output units. It includes a later supported `analyze(grid_size=...)` call and is not a fit-error bound. RWPE's method resolution is its current Gaussian standard deviation in output units. Neither quantity is a proven total-error bound. Verification leaves the original Result and `Plan` unchanged.
 
 ### Clustering tolerance
@@ -392,13 +410,15 @@ For RWPE, `prepare` builds only the circuit of the next query. Before each new s
 - the next evolution time, feedback angle and backend seed,
 - the sequence number of the Run checkpoint of the pending step.
 
-`submit` and `Run.wait` advance this state on the backend of the Run. Each completed measurement updates the Gaussian exactly once. A submitted measurement whose outcome is not yet known is not submitted again, and after cancellation its recorded cost remains visible.
+`submit` and `Run.wait` advance this state on the backend of the Run. Each measurement updates the Gaussian at most once, when the Run applies its step. A submitted measurement whose outcome is not yet known is not submitted again, and after cancellation its recorded cost remains visible. A Run can stop after a step's measurement was collected and before the new mean was saved. If it is then cancelled, that measurement stays in the Run's observations and its shot stays counted, but the Result's Gaussian, samples and contributions are those of the updates already saved, which is the prior when there are none. Without cancellation, the next `resume` or `wait` applies that measurement once, with the step's saved feedback angle and seed. A Run cancelled before its first step returns the prior, and its steps are not checked against the Run's limits.
 
-Before submission, the Run rejects a measurement whose fixed seed would repeat the sampling stream of a known measurement, whether completed, uncollected, uncertain or in the same batch. For a cloud backend the likelihood model treats distinct acquisitions as independent. A provider can supply the job and program-item identifiers without disclosing its random stream. After completion NWQLib checks these identifiers before counting the observations. During recovery the same completed measurement can be read again, but it gives no second posterior update.
+A measurement made directly in a new Run before RWPE's first step updates nothing. Its shot stays counted and its data stay readable ([Settings submitted directly](../run_archives.md#settings-submitted-directly)), and RWPE then runs all its steps, so with one such measurement a three-step Run counts four measurements and uses three.
+
+Before submission, the Run rejects a measurement whose fixed seed would repeat the sampling stream of a known measurement, whether completed, uncollected, uncertain or in the same batch. For a cloud backend the likelihood model treats distinct acquisitions as independent. A provider can supply the job and program-item identifiers without disclosing its random stream. Before each update, the last one included, NWQLib checks these identifiers on every saved measurement of the Run and refuses the update while one of them repeats the identifiers of another. During recovery the same completed measurement can be read again, but it gives no second posterior update.
 
 `result.save(path)` and `load_result(path)` keep the concrete method, the evolutions it chose (including the polar factor of a unitary input), the observations, the Gaussian moments and the existing numerical caches. Loading rejects a conflicting method before it loads state data. [Saved formats](../development/execution.md#saved-formats) lists the archive format names and versions. `run.save(path)` and `load_run(path, backend=...)` keep the Run's progress, the random-number state and the circuit caches. Loading performs no schedule search, eigensolve, estimator replay or circuit construction, and reanalysis reuses the unchanged data.
 
-`result.analyze(...)` measures nothing new. For RWPE it reads the Gaussian mean and the number of processed steps from the saved run state, and its width follows Eq. (7b) of [Granade and Wiebe (2022)](https://arxiv.org/abs/2208.04526v1), without replaying observations. Without saved run state, the RWPE estimate is reported as missing. Its stop reason is the one the run recorded when it ended.
+`result.analyze(...)` measures nothing new. For RWPE it reads the Gaussian mean and the number of processed steps from the saved run state, and its width follows Eq. (7b) of [Granade and Wiebe (2022)](https://arxiv.org/abs/2208.04526v1), without replaying observations. Its samples and contributions are the measurements of the processed steps, each found through the attempt that the step's saved checkpoint started. Without saved run state, the RWPE estimate is reported as missing. Its stop reason is the one the run recorded when it ended.
 
 ## Measured evidence
 
@@ -425,7 +445,7 @@ Before submission, the Run rejects a measurement whose fixed seed would repeat t
 
 ## Numerical scope and planning limits
 
-`max_power` and `max_trotter_steps` default to `None`, so no default limit applies to the length of an evolution. An explicit `max_power` refuses a schedule whose largest power or RWPE time exceeds it, before any draw. An explicit `max_trotter_steps` refuses a power whose step count exceeds it. Each refusal names the field and the count needed.
+`max_power` and `max_trotter_steps` default to `None`. Planning checks `max_power` against the largest power in the QCELS or RWPE schedule and the largest power actually drawn for SPE or RFE. The [RWPE](#rwpe) times increase with the step index, so the last step fixes the maximum before the first measurement. A smaller `max_steps` requests a shorter walk. An explicit `max_trotter_steps` limits each power's product-formula steps. With `max_steps=0`, RWPE returns the prior. Both limits still apply if you request the template query directly.
 
 `max_work`, when set, bounds the [work units](../glossary.md#work-units) of each planning stage whose work grows faster than its arrays. Each stage uses its own work formula, evaluated from the problem sizes before the stage runs. These stages are:
 
@@ -450,7 +470,7 @@ When a limit check fails, the error names each exceeded limit with its current v
 
 The QCELS analysis limit check counts at most `(1 + QCELS_BRACKET_EVALUATIONS)*G = 65*G` objective evaluations, the $G$ grid points plus one bracket for each possible local minimum. Each evaluation counts 32 scalar size units per complex point, so the QCELS formula is $32\cdot65\cdot GN$ units plus 64 per scalar quadrature sample for the reduction. Here $N$ counts distinct complex points after quadrature reduction. These are conservative operation-size units, not measured CPU instructions.
 
-Grid and scores use $O(G)$ storage and row temporaries $O(N)$, without a $G\times N$ matrix. Limits are checked before the schedule is built or measured and again before reanalysis. Other planning stages have separate limit checks.
+Grid and scores use $O(G)$ storage and row temporaries $O(N)$, without a $G\times N$ matrix. Limits are checked before the schedule is built or measured and again before reanalysis. $\tau$ and the options already fix $N$ and $G$, so planning checks this analysis before the SVD of a unitary input and before the dense-to-Pauli conversion. Other planning stages have separate limit checks.
 
 For example, the default has $N=11$, $G=4096$ and 22 quadrature queries, and its count in units is
 
@@ -462,20 +482,20 @@ A limit of 90 million rejects this analysis count before measurement, while 100 
 
 ### Memory during planning and preparation {#memory-during-planning-and-preparation}
 
-Before it draws a schedule, planning compares the size of that schedule with `max_bytes`, and for QCELS, SPE and RFE then the size of the later analysis arrays. Each refusal names the stage, its bytes and the settings that set them. Here $S$ is `num_samples`, $K$ is `num_frequencies`, $d$ is `fourier_degree`, $P$ is the largest QCELS power from [Choose num_times and max_time](#qcels-schedule) and $Q$ is the number of logical queries.
+Before it draws a schedule, planning compares the size of that schedule with `max_bytes`. For SPE and RFE, planning groups repeated draws before checking the analysis arrays. Two quadratures of each distinct power contribute to the query count $Q$. Each refusal names the stage, its bytes and the settings that set them. Here $S$ is `num_samples`, $K$ is `num_frequencies`, $d$ is `fourier_degree`, $P$ is the largest QCELS power from [Choose num_times and max_time](#qcels-schedule) and $Q$ is the number of logical queries.
 
 | Estimator | Schedule size | Analysis size | Settings that lower them |
 | --- | --- | --- | --- |
 | `QCELS` | `64*2*(1 + min(num_times, P))` | `32*G + 256*Q + 128*N`, with `G = max(grid_size, 8*(max(p) - min(p)) + 1)` for the powers $p$ and $N$ complex points | `num_times`, `max_time/tau` while $P$ sets the minimum or the grid, `grid_size` while it sets `G` |
-| `SPE` | `64*(2*S + 2*d + 1)` | `160*grid_size + 256*S` | `num_samples`, `fourier_degree`, `grid_size` |
-| `RFE` | `64*(2*S + K)` | `160*K + 256*S` | `num_samples`, `num_frequencies` |
+| `SPE` | `64*(2*S + 2*d + 1)` | `160*grid_size + 128*Q` | `num_samples`, `fourier_degree`, `grid_size` |
+| `RFE` | `128*S` | `160*K + 128*Q` | `num_samples`, `num_frequencies` |
 | `RWPE` | `64*max(1, max_steps)` | None | `max_steps` |
 
-The schedule size covers the schedule entries, plus the SPE filter frequencies or the RFE frequencies as an allowance. Planning allocates the samples and the SPE filter weights, while $K$ only bounds the powers that RFE draws.
+The schedule includes the drawn entries and, for SPE, its filter weights. RFE uses $K$ as the upper limit of the integer draw and allocates its frequency grid during analysis.
 
-The analysis arrays are not allocated until the analysis runs. A `Plan` used only for its resource estimates can therefore set a larger `max_bytes` for an array it does not hold. A refusal against the physical memory offers this option, with the amount, when the part of the analysis size that follows the samples fits that memory. This covers the analysis of QCELS and SPE when the grid drives its size, and RFE when $K$ drives it. RFE's offer in a schedule refusal gives its later analysis size, so one new `Plan` passes both checks, for example `RFE(num_samples=8, num_frequencies=10**9, max_bytes=160000002048)`.
+The analysis arrays are not allocated until the analysis runs. A `Plan` used only for its resource estimates can therefore set a larger `max_bytes` for an array it does not hold. A refusal against the physical memory offers this option, with the amount, when the part of the analysis size that follows the samples fits that memory. This covers the analysis of QCELS and SPE when the grid drives its size, and RFE when $K$ drives it.
 
-A refusal driven by samples, and a schedule refusal of QCELS, SPE or RWPE, offers smaller settings instead, because planning holds those samples and entries. A refusal against an explicit `max_bytes` also names the size of its own check, so the next check can ask for more.
+A refusal driven by samples or schedule storage offers smaller settings instead, because planning holds those samples and entries. A refusal against an explicit `max_bytes` also names the size of its own check, so the next check can ask for more.
 
 An explicit `max_bytes` takes the place of the physical memory in every later check of that `Plan`, including the circuit-memory check of `prepare`. A value chosen to make a large schedule plan therefore also lets those checks pass at sizes the computer may not hold, and it does not make execution affordable. Solving such a `Plan` still needs the analysis arrays.
 
@@ -518,12 +538,12 @@ The powers of one trajectory share one propagated state, so the correction chang
 
 ### Dense powers {#dense-powers}
 
-Planning forms the polar factor $V$ once per `Plan` from one SVD, counted as $9D^3+8D^2$ units of planning work, where $D$ is the dimension of the system register. Classical execution and verification diagonalize $V$, not $A$. The exact trajectory constructs one block per distinct positive gap between consecutive powers, and a sampled `Plan` one block per distinct nonzero power. A gap of $k$ powers is constructed by repeated squaring of $V$ and built as a controlled dense block.
+Let $d$ be the original dimension and $D$ the dimension of the system register after padding. Planning forms the polar factor $V$ of a unitary input once per `Plan` from one SVD of the original block, counted as $9d^3+8d^2$ units of planning work. The identity block stays unchanged. Classical execution and verification diagonalize $V$, not $A$. The exact trajectory constructs one block per distinct positive gap between consecutive powers, and a sampled `Plan` one block per distinct nonzero power. A gap of $k$ powers is constructed by repeated squaring of $V$ and built as a controlled dense block.
 
 Each gap's limit check covers its matrix work, its synthesis and the cached matrices held in memory. Planning counts each block's matrix arithmetic in $D^3$ units per product of two $D$-square matrices:
 
 - A unitary gap or power $k$ counts the $\mathrm{bit\_length}(k)+\mathrm{popcount}(k)-2$ products of an independent repeated squaring, although the squares of $V$ are shared within the `Plan` and a later block forms only the squares it lacks. Its bytes include every cached square, $16JD^2$ for the largest square index $J$ of the `Plan`'s exponents.
-- A Hamiltonian power takes one product and also counts the eigendecomposition, $8D^3+32D^2$ units, because the first power that is constructed computes it and the others reuse it.
+- A Hamiltonian power takes one product and also counts the eigendecomposition of the original block, $8d^3+32d^2$ units, because the first power that is constructed computes it and the others reuse it.
 
 Planning adds $11\cdot8^m+(m^2+5m+256)\cdot4^m$ units for the synthesis on $m=n+1$ qubits with $n$ system qubits. Each block is checked against `max_work` on its own, so an explicit `max_work=1_000_000_000` accepts dense blocks on up to seven system qubits. The `Plan`'s total over its blocks is not compared with `max_work`.
 

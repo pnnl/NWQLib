@@ -235,6 +235,87 @@ def test_rfe_largest_fourier_peak_has_correct_sign_and_mixed_spectrum_target():
     assert result.interval_low is result.interval_high is result.interval_method is None
 
 
+def test_rfe_even_powers_cannot_distinguish_two_energies_half_a_turn_apart():
+    # At tau = pi/2 the signals of E = 0.5 and -1.5 differ by exp(i*pi*k) = 1 for even k.
+    from nwqlib import Eigenproblem
+
+    method = RFE(initial_state=[1, 0], num_samples=4, num_frequencies=16, tau=pi/2)
+    result = solve(Eigenproblem(A=np.diag([.5, 1.5])), method=method, execution="classical", seed=3)
+    assert not result.missing and not result.complete and result.eigenvalue is None
+    assert "aliased" in result.stop_reason and "6 + 8*m" in result.stop_reason
+
+
+def test_rfe_reports_both_periodic_families_of_tied_peaks():
+    # Odd powers give F[j+8] = -F[j]. For equal weights the real
+    # signal also gives F[16-j] = conj(F[j]), tying both families.
+    powers = np.array([15, 11, 7, 13])
+    phase = np.exp(-1j*pi*powers/4)
+    for weight, expected in ((.5, "2, 6, 10, 14"), (.51, "6 + 8*m"), (.49, "2 + 8*m")):
+        samples = weight*phase + (1 - weight)*phase.conj()
+        result = numerical.rfe(powers, samples, tau=pi/4, num_frequencies=16)
+        assert result.value is None and "aliased" in result.stop_reason
+        assert expected in result.stop_reason
+        if weight != .5:
+            assert result.stop_reason.count("+ 8*m") == 1
+
+
+def test_rfe_odd_power_cancellation_and_a_resolved_imbalance():
+    # At equal weights (-i)^k + i^k vanishes for every odd k. The
+    # even powers give peaks half a turn apart, even with rounding.
+    method = RFE(num_frequencies=16, num_samples=32)
+    for state, expected in (([1, 1], None), ([1, .99], .75), ([.99, 1], .25)):
+        problem = SpectralEstimation(unitary=np.diag([-1j, 1j]), initial_state=state)
+        result = solve(problem, method=method, execution="classical", seed=7)
+        assert result.phase == expected and result.complete == (expected is not None)
+
+
+def test_rfe_separated_equal_peaks_and_a_resolved_imbalance():
+    # Four-shot quadrature means can represent cos(k*pi/3) exactly.
+    # Its DFT has two nonzero coefficients, at 2 and 10, both 1/2.
+    signal = [1, .5, -.5, -1, -.5, .5] * 2
+    tied = numerical.rfe(range(12), signal, tau=None, num_frequencies=12)
+    assert tied.value is None and "indices 2, 10" in tied.stop_reason
+    signal[1] += .5j
+    assert numerical.rfe(range(12), signal, tau=None, num_frequencies=12).phase == pytest.approx(pi/3)
+
+
+def test_rfe_half_grid_neighbors_are_close_in_phase_but_can_straddle_the_energy_cut():
+    # For K=2, |1+i| and |1-i| tie across the entire grid.
+    for sample in (-1j, 1j):
+        flat = numerical.rfe((0, 1), (1, sample), tau=None, num_frequencies=2)
+        assert flat.phase is None and "flat" in flat.stop_reason
+    powers = np.arange(16)
+    for index in (2, 7, 15):
+        signal = np.exp(2j*pi*(index + .5)*powers/16)
+        for phase_output in (True, False):
+            result = numerical.rfe(powers, signal, tau=1., num_frequencies=16, phase_output=phase_output)
+            assert "tied" in result.stop_reason
+            if index == 7 and not phase_output:
+                assert result.value is None
+            else:
+                assert result.phase == pytest.approx(2*pi*(index if index != 15 else 0)/16)
+
+
+def test_spe_verifies_the_original_spectrum_even_when_an_eigenphase_is_zero():
+    from nwqlib.algorithms.qpe import QPEVerification
+
+    for first in (.2, 0.):
+        problem = SpectralEstimation(unitary=np.diag(np.exp(1j * np.array([first, .4, .6]))),
+                                     initial_state=[1, 0, 0])
+        result = solve(problem, method=SPE(overlap_lower_bound=1.), execution="classical", seed=7)
+        receipt, _ = result.verify(checks=QPEVerification(tolerance=.001, reuse_only=True))
+        facts = {item.fact.quantity: item.fact.value.value for item in receipt.applications[0].facts}
+        assert (facts["cluster_count"], facts["cluster_dimension"], facts["valid_overlap"]) == (3, 1, 1)
+        # The reference is independent of the grid. Allow four binary64
+        # spacings at one turn for exp, polar projection and angle wrapping.
+        expected = first / (2 * pi)
+        rounding = 4 * np.finfo(float).eps
+        assert facts["reference_value"] == pytest.approx(expected, rel=0, abs=rounding)
+        distance = abs(result.phase - expected)
+        assert facts["component_error"] == pytest.approx(min(distance, 1 - distance), rel=0, abs=rounding)
+        assert facts["component_error"] <= .001
+
+
 def test_aliasing_and_public_unwrapped_turns_boundary():
     phase = -pi + 0.02
     powers = (0, 1, 2, 3, 4)

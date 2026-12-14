@@ -75,7 +75,7 @@ The [mathematics page](https://pnnl.github.io/NWQLib/mathematics/) states the bo
 | Compare NWQLib with other quantum packages | [Why NWQLib](https://pnnl.github.io/NWQLib/why_nwqlib/) |
 | Compare methods and inspect results | [Plan, compare and solve](https://pnnl.github.io/NWQLib/scientist/) |
 | Supply operators and states | [Supply inputs](https://pnnl.github.io/NWQLib/inputs/) |
-| Estimate resources and check device fit | [Estimate resources](https://pnnl.github.io/NWQLib/resources/), [Check device fit and run time](https://pnnl.github.io/NWQLib/profiles/) |
+| Estimate qubits, gate counts, shots and memory | [Estimate resources](https://pnnl.github.io/NWQLib/resources/) |
 | Check a result against a reference or tolerance | [Check accuracy and verify a result](https://pnnl.github.io/NWQLib/verification/) |
 | Run locally or submit to a provider | [Run on a backend](https://pnnl.github.io/NWQLib/prepared_execution/), [Choose a backend](https://pnnl.github.io/NWQLib/backends/) |
 | Save results or continue an interrupted run | [Save, load and reanalyze results](https://pnnl.github.io/NWQLib/saved_evidence/), [Continue an interrupted run](https://pnnl.github.io/NWQLib/run_archives/) |
@@ -115,7 +115,7 @@ State preparation, block encoding, LCU (linear combination of unitaries), QSP/QS
 | [Aer](https://pnnl.github.io/NWQLib/aer/) | Locally | Not applicable |
 | [NWQ-Sim](https://pnnl.github.io/NWQLib/nwqsim/) | Locally, with the NWQ-Sim build described in its guide. CPU execution, and continuing a run after Python exits, were tested on macOS and Linux with that build | Not applicable |
 | [Slurm](https://pnnl.github.io/NWQLib/slurm/#perlmutter-quickstart) | NWQ-Sim on your cluster, with explicit site configuration | Yes. All 13 built-in Methods completed small CPU/SV problems on NERSC Perlmutter. The [site guide](https://pnnl.github.io/NWQLib/slurm/#what-has-been-checked) lists the runner builds and numerical checks. |
-| [IBM Runtime](https://pnnl.github.io/NWQLib/ibm/) | IBM Quantum service | Yes. All 13 IBM-supported built-in Methods completed a small problem on an IBM QPU, covering both Sampler and Estimator. Try the [IBM hardware notebook](https://github.com/pnnl/NWQLib/blob/develop/examples/ibm_hardware_run.ipynb) or see the [results for all 13 Methods](https://pnnl.github.io/NWQLib/ibm/#runs-on-ibm-hardware). |
+| [IBM Runtime](https://pnnl.github.io/NWQLib/ibm/) | IBM Quantum service | Yes. All 13 IBM-supported built-in Methods completed a small problem on an IBM QPU, covering both Sampler and Estimator. Try the [IBM hardware notebook](https://github.com/pnnl/NWQLib/blob/main/examples/ibm_hardware_run.ipynb) or see the [results for all 13 Methods](https://pnnl.github.io/NWQLib/ibm/#runs-on-ibm-hardware). |
 | [IonQ](https://pnnl.github.io/NWQLib/ionq/) | IonQ Quantum Cloud | Yes(emulator). All 13 built-in Methods completed a small problem on IonQ's cloud simulator with the Forte 1 noise model. Try the [IonQ simulator notebook](examples/ionq_emulator_run.ipynb) or see the [results for all 13 Methods](https://pnnl.github.io/NWQLib/ionq/#what-has-been-checked). |
 | [Quantinuum Nexus](https://pnnl.github.io/NWQLib/nexus/) | Quantinuum H2 | Yes(emulator). All 13 built-in Methods completed a small problem on the Nexus-hosted H2-1LE emulator. Try the [Quantinuum emulator notebook](examples/quantinuum_nexus_run.ipynb) or see the [results for all 13 Methods](https://pnnl.github.io/NWQLib/nexus/#what-has-been-checked). |
 
@@ -130,7 +130,7 @@ If you use NWQLib in your work, please cite it through its Zenodo record, which 
   author  = {Zheng, Muqing and Liu, Chenxu and Song, Zhixin and Wu, Zeguan and Li, Xiangyu and Li, Mingze and Bauman, Nicholas P. and Stein, Samuel A. and M{\"u}lmenst{\"a}dt, Johannes and Chen, Yousu and Wiebe, Nathan and Li, Ang and Kowalski, Karol},
   title   = {NWQLib},
   year    = {2026},
-  version = {1.0.5.post3},
+  version = {1.0.6},
   doi     = {10.5281/zenodo.23074265},
   url     = {https://github.com/pnnl/NWQLib}
 }

@@ -15,7 +15,7 @@ from nwqlib._prepared_execution import (
     submit_detached,
 )
 from nwqlib._run_archive import load as load_run
-from test_nexus_backend import IO
+from _preparation_io import IO
 
 REVISION = "efd02262ff9c5def4f2eac1df6416c1ee2023d5b"
 

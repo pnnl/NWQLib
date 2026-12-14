@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 import pytest
-from test_nexus_backend import IO
+from _preparation_io import IO
 
 from nwqlib.backends.slurm import SlurmLauncher, SlurmProfile
 

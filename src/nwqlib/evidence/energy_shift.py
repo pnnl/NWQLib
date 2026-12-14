@@ -4,15 +4,15 @@ With the trial space held fixed, H->H+cI leaves S unchanged and adds cS to
 the projected Hamiltonian, so in exact arithmetic every Ritz value shifts by
 exactly c. For a Chebyshev trial space the span of T_k(K)|psi>, k<m, equals
 the span of H^k|psi>, k<m (Kirby, Motta and Mezzacapo, arXiv 2208.00567v4,
-Eq. (14)), and a shift does not change that span. The check reports
-abs(E_target-E_baseline-c), which is zero in exact arithmetic. It measures
-floating-point departure for exact or classical moments and also contains
-the sampling difference between two sampled runs. Both results must share
-error frame and sector. A relation established from the operator tables also
-requires matched basis, unit, preparations and subspace rule and order, so
-that the trial spaces are the same, and establishes H_target-H_baseline=cI
-exactly from the saved operators before the comparison. An asserted relation
-stays an open assumption of the check. This comparison is NWQLib's own design.
+p. 5, Eq. (14)), and a shift does not change that span. An overlap cutoff can
+still select different directions for the two solves. Even with exact
+moments, the discrepancy abs(E_target-E_baseline-c) can then be nonzero.
+
+Both results must share error frame and sector. The table comparison
+requires matching basis, unit, preparations, subspace rule and order.
+It checks H_target-H_baseline=cI exactly on the saved operator tables.
+It does not compare the spaces left after applying the overlap cutoffs.
+An asserted relation stays an open assumption of the check.
 
 References:
     Equation, theorem, section and page numbers in this module refer to the version that
@@ -200,9 +200,7 @@ class EnergyShiftOptions(Record):
     space held fixed, every Ritz value shifts by exactly c, so the value is
     zero. The [verification
     guide](../verification.md#two-result-energy-shift) derives this
-    (Kirby et al. (2023), Eq. (14)) and states what the value measures for
-    exact, classical and sampled moments. This comparison is NWQLib's own
-    design.
+    and explains when the two solves can use different subspaces.
 
     Both Results must share the output frame and sector. The `relation`
     decides how the operator relation is established:
@@ -210,15 +208,15 @@ class EnergyShiftOptions(Record):
     - With `relation="pauli_table"` or `"matrix_entries"`, the check first
       establishes `H_target - H_baseline = c I` exactly from the saved
       binary64 operator tables, with absent entries meaning zero. It also
-      requires the same basis, unit, preparations and subspace rule and
-      order, so that the two trial spaces are the same.
+      requires the same basis, unit, preparations, subspace rule and order.
     - With `relation="asserted"`, the stated assumption stays an open
       prerequisite, which keeps the check INCONCLUSIVE, and numerical
       agreement does not prove it.
 
-    A valid operator relation does not imply a zero discrepancy between
-    independently rounded or sampled Ritz values. Neither workload runs
-    again.
+    Compare the overlap cutoffs and ranks of the two solves. Even with
+    matching preparations, a cutoff can change which directions enter the
+    solve and hence the Ritz value. Rounding and sampling can also affect
+    the discrepancy. Neither workload runs again.
 
     Attributes:
         name: Required. Prefix of the check name, which is
@@ -348,7 +346,7 @@ def _endpoint(result):
 
 
 def _matched_coordinates(baseline, target):
-    """Require the same basis, unit, preparations and subspace rule and order, hence the same trial space."""
+    """Match the inputs that define the trial space before overlap truncation."""
     if (
         baseline.basis != target.basis
         or not baseline.unit.same_unit(target.unit)
@@ -464,10 +462,12 @@ def verify_energy_shift(result, *, options: EnergyShiftOptions):
     """Run the energy-shift check of a target Result against the baseline in `options`, running neither method again.
 
     `result.verify(checks=options)` calls this for Lanczos and FixedGCIM.
-    The target's saved energy, operator table and preparations are read
-    once. The exact operator relation is checked first, and the discrepancy
-    `abs(E_target - E_baseline - c)` is computed in exact rational
-    arithmetic.
+    For a table comparison, the check establishes the operator relation
+    from the saved inputs. An asserted relation remains an assumption.
+    When both energies are available, the check computes
+    `abs(E_target - E_baseline - c)` in exact rational arithmetic from
+    the recorded values. It does not check which overlap directions each
+    solve used.
 
     Args:
         result (Result): The target Lanczos or FixedGCIM Result, with its
@@ -485,9 +485,9 @@ def verify_energy_shift(result, *, options: EnergyShiftOptions):
     Raises:
         TypeError: If `options` is not an `EnergyShiftOptions`, or the
             Result has no saved energy endpoint.
-        ValueError: If the Results differ in frame or sector, basis, unit,
-            preparations or subspace rule, or the saved tables do not
-            establish the relation exactly.
+        ValueError: If the Results differ in frame or sector. A table
+            comparison also requires matching basis, unit, preparations,
+            subspace rule and order, and the exact operator relation.
     """
     if type(options) is not EnergyShiftOptions:
         raise TypeError("energy comparison requires concrete selected options")

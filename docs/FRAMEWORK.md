@@ -184,7 +184,7 @@ Each public name has one defining module. When you rename or replace a public na
 
 ## Execution modes
 
-The public `execution` choice (`"quantum"` or `"classical"`) and exact or sampled readout (`shots=None` or a positive shot count) are described in [Exact and sampled execution](scientist.md#exact-and-sampled-execution).
+[Exact and sampled execution](scientist.md#exact-and-sampled-execution) explains the public `execution` choice (`"quantum"` or `"classical"`), the readouts available and how each Method interprets `shots`.
 
 Lower-level circuit helpers take `ExecutionMode.STATEVECTOR` or `ExecutionMode.SHOTS` to choose how they run a circuit and read it out. These values are not a further public execution choice of a Method. A physical vector needs amplitudes with their phases. Amplitude, scalar and counts readouts never silently replace one another. Resource estimation and inspection of a prepared circuit stay separate operations.
 
@@ -216,8 +216,8 @@ Do not force every algorithm through one generic primitive. Each algorithm decla
 
 Algorithm-specific primitive choices:
 
-- QPE normally needs measured sampling (counts). It does not require an expectation primitive unless a specific method is written that way.
-- GCiM may use expectation estimation for Hamiltonian and overlap matrix elements. Fixed-basis validation can still use statevector or exact classical paths, and ADAPT-GCiM reuses the same projected-matrix solver after choosing its basis.
+- [QPE](algorithms/qpe.md#how-the-signal-is-measured) uses a single trajectory for exact quantum readout of QCELS, SPE and RFE. Sampled queries use counts, and quantum RWPE needs one measured bit for each feedback step.
+- [GCiM](algorithms/gcim.md#how-matrix-elements-are-obtained) and [QFD](algorithms/qfd.md#exact-readout-and-shots) obtain Hamiltonian and overlap matrix elements by reducing simulated states for exact readout or measuring counts for sampled readout. FixedGCIM, ADAPT-GCiM and QFD share the projected solver. FixedGCIM and ADAPT-GCiM also support classical execution.
 - LCHS (linear combination of Hamiltonian simulation) may require statevector readout for small cases, measured success probabilities for circuit demonstrations, and resource-only or theoretical modes for large circuits.
 
 Keep provider adapters thin. An adapter never hides an algorithmic choice such as QPE precision, Trotter order, postselection convention or the definition of an observable.
@@ -326,6 +326,8 @@ Each report declares its current format and keeps its complete scientific fields
 Static and adaptive reports keep the measurement settings and the compatible observation streams, with the iteration history of adaptive Methods (their saved iteration state). Seeds alone do not prove independence. Error combinations and checks keep their error frames (the quantity, metric and unit an error refers to), assumptions and sources. A nominal interval or residual does not establish total accuracy or that the ground state was identified. [Plan, compare and solve](scientist.md) and the algorithm guides describe the reports and verification that are supported.
 
 ## Documentation and commenting standard
+
+Link to NWQLib files and directories on GitHub using `main`, even when writing on a development branch. For a new or renamed file, use the path it will have on `main` after the merge. Check that path in the working tree. Use relative links between pages of this guide.
 
 Use Google-style docstrings. Docstrings for scientific methods include:
 

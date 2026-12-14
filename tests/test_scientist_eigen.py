@@ -2,6 +2,7 @@
 
 import math
 
+import nwqlib
 import numpy as np
 import pytest
 from nwqlib.core.planning import Plan, RandomStreams
@@ -9,6 +10,22 @@ from nwqlib.problems.records import Eigenproblem
 from nwqlib.algorithms.lanczos import Lanczos, SensitivitySampling
 from nwqlib.algorithms.gcim.fixed_basis import FixedGCIM
 from nwqlib._prepared_execution import Run
+
+
+def test_explicit_trial_subspace_uses_the_original_coordinates_and_excludes_full_spectrum_methods():
+    from nwqlib.algorithms import ApplicabilityError, RFE
+    from nwqlib.algorithms.gcim import FixedGCIMBasis
+    from nwqlib.problems import state_input
+
+    v = [2., 1., 0.]
+    basis = FixedGCIMBasis(preparations=(state_input(v).preparation,))
+    problem = Eigenproblem(A=np.diag([0., 1., 2.]), subspace=basis.reference)
+    for mode in ("classical", "quantum"):
+        result = nwqlib.solve(problem, method=FixedGCIM(basis=(v,)), execution=mode, seed=7)
+        assert result.eigenvalue == pytest.approx(1/5)
+        for method in (FixedGCIM(basis=([1., 0., 0.],)), RFE(initial_state=v)):
+            with pytest.raises(ApplicabilityError, match="subspace"):
+                nwqlib.plan(problem, method=method, execution=mode, seed=7)
 
 
 def execute(problem, method, mode="quantum", shots=None):
@@ -69,6 +86,7 @@ def test_sensitivity_actual_population_and_no_reacquisition(monkeypatch):
     assert run.rng.snapshot() == old_state and len(run.trace.events) == 4
     assert result.eigenvalue is not None
     assert again.eigenvalue == result.eigenvalue
+    assert run.wait() is result
     assert result.cutoff_source == "empirical_gram_rms"
     strict = result.analyze(cutoff_policy="confidence", overlap_fail_prob=.1)
     rec = result.plan.reconstruction
@@ -82,6 +100,27 @@ def test_sensitivity_actual_population_and_no_reacquisition(monkeypatch):
     assert looser.cutoff == max(1e-12, 3.*result.empirical_gram_noise_frobenius_rms)
     with pytest.raises(ValueError, match="accepts overlap_cutoff, cutoff_policy, noise_multiplier and overlap_fail_prob"):
         result.analyze(overlap_cutoff_policy="confidence")
+    # A NumPy real cutoff keeps its exact binary32 value, None keeps the policy's choice, and a boolean is
+    # refused before the analysis reads any data. A copy made with revise has no Plan to reanalyze.
+    assert result.analyze(overlap_cutoff=np.float32(.1)).analysis_cutoff == float(np.float32(.1)) != .1
+    # The summary shows the cutoff that a completed solve applied, chosen by the policy or set by the caller.
+    # The confidence cutoff here leaves no solve, so that summary names no cutoff.
+    for analyzed in (result, result.analyze(overlap_cutoff=.1)):
+        assert f"Overlap cutoff {analyzed._scalar_text(analyzed.cutoff)} ({analyzed.cutoff_source})" in str(analyzed)
+    assert strict.failure and strict.kept_rank is None and "Overlap cutoff" not in str(strict)
+    # SensitivitySampling plans quantum counts from total_shots. The guide's classical comparison drops it.
+    problem = Eigenproblem(A=[[1, 1], [1, 1]])
+    with pytest.raises(ValueError, match=r"execution='classical'.*method\.revise\(sampling=None\)"):
+        nwqlib.plan(problem, method=method, execution="classical", seed=7)
+    with pytest.raises(ValueError, match="conflicts with shots"):
+        nwqlib.plan(problem, method=method, shots=8, seed=7)
+    assert nwqlib.plan(problem, method=method.revise(sampling=None), execution="classical", seed=7).shots is None
+    assert result.analyze(overlap_cutoff=None).cutoff == result.cutoff
+    with monkeypatch.context() as patch, pytest.raises(ValueError, match="overlap_cutoff must be a finite real number"):
+        patch.setattr(type(method), "statistics", lambda *a, **k: pytest.fail("a refused cutoff read data"))
+        result.analyze(overlap_cutoff=True)
+    with pytest.raises(ValueError, match=r"result\.revise\(\.\.\.\).*Call analyze on the Result that solve"):
+        result.revise().analyze()
     assert run.rng.snapshot() == old_state and len(run.trace.events) == 4
     from nwqlib.algorithms.lanczos import numerical
     monkeypatch.setattr(numerical, "_projected_matrices",
@@ -186,6 +225,32 @@ def test_classical_recurrence_is_checked_once_at_planning():
         assert result.eigenvalue == pytest.approx(1 - np.sqrt(0.3125), abs=1e-12, rel=0)
 
 
+def test_a_setting_field_accepts_and_refuses_the_values_of_its_reanalysis():
+    """The constructor fields that `result.analyze(...)` also accepts as settings take what the reanalysis takes.
+
+    The four Methods' `overlap_cutoff` and Lanczos's `noise_multiplier` and
+    `overlap_fail_prob` keep the exact binary64 value of a NumPy float32 and
+    refuse a Python and a NumPy boolean, as the reanalysis does, where
+    the shared Real field type made `numpy.bool_(True)` the number 1.0.
+    """
+    from nwqlib.algorithms import ADAPT, QFD
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.problems import ingest_product
+
+    fields = (
+        (FixedGCIM, dict(basis=([1, 0],)), "overlap_cutoff"),
+        (QFD, dict(initial_state=ingest_product([[1, 0]]), time_step=.3, powers=(0, 1)), "overlap_cutoff"),
+        (ADAPT, dict(initial_state=[1, 1], pool=(ingest_pauli((("Y", 1j),), num_qubits=1),)), "overlap_cutoff"),
+        *((Lanczos, dict(initial_state=[1, 0], krylov_dimension=2), name)
+          for name in ("overlap_cutoff", "noise_multiplier", "overlap_fail_prob")),
+    )
+    for method_type, required, name in fields:
+        assert getattr(method_type(**required, **{name: np.float32(.1)}), name) == float(np.float32(.1)) != .1
+        for flag in (True, np.bool_(True)):
+            with pytest.raises(ValueError, match=name):
+                method_type(**required, **{name: flag})
+
+
 def test_adapt_commutator_actual_decision_and_reanalysis():
     from nwqlib.algorithms.gcim.adapt import ADAPT
     from nwqlib.operators import ingest_pauli
@@ -208,6 +273,15 @@ def test_adapt_commutator_actual_decision_and_reanalysis():
     assert result.selected == (0,) and result.stop_reason == "pool_exhausted"
     changed = result.analyze(overlap_cutoff=1e-8)
     assert changed.history == result.history and changed.data is result.data
+    # A NumPy real keeps its exact value, and a boolean is refused before the saved observations are read.
+    assert result.analyze(overlap_cutoff=np.float32(1e-8)).history == result.history
+    from nwqlib.algorithms.gcim import adapt_acquisition
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(adapt_acquisition, "_matched_query_chunks", lambda *a, **k: pytest.fail("a refused cutoff read data"))
+        for flag in (True, np.bool_(True)):
+            with pytest.raises(ValueError, match="overlap_cutoff"):
+                result.analyze(overlap_cutoff=flag)
     receipt, facts = result.verify(
         checks=AdaptVerificationOptions(name="residual", comparisons=("residual",))
     )
@@ -597,81 +671,84 @@ def test_matrix_energy_shift_preserves_original_input_relation(monkeypatch, tmp_
     run2.close()
 
 
-def test_energy_shift_relations_decide_the_exact_binary64_relation():
-    """The stored-table relation decides each hand-derived exact case on the recorded values.
+def test_a_quantum_energy_shift_compares_the_entries_of_the_original_matrices(tmp_path):
+    """Quantum execution measures a Pauli form of each matrix, and the shift check still compares the given entries.
 
-    Owners: energy_shift._triple_zero and _relation.
-    The cases separate the exact relation from rounded comparisons:
-    t == b + c accepts t = b = 1, c = eta.
+    Exact rational arithmetic on the binary64 entries decides each case, each shift being 1/2: in diag(1, .1) the
+    second entry becomes fl(.6), and fl(.6) - fl(.1) - 1/2 = -2**-55, so the relation fails. Both entries of
+    diag(1.25, .51) shift exactly, although the Pauli identity coefficient fl((a + b)/2) of the two matrices then
+    differs by 1/2 - 2**-53, so the same relation between Pauli inputs that the caller converted fails. The
+    three-dimensional matrix has three coordinates, not the four of its padded Pauli form, and its baseline is
+    dense and its shifted target CSC. Each shifted Result is saved and loaded before the check.
     """
-    from nwqlib.core.records import FrozenArray
-    from nwqlib.evidence import energy_shift
+    from fractions import Fraction
+    from scipy.sparse import csc_matrix
+    from nwqlib.evidence.energy_shift import EnergyShiftOptions
+    from nwqlib.operators import ingest_pauli
 
-    eta, big = 5e-324, float(np.finfo(float).max)
-    method = Lanczos(initial_state=[1, 0], krylov_dimension=2, overlap_cutoff=1e-14)
-    result, run = execute(Eigenproblem(A=np.diag([1.0, 2.0])), method, "classical")
-    endpoint = energy_shift._endpoint(result)
-    run.close()
+    def converted(a, b):
+        return ingest_pauli((("I", (a + b) / 2), ("Z", (a - b) / 2)), num_qubits=1)
 
-    def decided(relation, base, target, shift):
-        try:
-            relation(base, target, shift)
-        except ValueError as error:
-            assert "do not establish" in str(error)
-            return False
-        return True
+    cases = (([1.0, 0.1], False), ([1.25, 0.51], True), ([0.0, 1.0, 2.0], True))
+    for index, (diagonal, holds) in enumerate(cases):
+        assert all(Fraction(value + .5) - Fraction(value) == Fraction(1, 2) for value in diagonal) is holds
+        start = [1.0] + [0.0] * (len(diagonal) - 1)
+        baseline, shifted = np.diag(diagonal), np.diag(diagonal) + .5 * np.eye(len(diagonal))
+        if len(diagonal) == 3:
+            shifted = csc_matrix(shifted)
+        for method in (Lanczos(initial_state=start, krylov_dimension=1, input_conversion="dense_pauli"),
+                       FixedGCIM(basis=(start,), input_conversion="dense_pauli")):
+            first, second = (nwqlib.solve(Eigenproblem(A=matrix), method=method, execution="quantum", seed=7)
+                             for matrix in (baseline, shifted))
+            second = nwqlib.load_result(second.save(tmp_path / f"{index}-{type(method).__name__}"))
+            options = EnergyShiftOptions.for_result(first, name="shift", shift=.5, tolerance=1e-12)
+            assert options.relation == "matrix_entries"
+            if holds:
+                # Exact readout forms each energy from a few binary64 operations on values of order one, so the
+                # discrepancy is a few units in the last place, far below 1e-12.
+                value = second.verify(checks=options)[1][0].fact.value
+                assert value.numerator / value.denominator < 1e-12
+            else:
+                with pytest.raises(ValueError, match="exact H\\+cI relation"):
+                    second.verify(checks=options)
+            if len(diagonal) == 3:
+                # The quantum padding does not change the supplied reference.
+                original = nwqlib.solve(Eigenproblem(A=baseline), method=method, execution="classical", seed=7)
+                cross = EnergyShiftOptions.for_result(original, name="shift", shift=.5, tolerance=1e-12)
+                value = second.verify(checks=cross)[1][0].fact.value
+                assert value.numerator / value.denominator < 1e-12
+            if diagonal == [1.25, 0.51]:
+                first, second = (nwqlib.solve(Eigenproblem(A=converted(a, b)), method=method, execution="quantum",
+                                              seed=7) for a, b in ((1.25, .51), (1.75, 1.01)))
+                options = EnergyShiftOptions.for_result(first, name="shift", shift=.5, tolerance=1e-12)
+                assert options.relation == "pauli_table"
+                with pytest.raises(ValueError, match="exact H\\+cI relation"):
+                    second.verify(checks=options)
 
-    def tables(rows, table):
-        """Two-column keys and (real, imag) values. A one-qubit Pauli key is its X and Z mask.
 
-        A dense table holds the four entries of the 2-by-2 matrix in row-major order.
-        """
-        if table == "dense_matrix":
-            values = np.zeros((4, 2))
-            for row, column, real, imag in rows:
-                values[2 * row + column] = real, imag
-            return endpoint.revise(table=table, table_keys=None, table_values=FrozenArray(values))
-        masks = {"I": (0, 0), "X": (1, 0), "Z": (0, 1), "Y": (1, 1)}
-        keys = [masks[row[0]] for row in rows] if table == "pauli_terms" else [row[:2] for row in rows]
-        values = [(row[1], 0.0) for row in rows] if table == "pauli_terms" else [row[2:] for row in rows]
-        return endpoint.revise(table=table, table_keys=FrozenArray(np.array(keys, dtype=np.int64).reshape(-1, 2)),
-                               table_values=FrozenArray(np.array(values, dtype=np.float64).reshape(-1, 2)))
+def test_a_higher_cutoff_on_one_result_moves_the_energy_shift_discrepancy_from_zero_to_one():
+    """ZI in the basis (|00>, |++>): S_01 = 1/2, H_00 = 1, H_01 = 1/2, H_11 = 0 and the overlap spectrum 1/2, 3/2.
 
-    def relation(table, base_table=None, target_table=None):
-        return lambda base, target, shift: energy_shift._relation(
-            tables(base, base_table or table), tables(target, target_table or table), shift, table, max_bytes=10**6)
+    At the cutoff 1/4 both Results keep both directions, with the lowest
+    Ritz values -1/3 and -1/3 + 1/2, so the discrepancy |E' - E - 1/2| is
+    zero up to rounding, here below 1e-12. Reanalyzing only the shifted
+    Result at the cutoff 1 keeps the direction (1, 1)/sqrt(2), whose energy
+    is (1 + 2/2 + 0)/(2 + 2/2) + 1/2 = 7/6, so the discrepancy becomes 1.
+    The kept ranks 2 and 1 show that the two solves used different spaces.
+    """
+    from nwqlib import solve
+    from nwqlib.evidence.energy_shift import EnergyShiftOptions
+    from nwqlib.operators import ingest_pauli
 
-    pauli, matrix = relation("pauli_terms"), relation("matrix_entries")
-    # Dense tables, alone or against stored entries, decide every matrix case alike.
-    dense = [relation("matrix_entries", *kinds) for kinds in (
-        ("dense_matrix", None), (None, "dense_matrix"), ("dense_matrix", "dense_matrix"))]
-    pauli_cases = [
-        ((("I", 1.0),), (("I", 1.0),), eta, False),  # t = b = 1, c = eta: residual -eta.
-        ((("I", 1.0),), (("I", 3.0),), 2.0, True),
-        ((("Z", 0.5),), (("Z", 0.5),), 0.0, True),  # Pair (-0.5, 0.5): -0.5 == -0.5.
-        ((("Z", 0.5),), (("Z", 0.25),), 0.0, False),  # Pair (-0.5, 0.25): -0.5 != -0.25.
-        ((("I", 1.0),), (), -1.0, True),  # Identity pair (-1, 1): -1 == -1.
-        ((), (("Z", 0.5),), 0.0, False),
-        ((("Z", -0.0),), (), 0.0, True),
-    ]
-    matrix_cases = [
-        (((0, 0, eta, 0.0), (1, 1, eta, 0.0)), ((0, 0, 2 * eta, 0.0), (1, 1, 2 * eta, 0.0)), eta, True),
-        (((0, 0, eta, 0.0), (1, 1, eta, 0.0)), ((0, 0, 2 * eta, 0.0), (1, 1, 2 * eta, 0.0)), 2 * eta, False),
-        (((0, 0, -big, 0.0), (1, 1, -big, 0.0)), ((0, 0, big, 0.0), (1, 1, big, 0.0)), big, False),
-        (((0, 0, 1.0, 0.0),), ((0, 0, 2.0, 0.0),), 1.0, False),  # Missing diagonal (1, 1).
-        (((0, 1, 0.5, 0.25),), ((0, 1, 0.5, 0.25), (0, 0, 1.0, 0.0), (1, 1, 1.0, 0.0)), 1.0, True),
-        (((0, 1, 0.5, 0.25),), ((0, 1, 0.5, -0.25),), 0.0, False),
-        ((), (), 0.0, True),
-        ((), (), 1.0, False),
-        # Zero shift with equal imaginary parts and no off-diagonal keys, so
-        # only the diagonal real parts decide.
-        (((0, 0, 1.0, 0.0), (1, 1, 1.0, 0.0)), ((0, 0, 2.0, 0.0), (1, 1, 1.0, 0.0)), 0.0, False),
-    ]
-    for base, target, shift, expected in pauli_cases:
-        assert decided(pauli, base, target, shift) is expected
-    for base, target, shift, expected in matrix_cases:
-        assert decided(matrix, base, target, shift) is expected
-        assert all(decided(variant, base, target, shift) is expected for variant in dense)
+    method = FixedGCIM(basis=([1, 0, 0, 0], [.5, .5, .5, .5]), overlap_cutoff=.25)
+    baseline, shifted = (solve(Eigenproblem(A=ingest_pauli(rows, num_qubits=2)), method=method, execution="classical")
+                         for rows in ((("ZI", 1.),), (("ZI", 1.), ("II", .5))))
+    assert baseline.eigenvalue == pytest.approx(-1 / 3, abs=1e-15)
+    options = EnergyShiftOptions.for_result(baseline, name="shift", shift=.5, tolerance=1e-12)
+    for result, rank, discrepancy in ((shifted, 2, 0), (shifted.analyze(overlap_cutoff=1.), 1, 1)):
+        value = result.verify(checks=options)[1][0].fact.value
+        assert result.pencil.kept_rank == rank
+        assert abs(value.numerator / value.denominator - discrepancy) < 1e-12
 
 
 def test_packed_hamiltonian_conversion_charges_its_arrays_not_records_of_dropped_words():

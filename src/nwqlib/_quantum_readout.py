@@ -954,6 +954,96 @@ def pair_float(pair):
     return value if isfinite(value) and (value != 0 or pair[0] == 0) else None
 
 
+def projected_record_fields(data, chunk, label):
+    """Return the fields of the saved exact-reduction record of ``chunk``, checked against the record that produced it.
+
+    LCHS and QLS each build their own record from these fields. The circuit
+    width is that of the bound declaration, whose coordinates and selector
+    bits partition the circuit's qubits, so the amplitude counts
+    (``populations``) come from the declaration and not from the saved data.
+    The routine that reduced the state bounds the masses it formed from
+    saved amplitudes with its scaled two-pass allowance and resolves only the
+    receipt's amplitude-derived masses label. Mass validation uses the
+    resulting saved-state error of the receipt
+    (``PreparedArtifact.saved_state_error``, classical phase product
+    included), or its propagated probability window
+    (``saved_state_probability_window``) when another assumption remains
+    unavailable. The measurement and the reported result use this same pair.
+    ``label`` names the family in the errors.
+    """
+    import json
+
+    receipt = {receipt.content_id: receipt for receipt in data.receipts}.get(chunk.prepared_id)
+    if receipt is None or not chunk.declares_readout_of(receipt):
+        raise ValueError(f"{label} exact reduction needs its producing preparation receipt")
+    point = receipt.observation.point(chunk.point)
+    if point.kind != "reduction" or point.reducer != PROJECTED_MOMENTS:
+        raise ValueError("projected statistics require the projected_moments reducer")
+    parameters = json.loads(point.parameters)
+    width = len(parameters["coordinates"]) + len(parameters["success"]) + len(parameters["conditions"])
+    stats = projected_statistics(
+        chunk, parameters, width,
+        delta=receipt.saved_state_error(PROJECTED_MASS_EXCLUSIONS)[0],
+        window=receipt.saved_state_probability_window,
+    )
+    return dict(kernel=PROJECTED_KERNEL, **stats, populations=projected_populations(parameters, width),
+                contribution_id=chunk.content_id)
+
+
+def exact_projected_outputs(reduction, recovery, output):
+    """Form an exact scalar output of LCHS or QLS from its saved projected pairs.
+
+    Returns ``(value, numerator, norm_squared, physical_scale,
+    unavailable)``. With p the saved physical mass, q the saved moment and
+    Gamma the ``recovery``, NormalizedExpectation gives q/p (``pair_ratio``),
+    QuadraticForm Gamma**2 q and NormSquared Gamma**2 p
+    (``recover_scaled_pair``), and ``norm_squared`` is Gamma**2 p for each.
+    The physical scale is sqrt(p) composed with Gamma. For p = (m, e) the
+    root is sqrt(m) 2**(e/2) when e is even and sqrt(2m)/2 2**((e+1)/2) when
+    e is odd, which keeps the mantissa in [1/2, 1), so Gamma**2 is never
+    formed in binary64. With zero physical mass a normalized quantity is
+    unavailable, and a physical quadratic form or norm is zero. Without a
+    recovery, which a QLS Plan may have, the physical quantities and the
+    scale are None while the normalized ratio stays available.
+    """
+    from math import sqrt
+
+    from nwqlib.problems.inputs import PhysicalScale, compose_recovery
+    from nwqlib.problems.records import NormalizedExpectation, NormSquared
+
+    p, q = reduction.physical_mass, reduction.numerator
+    value = numerator = scale = unavailable = None
+    recovered = recover_scaled_pair(p, recovery)
+    norm = None if recovered is None else pair_float(recovered)
+    if recovery is not None:
+        if p[0] != 0:
+            m, e = p
+            root = sqrt(m * 2) if e % 2 else sqrt(m)
+            scale = compose_recovery(
+                PhysicalScale(mantissa=root / 2 if e % 2 else root, exponent=(e + 1) // 2 if e % 2 else e // 2),
+                recovery,
+            )
+        else:
+            scale = PhysicalScale(mantissa=0.0, exponent=0)
+    if isinstance(output, NormSquared):
+        value = norm
+        if value is None:
+            unavailable = "physical norm squared is unavailable or unrepresentable"
+    elif isinstance(output, NormalizedExpectation):
+        if p[0] == 0:
+            unavailable = "normalized quantity is undefined for zero physical mass"
+        else:
+            value = pair_ratio(q, p)
+            unavailable = None if value is not None else "normalized expectation is not representable"
+        numerator = value
+    else:
+        recovered = recover_scaled_pair(q, recovery)
+        value = None if recovered is None else pair_float(recovered)
+        unavailable = None if value is not None else "physical quadratic form is not representable"
+        numerator = value
+    return value, numerator, norm, scale, unavailable
+
+
 def _register_projected_moments():
     from nwqlib.core.planning import READOUT_REDUCERS, Reducer
 

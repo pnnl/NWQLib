@@ -392,12 +392,8 @@ def test_reopened_trajectory_keeps_every_point_association_without_replay(tmp_pa
             reopened.validate_observation(chunk)
             chunk.validate_unit_bound(receipt)
         assert reopened.trace.events[0].observation_id == ObservationView(chunks=chunks).content_id
-        # Telemetry joins the event to its ordered point collection once every point is collected.
-        from nwqlib.backends.telemetry import align_telemetry
-        assert align_telemetry(reopened).rows[0].collected_observation_ids == ()
         for chunk in chunks:
             reopened.collect(chunk)
-        assert align_telemetry(reopened).rows[0].collected_observation_ids == (reopened.trace.events[0].observation_id,)
         native = reopened._state["handles"][receipt.content_id]._restore_native()
     assert calls == []
     monkeypatch.undo()
@@ -631,7 +627,7 @@ def test_reduction_work_and_saved_states_are_admitted_before_native_preparation(
     wide = wide.revise(experiments=(Experiment(name="trajectory", setting="wide", observation=trajectory(
         reduction("end", None))),))._bind(blocks=wide.blocks)
     with Run(wide, limits=ExecutionLimits(simulator_memory_mb=1)) as run:
-        with pytest.raises(ValueError, match=r"saved state for point .end.: counted=1048576, requested=16\*2\*\*16, remaining=0"):
+        with pytest.raises(ValueError, match=r"at least 2097152 bytes \(2 MiB\) for its saved state for point .end. of 1048576"):
             prepare(wide.resolve("trajectory"), run=run, runtime=RuntimeOptions(seed=7))
         assert run.trace.preparations == 0
 
@@ -1055,8 +1051,9 @@ def _projected_mass_checkpoints(labels, state):
     correction (``statevector_roundoff`` of ``(0, 0)``), so its
     ``state_error`` and ``saved_state_error`` are ``native_state_error(0, c)
     = 5u`` when every label is resolved. The two returned callables run the actual
-    ``_trajectory_chunks`` on ``state`` and the actual LCHS
-    ``projected_moments`` on a stored chunk of ``state``. The stored chunk
+    ``_trajectory_chunks`` on ``state`` and, on a stored chunk of ``state``,
+    the publication of an exact LCHS scalar in ``lchs.analysis.analyze_quantum``:
+    ``LCHSProjectedMoments(**projected_record_fields(data, chunk, "LCHS"))``. The stored chunk
     is built under the window convention (an added "unitary" label), then
     bound to this receipt's identity, as a chunk that another receipt
     branch accepted. Exposure has no role in these mass checks, so the
@@ -1065,7 +1062,7 @@ def _projected_mass_checkpoints(labels, state):
     """
     import nwqlib._prepared_execution as execution
     from nwqlib import _quantum_readout as readout
-    from nwqlib.algorithms.lchs import analysis as lchs
+    from nwqlib.algorithms.lchs.primary_records import LCHSProjectedMoments
     from nwqlib.core import Source
     from nwqlib.core.planning import Realization
     from nwqlib.execution import LogicalPreparationReceipt, PreparedArtifact, RegisterMap
@@ -1090,7 +1087,9 @@ def _projected_mass_checkpoints(labels, state):
         native_quantum_layout=layout, logical_to_native=(0, 1, 2),
         probability_window_exclusions=labels, body_length=0, boundaries=(0,), statevector_roundoff=(0.0, 0.0))
     run = SimpleNamespace(run_id="r", backend=SimpleNamespace(kind="qiskit_aer"))
-    publish = lchs.projected_moments
+
+    def publish(data, chunk):
+        return LCHSProjectedMoments(**readout.projected_record_fields(data, chunk, "LCHS"))
 
     def acquire(record, amplitudes):
         prepared = SimpleNamespace(record=record, realization=realization, _setting="s", _bindings=())

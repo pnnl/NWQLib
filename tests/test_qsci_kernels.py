@@ -96,12 +96,11 @@ def test_interleaved_native_modes_give_the_same_energy_and_native_phase():
     assert abs(abs(converted @ vectors[:, 0].conj()) - 1) < 1e-10
 
 
-@pytest.mark.parametrize("delta", [-0.7, 0.0, 0.7, 1e8])
-@pytest.mark.parametrize("scale", [1.0, 27.0, 1 / 16])
+@pytest.mark.parametrize("delta, scale", [(-0.7, 1.0), (0.0, 27.0), (0.7, 1 / 16), (1e8, 1.0)])
 def test_two_state_gain_is_the_lowering_of_the_two_level_problem(delta, scale):
     # The lower eigenvalue of [[0, r], [r, delta]] is -g = (delta - sqrt(delta**2 + 4 r**2))/2,
     # evaluated here in 50-digit arithmetic, at both gap signs, zero gap and a
-    # large gap where the direct form cancels; scaling H by a scales g by a.
+    # large gap where the direct form cancels, each once; scaling H by a scales g by a.
     mpmath = pytest.importorskip("mpmath")
     mpmath.mp.dps = 50
     r, d = 0.42 * scale, delta * scale

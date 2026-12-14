@@ -41,8 +41,7 @@ def _options_snapshot(value, *, max_bytes):
     - A list, tuple or dictionary, ``32 + 16*len`` for its brackets and the
       separators of each entry. Dictionary keys are counted as strings.
 
-    docs/ENGINEERING_CONSTANTS.md ("Resource forecast and explicit inspection
-    bounds") registers these allowances.
+    docs/ENGINEERING_CONSTANTS.md ("Explicit inspection bounds") registers these allowances.
     """
     active = set()
     size = 0
@@ -488,12 +487,14 @@ class NativeDepthCapRefusal(ValueError):
         super().__init__(message)
 
 
-def check_native_depth_cap(prepared, cap):
-    """Refuse the prepared circuits of one submission when a requested native two-qubit depth limit is not met.
+def check_native_depth_cap(prepared, cap, *, run):
+    """Refuse a submission when a required prepared circuit does not meet the requested native depth limit.
 
     A Method's `before_submit` calls it with the prepared circuits of the
     submission and the limit the user requested, before the Run records the
-    submission. With `cap=None` it returns without reading anything, not even
+    submission. The Run also checks the other required circuits already
+    prepared, including those saved before a change of job size.
+    With `cap=None` it returns without reading anything, not even
     the installed package versions. With an integer limit, a prepared circuit
     is accepted when three conditions hold:
 
@@ -522,6 +523,7 @@ def check_native_depth_cap(prepared, cap):
     Args:
         prepared (tuple[PreparedHandle, ...]): The prepared work of the
             submission, as `before_submit` receives it.
+        run (Run): The Run that is about to submit the circuits.
         cap (int | None): The largest native two-qubit depth allowed, a
             nonnegative integer, or `None` for no limit.
 
@@ -535,12 +537,12 @@ def check_native_depth_cap(prepared, cap):
         return
     cap = integer(cap, "native two-qubit depth limit", 0)
     from importlib.metadata import version
-    for handle in prepared:
-        record = handle.record
+    versions = {}
+    for record in run._submission_records(prepared):
         if record.execution != "quantum_circuit":
             continue
         native = record.native_depth
-        refusal = dict(experiment=handle.realization.experiment, prepared_id=record.content_id, cap=cap,
+        refusal = dict(experiment=record.realization.experiment, prepared_id=record.content_id, cap=cap,
                        native_depth=native)
         if native is None or not native.qualified:
             raise NativeDepthCapRefusal(**refusal)
@@ -548,7 +550,9 @@ def check_native_depth_cap(prepared, cap):
             if source.reference != "importlib.metadata":
                 continue
             try:
-                installed = version(source.name)
+                if source.name not in versions:
+                    versions[source.name] = version(source.name)
+                installed = versions[source.name]
             except Exception as error:
                 # Any failed lookup leaves the installed version unknown,
                 # which cannot equal the recorded one.

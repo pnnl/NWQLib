@@ -48,11 +48,18 @@ def test_a_statevector_simulation_within_simulator_memory_is_prepared(width, mem
         assert [circuit.num_qubits for circuit in prepared.circuits] == [width]
 
 
-def test_a_statevector_simulation_beyond_simulator_memory_is_refused_before_lowering(monkeypatch):
+def test_a_statevector_simulation_beyond_simulator_memory_is_refused_before_lowering(monkeypatch, tmp_path):
+    """The refusal names the state's bytes and the limit, and a way on that the caller can take.
+
+    The caller of an open Run raises its limit. solve and prepare close the
+    Run they fail to return, so without a folder only a new call goes on,
+    and with one the folder is reopened first.
+    """
     from nwqlib.blocks import lowering
 
     selected = hadamard_expectation(17)
-    with Run(selected, backend=AerBackend(), limits=ExecutionLimits(simulator_memory_mb=1)) as run:
+    limits = ExecutionLimits(simulator_memory_mb=1)
+    with Run(selected, backend=AerBackend(), limits=limits) as run:
         with monkeypatch.context() as patch:
             patch.setattr(lowering, "_lower_qiskit", lambda *a, **k: pytest.fail("the memory check followed lowering"))
             with pytest.raises(ValueError) as refused:
@@ -61,6 +68,12 @@ def test_a_statevector_simulation_beyond_simulator_memory_is_refused_before_lowe
         assert "17 qubits" in message and f"{16 << 17} bytes" in message
         assert f"simulator_memory_mb=1 ({1 << 20} bytes)" in message and "run.extend_limits(simulator_memory_mb=" in message
         assert run.trace.preparations == 0 and run.trace.submissions == ()
+    with pytest.raises(ValueError) as refused:
+        nwqlib.solve(selected, backend=AerBackend(), limits=limits, progress=False)
+    assert "run.extend_limits" not in str(refused.value) and "ExecutionLimits(simulator_memory_mb=" in str(refused.value)
+    with pytest.raises(ValueError) as refused:
+        nwqlib.prepare(selected, backend=AerBackend(), limits=limits, directory=tmp_path / "kept", progress=False)
+    assert f"reopen {tmp_path / 'kept'} with load_run" in str(refused.value)
 
 
 def test_aer_counts_the_saved_amplitudes_and_probabilities_of_a_readout():
@@ -302,11 +315,17 @@ def test_noise_input_and_cached_native_preparations_reopen_without_serializing_a
     original preparation cache.
     """
     from qiskit import qpy
-    from qiskit_aer.noise import NoiseModel, ReadoutError, amplitude_damping_error
+    from qiskit import QuantumCircuit
+    from qiskit_aer.noise import NoiseModel, QuantumError, ReadoutError, PauliLindbladError, amplitude_damping_error
 
     model = NoiseModel()
     model.add_all_qubit_readout_error(ReadoutError([[0.9, 0.1], [0.2, 0.8]]))
     model.add_all_qubit_quantum_error(amplitude_damping_error(0.25), ["ry"])
+    # Both branches leave the second wire idle. The channel still acts on a two-qubit gate.
+    flip = QuantumCircuit(2)
+    flip.x(0)
+    model.add_all_qubit_quantum_error(QuantumError([(flip, .05), (QuantumCircuit(2), .95)]), ["cx"])
+    model.add_quantum_error(PauliLindbladError(["IX"], [.05]), ["cz"], [0, 1])
     expected = model.to_dict()
     encoded, decoded = [], []
     import nwqlib._run_archive as archive
@@ -339,8 +358,8 @@ def test_noise_input_and_cached_native_preparations_reopen_without_serializing_a
         assert run.trace.jobs == 0 and len(encoded) == 1 and not decoded
     with nwqlib.load_run(path, backend=metadata) as run:
         assert len(decoded) == 1
-        # The archive keeps the basis gates beside to_dict (_run_archive._noise_model_data).
-        same_native(decoded[0], {**expected, "basis_gates": sorted(model.basis_gates)})
+        assert decoded[0]["basis_gates"] == sorted(model.basis_gates)
+        assert run.backend._bound_noise_model()._default_quantum_errors["cx"].num_qubits == 2
         same_native(encode(run.backend._bound_noise_model()), expected)
         with monkeypatch.context() as patch:
             patch.setattr(
@@ -993,35 +1012,100 @@ def stop_the_second_preparation(selected, folder, monkeypatch, **options):
             nwqlib.prepare(selected, settings="all", directory=folder, progress=False, **options)
 
 
-def test_a_setting_measured_with_another_runs_circuit_needs_no_preparation_here(tmp_path):
-    """A circuit prepared in one Run of a Plan and measured in another counts as prepared in the second.
+def seventeen_qubits(gates, *, shots=None):
+    """<Z^17> of the state that ``gates`` ("x" or "ht") prepare from |0...0> on 17 qubits.
 
-    The receiving Run measured Z with the donor's circuit, so it prepares only X, which takes one preparation
-    and a second job. Its max_total_circuits=1 cannot hold that job, so resuming refuses before X is prepared,
-    and raising the limit to 2 continues. The donor keeps its preparation and no job. Z gives +1 on every
-    shot of |0>, so the value is 1 + 2 m for the mean m of the four +1/-1 X outcomes.
+    Each statevector simulation of 17 qubits holds a complex128 state of 16 * 2**17 bytes, 2 MiB.
     """
-    from nwqlib.operators.inputs import ingest_pauli
-    from nwqlib.problems import Expectation
+    from qiskit import QuantumCircuit
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.problems.inputs import state_input
 
-    selected = nwqlib.plan(Expectation(state=[1., 0.], observable=ingest_pauli((("Z", 1.), ("X", 2.)), num_qubits=1)),
-                           method=ExpectationMethod(), shots=4, seed=17)
-    with Run(selected, directory=tmp_path / "donor", progress=False) as donor:
-        circuit = prepare_experiment(selected.resolve(selected.experiments[0].name), run=donor)
-        with Run(selected, directory=tmp_path / "run", progress=False,
-                 limits=ExecutionLimits(max_total_circuits=1)) as run:
-            original = submit_experiment(circuit, run=run).attempt
-        assert (donor.trace.preparations, donor.trace.jobs) == (1, 0)
-    with nwqlib.load_run(tmp_path / "run", progress=False) as run:
-        with pytest.raises(ValueError, match="max_total_circuits=1 cannot admit the requested circuit acquisition"):
+    state = QuantumCircuit(17)
+    if gates == "x":
+        state.x(range(17))
+    else:
+        state.h(range(17))
+        state.t(range(17))
+    observable = ingest_pauli((("Z" * 17, 1.0),), num_qubits=17)
+    return nwqlib.plan(nwqlib.Expectation(state=state_input(state), observable=observable),
+                       method=ExpectationMethod(), shots=shots, seed=7)
+
+
+def reopened_with_memory(folder, mib, monkeypatch):
+    """Reopen the Run saved in ``folder`` as a computer whose physical memory, the default simulator memory, is ``mib`` MiB would."""
+    import nwqlib.execution
+
+    monkeypatch.setattr(nwqlib.execution, "physical_memory_bytes", lambda: mib << 20)
+    return nwqlib.load_run(folder, progress=False)
+
+
+def prepared_with_default_memory(chosen, folders):
+    """Prepare the one setting of ``chosen`` with the default simulator memory, this computer's, and save it in each folder."""
+    with nwqlib.prepare(chosen, directory=folders[0], progress=False).run as run:
+        for folder in folders[1:]:
+            run.save(folder)
+
+
+def test_a_saved_circuit_runs_within_the_simulator_memory_of_the_computer_that_reopens_it(tmp_path, monkeypatch):
+    """X on each of 17 qubits gives the basis state |1...1>, so <Z^17> = (-1)**17 = -1 exactly.
+
+    Under simulator_memory_mb=1 a Run refuses to prepare the exact simulation of its 2 MiB state. A Run prepared
+    with this computer's memory and reopened where 1 MiB is the default refuses the saved circuit before it records
+    an attempt, and reopened where 2 MiB is the default it runs that circuit without preparing it again.
+    """
+    chosen = seventeen_qubits("x")
+    with Run(chosen, limits=ExecutionLimits(simulator_memory_mb=1), progress=False) as run:
+        with pytest.raises(ValueError, match=r"2097152 bytes .* simulator_memory_mb=1"):
+            prepare_experiment(chosen.resolve(chosen.experiments[0].name), run=run)
+        assert run.trace.preparations == 0
+    prepared_with_default_memory(chosen, (tmp_path / "run",))
+    with reopened_with_memory(tmp_path / "run", 1, monkeypatch) as run:
+        with pytest.raises(ValueError, match="2097152 bytes"):
             run.wait(timeout=0)
-        assert (run.trace.preparations, run.trace.jobs) == (0, 1)
-        run.extend_limits(max_total_circuits=2)
-        result = run.wait(timeout=0)
-        z, x = run.observations.chunks
-        assert z.attempt == original != x.attempt and (run.trace.preparations, run.trace.jobs) == (1, 2)
-    outcomes = dict(zip(x.histogram().index_list(), x.histogram().weights.tolist()))
-    assert result.value == pytest.approx(1 + 2 * (outcomes.get(0, 0) - outcomes.get(1, 0)) / 4, abs=1e-14)
+        assert run.trace.events == ()
+    with reopened_with_memory(tmp_path / "run", 2, monkeypatch) as run:
+        assert run.wait(timeout=0).value == -1.0
+        assert (run.trace.preparations, len(run.trace.events)) == (1, 1)
+
+
+def test_a_state_set_directly_must_fit_the_memory_of_the_computer_that_reopens_it(tmp_path, monkeypatch):
+    """(|0...0> + |1...1>)/sqrt(2) on 17 qubits has <Z^17> = (1 - 1)/2 = 0.
+
+    A Run with this computer's memory sets this vector as Aer's initial state, which with the live state and Aer's
+    copy holds 48 * 2**17 bytes (6 MiB) and, with the 8 bytes of the expectation, does not fit 6 MiB. Reopened where
+    6 MiB is the default, the Run refuses that circuit before it records an attempt, although the 2 MiB state alone
+    would fit. Reopened where 7 MiB is the default, a copy of the same Run runs it.
+    """
+    from nwqlib.operators import ingest_pauli
+
+    state = np.zeros(1 << 17)
+    state[0] = state[-1] = 2 ** -.5
+    chosen = nwqlib.plan(nwqlib.Expectation(state=state, observable=ingest_pauli((("Z" * 17, 1.0),), num_qubits=17)),
+                         method=ExpectationMethod(), seed=7)
+    prepared_with_default_memory(chosen, (tmp_path / "small", tmp_path / "large"))
+    with reopened_with_memory(tmp_path / "small", 6, monkeypatch) as run:
+        with pytest.raises(ValueError, match="whole initial state of 17 qubits"):
+            run.wait(timeout=0)
+        assert run.trace.events == ()
+    with reopened_with_memory(tmp_path / "large", 7, monkeypatch) as run:
+        assert run.wait(timeout=0).value == pytest.approx(0.0, abs=1e-12)
+
+
+def test_aer_simulates_a_saved_counts_circuit_within_the_memory_of_the_computer_that_reopens_it(tmp_path, monkeypatch):
+    """Aer simulates H then T on each of 17 qubits as a 2 MiB statevector, which its own check refuses under 1 MiB.
+
+    NWQLib leaves the memory of a counts simulation to Aer and passes it the Run's current simulator memory. A copy
+    of a Run prepared with this computer's memory therefore fails where 1 MiB is the default and returns its four
+    shots where 2 MiB is.
+    """
+    chosen = seventeen_qubits("ht", shots=4)
+    prepared_with_default_memory(chosen, (tmp_path / "small", tmp_path / "large"))
+    with reopened_with_memory(tmp_path / "small", 1, monkeypatch) as run:
+        with pytest.raises(RuntimeError, match="Insufficient memory"):
+            run.wait(timeout=0)
+    with reopened_with_memory(tmp_path / "large", 2, monkeypatch) as run:
+        assert run.wait(timeout=0).data.observations.chunks[0].returned_shots == 4
 
 
 def test_prepare_all_settings_failure_at_a_later_setting_submits_nothing_on_resume(tmp_path, monkeypatch):
@@ -1123,21 +1207,109 @@ def test_a_rebuild_request_with_nothing_to_rebuild_changes_nothing(tmp_path, mon
         assert run.trace.preparations == 2 and run.trace.jobs == 0
 
 
-def test_an_adaptive_method_keeps_its_own_refusal_with_the_rebuild_request(tmp_path, monkeypatch):
-    """RWPE chooses each next setting from data, so it has no fixed rows, and the request adds no preparation to it."""
+def test_an_rwpe_step_interrupted_in_its_preparation_is_rebuilt_only_on_request(tmp_path, monkeypatch):
+    """An 8-step RWPE Run stops while it prepares step 5, after that preparation was counted.
+
+    Rebuilding step 5 uses its saved seed. With room for 8 preparations
+    the Run completes step 7, then stops before preparing step 8. One
+    additional preparation suffices to match the uninterrupted result.
+    """
     from nwqlib import Eigenproblem
     from nwqlib.algorithms.qpe import RWPE
+    from nwqlib.blocks import lowering
 
-    selected = nwqlib.plan(Eigenproblem(A=[[.4, 0.], [0., -.7]]), method=RWPE(initial_state=[1., 0.], max_steps=3, tau=.2),
-                           shots=1, seed=7)
+    def selected():
+        return nwqlib.plan(Eigenproblem(A=[[.4, 0.], [0., -.7]]),
+                           method=RWPE(initial_state=[1., 0.], max_steps=8, tau=.2), shots=1, seed=7)
+
+    reference = nwqlib.solve(selected(), progress=False)
+    original, calls = lowering._lower_qiskit, []
+
+    def fails_fifth(*args, **kwargs):
+        calls.append(None)
+        if len(calls) == 5:
+            raise RuntimeError("lowering stopped")
+        return original(*args, **kwargs)
+
     with monkeypatch.context() as patch:
-        fail_the_second_lowering(patch)
-        prepared = nwqlib.prepare(selected, directory=tmp_path / "run", progress=False)
+        patch.setattr(lowering, "_lower_qiskit", fails_fifth)
+        prepared = nwqlib.prepare(selected(), directory=tmp_path / "run", progress=False,
+                                  limits=ExecutionLimits(max_total_circuits=8))
         with prepared.run as run, pytest.raises(RuntimeError, match="lowering stopped"):
             nwqlib.submit(prepared)
-    for rebuild in (False, True):
-        with nwqlib.load_run(tmp_path / "run", backend=AerBackend(), progress=False) as run:
-            before = run.trace.preparations
-            with pytest.raises(RuntimeError, match="no replacement was built"):
-                run.resume(rebuild_preparations=rebuild)
-            assert run.trace.preparations == before
+    with nwqlib.load_run(tmp_path / "run", backend=AerBackend(), progress=False) as run:
+        assert (run.trace.preparations, len(run.trace.events)) == (5, 4)
+        with pytest.raises(RuntimeError, match="no replacement was built"):
+            run.resume()
+        assert run.trace.preparations == 5
+        with pytest.raises(ValueError, match="max_total_circuits"):
+            run.resume(rebuild_preparations=True)
+        assert (run.trace.preparations, len(run.trace.events)) == (8, 7)
+        run.extend_limits(max_total_circuits=9)
+        result = run.wait()
+        assert (run.trace.preparations, len(run.trace.events), sum(e.shots for e in run.trace.events)) == (9, 8, 8)
+        seeds = [record.runtime.seed for record in run.prepared_artifacts]
+    assert seeds == [record.runtime.seed for record in reference.data.receipts]
+    assert result.value == reference.value and result.processed_steps == 8
+
+
+@pytest.mark.parametrize("depth, computed", [(100, False), (1, True), (None, False)])
+def test_a_batch_stops_at_its_first_circuit_whose_native_depth_cannot_meet_the_limit(tmp_path, depth, computed):
+    """A native depth limit refuses a batch at its first prepared circuit that cannot meet it, before the backend prepares the next.
+
+    QFD's pilot stage under PencilSampling(2048, 0.5) runs on a backend that
+    sends four circuits in one job, and one refused circuit refuses its
+    whole job. A backend that computes no native depth leaves the depth of
+    every circuit unknown, so with `max_2q_depth=100` the Run prepares one
+    circuit and submits nothing, also when it is resumed. A backend that
+    reports each circuit's native two-qubit depth, computed by
+    `inspect_native_depth` on the circuit compiled for a local target of CX
+    and one-qubit gates, lets the Run prepare the pilot's product-state
+    settings, of depth at most 1, and stop at the first controlled evolution,
+    whose depth exceeds `max_2q_depth=1`, with the rest of the job unprepared.
+    Without a depth limit the same batch prepares its four circuits and
+    sends them in one job.
+    """
+    from dataclasses import replace
+    from typing import ClassVar
+
+    from qiskit import transpile
+    from qiskit.transpiler import Target
+
+    from nwqlib.algorithms import QFD
+    from nwqlib.algorithms.gcim import PencilSampling
+    from nwqlib.backends.inspection import NativeDepthCapRefusal, inspect_native_depth
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.problems import ingest_product
+
+    class FourPerJob(InjectedBackend):
+        _batching: ClassVar[dict] = {"max_circuits_per_job": 4}
+
+    class CompiledDepth(FourPerJob):
+        def prepare(self, circuit, **arguments):
+            target = Target.from_configuration(basis_gates=["cx", "rz", "sx", "x", "measure"],
+                                               num_qubits=circuit.num_qubits)
+            native = transpile(circuit, target=target, optimization_level=0, seed_transpiler=0)
+            return replace(super().prepare(circuit, **arguments), native_depth=inspect_native_depth(native, target))
+
+    method = QFD(initial_state=ingest_product([[.6, .8], [1., 0.]]), time_step=.5, powers=(0, 1), max_2q_depth=depth,
+                 sampling=PencilSampling(total_shots=2048, pilot_fraction=.5))
+    plan = nwqlib.plan(Eigenproblem(A=ingest_pauli((("ZZ", 1.), ("XI", .5)), num_qubits=2)), method=method, seed=7)
+    with Run(plan, backend=(CompiledDepth if computed else FourPerJob)(), directory=tmp_path / "run",
+             progress=False) as run:
+        if depth is None:
+            run.resume()
+            assert run.trace.preparations == len(run.trace.events) == 4 and run.trace.jobs == 1
+            return
+        for _ in range(2):
+            with pytest.raises(NativeDepthCapRefusal) as refused:
+                run.resume()
+            *shallow, deep = run.prepared_artifacts
+            assert refused.value.prepared_id == deep.content_id and not run.trace.events
+            if computed:
+                assert shallow and all(record.native_depth.native_two_qubit_depth <= depth for record in shallow)
+                assert deep.native_depth.native_two_qubit_depth > depth and len(run.prepared_artifacts) < 4
+            else:
+                assert not shallow and deep.native_depth is None
+        prepared = run.trace.preparations
+    assert [kind for kind, _ in InjectedBackend.calls].count("prepare") == prepared

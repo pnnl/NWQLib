@@ -40,13 +40,13 @@ References:
     arXiv:2212.09205v1 doi:10.1103/PhysRevResearch.5.023200
 """
 
-from nwqlib._limits import ResourceLimitError, exceeds, memory_limit
-from nwqlib._validation import reanalysis_settings
+from nwqlib._limits import ResourceLimitError, exceeds
+from nwqlib._validation import AnalysisReal, reanalysis_settings
 
 from math import fsum, isfinite, sqrt
 from typing import Annotated, ClassVar, Literal
 import numpy as np
-from pydantic import Field, StrictBool, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, model_validator
 from nwqlib.algorithms.protocol import Method, AlgorithmDescriptor, ApplicabilityError
 from nwqlib.algorithms._eigen_inputs import (
     _mean_diagonal,
@@ -55,7 +55,7 @@ from nwqlib.algorithms._eigen_inputs import (
     state_direction,
     preparation_requirements,
 )
-from nwqlib.algorithms._eigen_support import matched_chunks, host_construction
+from nwqlib.algorithms._eigen_support import matched_chunks, host_construction, sampled_counts
 from nwqlib._projected_eigensolver import (
     _sampled_pencil_diagnostics,
     _solve_projected_pencil,
@@ -463,22 +463,10 @@ class PencilSampling(_ConstructorDisplay, Record):
     **Planning checks.** For `FixedGCIM` and `QFD`, planning rejects a
     budget below four shots per setting and gives m in its message.
 
-    For `FixedGCIM` and `QFD`, planning also checks the grouped analysis of
-    one stage against `max_analysis_work` and `max_bytes` before any shot.
-    This check uses the larger stage budget `max(B_p, B - B_p)` for either
-    stage because the main shots are not known at planning, so it can
-    reject a budget whose actual allocation would fit. A rejection names the
-    limit to increase or the parameters to reduce.
-
-    `ADAPT` knows its final basis only after its growth. Its planning
-    requires `total_shots` of at least `4m*` for the `m*` grouped settings
-    of the largest basis the Plan can reach, because the budget cannot
-    change once growth has spent its shots.
-
-    For `ADAPT`, the grouped analysis of one stage is checked against
-    `max_bytes` and `max_products` on the basis that growth ends with,
-    before the first pilot shot. The split and the allocation of an ADAPT
-    run use the m settings of that basis, and `m <= m*`.
+    `ADAPT` checks the budget for its selected basis when growth ends.
+    If fewer than 4m shots are available it reports `insufficient_final_shots`.
+    Each Method checks its analysis limits using the actual histogram
+    sizes before decoding the counts.
 
     For `FixedGCIM` and `QFD`, because the main stage chooses its shots from
     the pilot, `prepare(plan, settings="all")` is rejected, and
@@ -486,9 +474,7 @@ class PencilSampling(_ConstructorDisplay, Record):
 
     Attributes:
         total_shots: Required. Positive integer number of shots of both
-            stages and all settings, at least 4m for m settings. The `ADAPT`
-            method requires at least `4m*` for the `m*` settings of the
-            largest basis its Plan can reach.
+            stages and all settings, at least 4m for m settings.
         pilot_fraction: Required, a finite number strictly between 0 and 1.
             Requested share of `total_shots` for the pilot stage, adjusted so
             that each stage keeps at least two shots per setting.
@@ -1034,8 +1020,9 @@ class GroupMoment(Record):
     the same histogram.
 
     With N returned shots of one fixed setting, the sample-mean variances
-    and covariance are the unbiased sample covariance divided again by N,
-    for N > 1. With ``w_a = n_a/N`` the weight of the ``n_a`` shots in
+    and covariance are the sample covariance divided again by N, for N > 1.
+    They are unbiased when the shots are independent and identically
+    distributed. With ``w_a = n_a/N`` the weight of the ``n_a`` shots in
     stored bin a and the residuals ``dY_a = Y_a - mean(Y)`` and
     ``dX_a = X_a - mean(X)``, they are evaluated as
 
@@ -1156,7 +1143,12 @@ class OverlapNoiseEstimate(Record):
     `frobenius_rms` is ``sqrt(2 sum_(i<j) sum_q V_S(i,j,q))`` over the measured
     quadratures q of each off-diagonal entry. For N shots of one setting with
     ancilla mean m, ``V = (1 - m**2)/(N - 1)`` is the unbiased estimate of the
-    variance of that sample mean, and independent repeats of a setting pool as
+    variance of that sample mean when the shots are independent and share one
+    expected ancilla value, that is, for independent and identically
+    distributed +-1 outcomes. Independence alone is not enough, since two
+    independent shots, one that always gives +1 and one that always gives
+    -1, have a sample mean of 0 with variance 0 while V = 1. Independent
+    repeats of a setting pool as
     ``sum_a w_a**2 V_a`` with ``w_a = N_a/sum_b N_b``
     (`SampledPairVariance.overlap`).
 
@@ -1192,7 +1184,8 @@ class OverlapNoiseEstimate(Record):
     `population`. The values are:
 
     - `"fixed_design"`: measurements of a basis fixed in advance, where the
-      variance estimate is unbiased for independent shots.
+      variance estimate is unbiased for independent shots that share one
+      expected value.
     - `"main_after_pilot"`: main-stage measurements of `PencilSampling`,
       without the pilot, and for `ADAPT` conditional on the basis that other
       measurements selected.
@@ -1444,6 +1437,13 @@ class ProjectedPencil(Record):
         """
         return tuple(row[0] for row in self.coordinate_vectors) if self.eigenvalues else ()
 
+    def _cutoff_summary(self):
+        """Show the rank when the cutoff was applied, including an empty subspace."""
+        if self.failure_reason and self.failure_reason != "no_usable_overlap_subspace":
+            return []
+        return [f"Overlap cutoff {Result._scalar_text(self.overlap_cutoff)}: kept rank "
+                f"{self.kept_rank}/{len(self.overlap_eigenvalues)}"]
+
     def _sampled_summary(self):
         if self.overlap_filter != "sampled_positive_subspace":
             return []
@@ -1582,16 +1582,24 @@ class ShotAllocation(Record):
         "rounded difference of the two lowest offset-free Ritz values of the pilot solve")
     pilot: ProjectedPencil | None
 
-    def _summary(self, pencil):
-        """Return the line that `print(result)` shows for this decision beside the main ``pencil``."""
+    def _summary(self, pencil, moments):
+        """Return the line that `print(result)` shows for this decision beside the main ``pencil``.
+
+        ``moments`` are the Result's main-stage ``group_moments``, one per
+        returned histogram, so their shots add up to the main shots that the
+        analysis used. These include selected additional main measurements and
+        can differ from the allocated ``main_shots``.
+        """
         if self.pilot is None:
             return ("Shot allocation: not applicable, because the operator is a multiple of the identity and needs "
                     "no shots")
         rule = "pilot allocation" if self.fallback_reason is None else f"uniform main stage ({self.fallback_reason})"
         main = "no" if pencil is None else pencil.kept_rank
-        return (f"Shot allocation: {rule}; {self.pilot_shots} pilot and {self.main_shots} main shots, kept rank "
-                f"{self.pilot.kept_rank} in the pilot and {main} in the main pencil. The local variance comes from a "
-                "linear model at the pilot solution and is not a confidence bound")
+        used = sum(moment.shots for moment in moments)
+        return (f"Shot allocation: {rule}; {self.pilot_shots} pilot and {self.main_shots} main shots allocated, "
+                f"{used} returned main shots analyzed; kept rank {self.pilot.kept_rank} in the pilot and {main} in "
+                "the main pencil. The local variance comes from a linear model at the pilot solution and the "
+                "allocated main shots and is not a confidence bound")
 
 
 def _check_shot_allocation(allocation, missing, plan, label):
@@ -2138,59 +2146,24 @@ def _pencil_admission(method, q, b, terms, nonidentity, shots, quadratures, labe
     ``method`` is the planning FixedGCIM or QFD, whose limit fields the
     checks read and whose class name the messages give, ``terms`` the
     recorded ``PauliArrays`` with ``nonidentity`` nonidentity rows on ``q``
-    system qubits, ``shots`` the shots per setting or None for the exact
-    pair route and ``quadratures`` the resolved quadratures. ``groups`` is
+    system qubits and ``quadratures`` the resolved quadratures. ``shots``
+    is None for exact pairs, the minimum per setting per stage with
+    ``PencilSampling`` and the count per setting otherwise. ``groups`` is
     the recorded QWC partition of a sampled Plan, empty otherwise, and
     ``e`` the number of settings: exact pair reductions or grouped
-    measurements. ``label`` starts the messages of the byte and planned-analysis
-    checks.
-
-    The projected solve and the one-group analysis floor are known
-    requirements before the actual grouping and setting construction.
-    Planning charges the grouped-pass law one chunk of m = min(s, 2**(n+1))
-    bins for each of the K settings of every group on the P = b(b+1)/2
-    pairs (copies=K). The planned work of G groups exceeds that of one
-    group by K(G - 1)m(c + 44), so for L > 0 and 1 <= G <= L one
-    group of all L terms bounds it from below before grouping. Only that
-    work is used, and the single group need not be a valid partition.
-    The projected solve and the grouped analysis are checked one after
-    another against max_analysis_work, so the limit they need is the larger
-    of their works, not their sum. The QWC grouping counts Pauli-word
-    comparisons, a different unit, and is checked only for its arrays
-    against max_bytes (``sampled_groups``).
-
-    Under ``sampling``, the Method's ``PencilSampling``, ``shots`` is the
-    two-shot marker of a counts Plan and no stage's tables are known, so
-    neither check reads it as a setting's shots. The floor charges each of
-    the K settings two bins, the stage minimum, and stays a work floor: for
-    every grouping that the budget admits, the stage bound below exceeds it
-    by ``(U - 2K)(c + 44) + (4w + 4)(U L_max - 2KL)``, with no oriented
-    view. The m = e settings are split by ``pilot_split``, which
-    refuses a budget below 4m, and the planned check charges both stages
-    with the stage-budget form of ``grouped_pass_requirements`` at
-    ``S = max(B_p, B_main)``, since that bound grows with S.
+    measurements. A complete sampled pass needs at least one populated
+    bin per setting. read_groups checks the actual bins before decoding.
     """
     owner = type(method).__name__
-    solve_need = _projected_solve_work(b)
-    if shots and nonidentity:
-        per_group = sampled_setting_count(b, 1, quadratures)
-        bins = 2 if sampling else min(shots, 1 << (q + 1))
-        _, analysis_floor = grouped_pass_requirements(
-            q, ((nonidentity, bins),), nonidentity, b, oriented=False, copies=per_group)
-        if exceeds(max(solve_need, analysis_floor), method.max_analysis_work):
-            raise ResourceLimitError(
-                f"{owner} known analysis requirements need at least "
-                f"{max(solve_need, analysis_floor)} work units, exceeding "
-                f"max_analysis_work={method.max_analysis_work}. "
-                f"Increase {owner}.max_analysis_work or reduce the basis or operator."
-            )
     # A sampled Plan records its QWC partition before settings expansion.
     # The scalar-identity shortcut acquires no pencil and needs no groups.
     groups = sampled_groups(terms, q, method) if shots and nonidentity else ()
     e = ((sampled_setting_count(b, len(groups), quadratures) if shots else pair_count(b, nonidentity))
          if nonidentity else 0)
     if sampling:
-        stage = max(pilot_split(sampling.total_shots, sampling.pilot_fraction, e))
+        pilot_split(sampling.total_shots, sampling.pilot_fraction, e)
+    if not nonidentity:
+        return groups, e
     # Bytes: the projected-solve allowance of the b-by-b pencil plus an
     # untuned 256 bytes per setting for its name, Setting, body/batch
     # Definitions and Experiment record, and for a sampled Plan the
@@ -2203,42 +2176,9 @@ def _pencil_admission(method, q, b, terms, nonidentity, shots, quadratures, labe
         f"{label} selected pairs and projected workspace",
     )
     _check_projected_solve_work(b, method.max_analysis_work, "projected solve", owner)
-    if e and sampling:
-        # Each descriptor holds the common bins H that a table of one stage
-        # of `stage` shots can store, and C = K G = M (grouped_pass_requirements).
-        analysis_bytes, analysis_work = grouped_pass_requirements(
-            q, [(len(group.indices), min(stage, 1 << (q + 1))) for group in groups], nonidentity, b,
-            oriented=False, copies=per_group, shot_total=stage)
-        for field, need, limit in (("max_bytes", analysis_bytes, memory_limit(method.max_bytes)),
-                                   ("max_analysis_work", max(solve_need, analysis_work), method.max_analysis_work)):
-            if exceeds(need, limit):
-                unit = "data bytes" if field == "max_bytes" else "work units"
-                raise ResourceLimitError(
-                    f"{label} planned grouped analysis of one PencilSampling stage of at most {stage} shots needs "
-                    f"at most {need} {unit}, exceeding {field}={limit}. This conservative planning bound over "
-                    "the stage budget can refuse an allocation that would fit. Before any shot, raise "
-                    f"{owner}.{field} to at least {need} or reduce PencilSampling.total_shots, the basis size "
-                    "or the grouped observable.")
-    elif e and shots:
-        # One (L_g, m) descriptor per group, repeated for its K settings.
-        # The law increases with every bin count, readout_shape sets m and
-        # _decoded_chunk enforces it on backend output, zero-count bins
-        # included, and the common c-bit width covers the unused phase bit
-        # of a diagonal setting. read_groups checks the observed bins of
-        # every later pass.
-        analysis_bytes, analysis_work = grouped_pass_requirements(
-            q, [(len(group.indices), bins) for group in groups], sum(len(group.indices) for group in groups),
-            b, oriented=False, copies=per_group)
-        _check_bytes(analysis_bytes, method.max_bytes, f"{label} planned grouped analysis")
-        known = max(solve_need, analysis_work)
-        if exceeds(known, method.max_analysis_work):
-            raise ResourceLimitError(
-                f"{label} planned grouped analysis needs at most {known} work units "
-                f"for one acquisition per setting, the known complete analysis "
-                f"requirement, exceeding max_analysis_work={method.max_analysis_work}. "
-                f"Raise {owner}.max_analysis_work to at least {known} or reduce "
-                "shots, the basis size or the grouped observable."
-            )
+    if groups:
+        _GroupedPass(q, ((len(g.indices), 1) for g in groups), nonidentity, b,
+                     oriented=False, copies=e // len(groups)).check(method, owner, minimum=True)
     return groups, e
 
 
@@ -2409,14 +2349,14 @@ def group_requirements(c, terms, entries):
     return 8 * (w + 15) * entries + 8 * terms, entries * (c + 44 + (4 * w + 4) * terms) + terms * ((c - 1) * w + 1)
 
 
-def grouped_pass_requirements(num_qubits, chunks, terms, basis_size, *, oriented, copies=1, shot_total=None):
-    """Return the logical ``(bytes, work)`` of one grouped analysis pass over count chunks.
+class _GroupedPass:
+    """Logical bytes and work of one grouped analysis pass over count chunks.
 
     ``chunks`` lists ``(L_a, m_a)`` descriptors of the chunks of the pass:
     the term count of a chunk's group and its stored bins, explicit
-    zero-count bins included. ``copies``, a positive integer k, repeats
-    every descriptor k times without expanding the list, so J descriptors
-    describe C = kJ chunks. ``oriented`` says whether the pass builds a
+    zero-count bins included. At planning each group occurs once per
+    measured pair and quadrature, so ``copies`` multiplies the sums while
+    all reductions reuse the largest workspace. ``oriented`` says whether the pass builds a
     second, oriented ``GroupMoment`` for every chunk. With c = n + 1,
     w = ceil(c/64), L nonidentity terms and T = sum_a L_a over the C chunks,
 
@@ -2435,86 +2375,90 @@ def grouped_pass_requirements(num_qubits, chunks, terms, basis_size, *, oriented
     keep for each chunk, setting and pair are not counted. They are small
     beside the count arrays, and they approach those arrays only when each
     setting has so few bins that the pass is small.
-
-    Repetition multiplies the decoded arrays, the canonical contributions
-    and sum_a W_a by k, with C and T. The workspace maximum is that of the
-    listed descriptors, zero for an empty list, and the label and
-    projected-solve terms do not depend on the chunks. Runtime passes list
-    their actual chunks with k = 1. FixedGCIM planning lists one
-    ``(L_g, m)`` per group with k = K, the settings of each group
-    (``sampled_setting_count`` with one group: b**2 with both parts and
-    b(b+1)/2 with real parts only), and o = 0. These describe one chunk of
-    m = min(s, 2**c) bins per setting of the complete pencil, and the law
-    then takes O(G) steps.
-
-    The law holds for any pass: the complete pencil or a subset of its
-    pairs, real-only or complex quadratures, unequal shot counts and
-    repeated chunks of one setting. It is monotone in every m_a, so upper
-    bounds on the bins of tables not yet acquired bound the pass. The
-    allowance covers the decoded arrays of the pass population, one
-    reduction workspace, the canonical contributions, the oriented view
-    when built, the labels and the projected solve. It is a logical model
-    in the units of ``group_requirements``, not the process's resident
-    memory, and covers neither other passes nor the history of the Run.
-    ``adapt_acquisition._keep_current`` releases the cached moments of
-    chains outside the current basis and active queries. Saved observations
-    and the immutable reconstruction are checked separately.
-
-    ``shot_total=S`` bounds one fresh measurement stage of S shots whose
-    count tables do not exist yet, as ``PencilSampling`` needs, where the
-    shots of each setting follow from the pilot. Its premises: every
-    setting of the pass has exactly one count table, the stage's shots sum
-    to S, and ``readout_shape`` and ``_decoded_chunk`` keep the stored bins
-    of a table of N_a shots at m_a <= min(N_a, 2**c), explicit zero bins
-    included. Then sum_a m_a <= U, max_a m_a <= H and
-    sum_a L_a m_a <= L_max U with H = min(S, 2**c), U = min(S, M 2**c) for
-    the M settings and L_max the largest listed L_a. The caller lists every
-    descriptor with the bins H and makes C = kJ equal to M: one
-    ``(L_g, H)`` per group with k = K for G >= 1 groups, and one ``(0, H)``
-    with k = M for a pencil without nonidentity terms. The decoded arrays
-    are then charged for U = min(S, k sum_J H) bins, the bin-free work
-    ``L_a{(c - 1)w + 1}`` of each descriptor is multiplied by k, and the
-    bin work ``U{c + 44 + (4w + 4)L_max}`` is added once, so that
-
-        B = 8(w + 1)U + 112H + 8L_max + 8T + (n + 16)L + 512b**2 + o 8T,
-        W = U{c + 44 + (4w + 4)L_max} + T{(c - 1)w + 1} + L(n + 1)
-            + 32b**2 + 16b**3 + oT,
-
-    with the workspace maximum and L_max not multiplied by k and the other
-    terms as above. Each replaced term is an upper bound, so the result
-    covers unequal shots and group sizes but can exceed the pass that an
-    actual allocation produces. It bounds the logical payload and work of
-    that one stage, not the Run's history, the Python heap, the resident
-    memory or the time, and neither repeated tables of one setting nor two
-    stages pooled together, which the runtime check of the actual chunks
-    still covers. Actual sparse bin counts do not belong in this form. It is
-    an input of the planning check, not a user setting.
-
-    Raises:
-        ValueError: If ``copies`` is not a positive integer.
     """
-    if type(copies) is not int or copies < 1:
-        raise ValueError("copies must be a positive integer")
-    c = num_qubits + 1
-    w = (c + 63) // 64
-    decoded = workspace = work = labels = binned = longest = 0
-    for size_terms, bins in chunks:
-        size, cost = group_requirements(c, size_terms, bins)
-        decoded += 8 * (w + 1) * bins
-        workspace = max(workspace, size - 8 * (w + 1) * bins)
-        work += cost if shot_total is None else group_requirements(c, size_terms, 0)[1]
-        labels += size_terms
-        binned += bins
-        longest = max(longest, size_terms)
-    decoded, work, labels = (copies * x for x in (decoded, work, labels))
-    if shot_total is not None:
-        stored = min(shot_total, copies * binned)
-        decoded = 8 * (w + 1) * stored
-        work += group_requirements(c, longest, stored)[1] - group_requirements(c, longest, 0)[1]
-    view = int(oriented)
-    return (decoded + workspace + 8 * labels + (num_qubits + 16) * terms + _projected_solve_bytes(basis_size)
-            + view * 8 * labels,
-            work + terms * c + _projected_solve_work(basis_size) + view * labels)
+    def __init__(self, num_qubits, chunks, terms, basis_size, *, oriented, copies=1):
+        self.c = num_qubits + 1
+        self.decoded = 8 * ((self.c + 63) // 64 + 1)
+        self.size = (num_qubits + 16) * terms + _projected_solve_bytes(basis_size)
+        self.work = terms * self.c + _projected_solve_work(basis_size)
+        self.workspace = 0
+        self.oriented = oriented
+        for labels, bins in chunks:
+            size, cost = group_requirements(self.c, labels, bins)
+            self.workspace = max(self.workspace, size - self.decoded * bins)
+            self.size += copies * (self.decoded * bins + 8 * labels * (1 + oriented))
+            self.work += copies * (cost + oriented * labels)
+
+    def observe(self, labels, bins, copies=1):
+        """Replace a missing setting's one bin with its actual bins, once per occurrence.
+
+        Each additional bin adds decoded storage and the difference of the
+        two group costs. Only the largest reduction workspace is live.
+        """
+        if bins <= 1:
+            return
+        size, cost = group_requirements(self.c, labels, bins)
+        self.workspace = max(self.workspace, size - self.decoded * bins)
+        self.size += copies * self.decoded * (bins - 1)
+        self.work += copies * (cost - group_requirements(self.c, labels, 1)[1])
+
+    def check(self, method, label, *, minimum=False):
+        _check_bytes(self.size + self.workspace, method.max_bytes, f"{label} grouped count arrays and scalar payload")
+        name, unit = ("max_products", "scalar products") if self.oriented else ("max_analysis_work", "work units")
+        limit = getattr(method, name)
+        if exceeds(self.work, limit):
+            prefix = "at least " if minimum else ""
+            raise ResourceLimitError(f"{label} grouped analysis needs {prefix}{self.work} {unit}, exceeding "
+                                     f"{name}={limit}. Raising this Method limit requires a new Plan and new "
+                                     "measurements. You can still read any counts already collected in the Run.")
+
+
+def admit_grouped_work(run, rec, *, stage=None, basis_size=None, minimum=True):
+    """Update one pencil from newly completed, assigned measurements before starting more work.
+
+    An attempt enters the analysis when both its result and its assignment
+    to a workflow row exist. A manual measurement may acquire that assignment
+    later. Both indexes grow in insertion order. Reading the union of their
+    new keys counts either ordering once, including after a fresh load.
+    Pilot and main each start with one bin per setting and use only their
+    own rows. ADAPT growth uses its current chains separately.
+    """
+    from nwqlib._prepared_execution import _tail
+
+    state = run._state
+    assigned, completed = state["row_attempts"], state["by_attempt"]
+    saved = state.get("grouped_pass")
+    if saved is None or saved[0] != stage:
+        adapt = basis_size is not None
+        groups = rec.energy_groups if adapt else tuple(g.indices for g in rec.groups)
+        b = basis_size if adapt else rec.basis_size
+        sizes = tuple(map(len, groups)) or (0,)
+        count = sampled_setting_count(b, len(groups), rec.acquisition.quadratures)
+        budget = _GroupedPass(rec.num_qubits, ((n, 1) for n in sizes), sum(sizes), b,
+                              oriented=adapt, copies=count // len(sizes))
+        # Static rows use the experiment name. Stage rows have the index
+        # of sampled_settings, in which the group varies fastest.
+        names = {} if stage else {s[0]: s[-1] for s in rec.settings()}
+        a = c = 0
+    else:
+        _, budget, sizes, names, a, c = saved
+    attempts = {key for key, _ in _tail(assigned, a)}
+    attempts.update(key for key, _ in _tail(completed, c))
+    for attempt in attempts:
+        row = assigned.get(attempt)
+        chunk = completed.get(attempt)
+        if row is None or chunk is None:
+            continue
+        if stage is None:
+            group = names[chunk.experiment]
+        else:
+            owner, _, index = row.rpartition(":")
+            if owner != stage:
+                continue
+            group = int(index) % len(sizes)
+        budget.observe(sizes[group], len(chunk.values))
+    state["grouped_pass"] = stage, budget, sizes, names, len(assigned), len(completed)
+    budget.check(run.plan.method, type(run.plan.method).__name__, minimum=minimum)
 
 
 def reduce_group(chunk, setting, *, rows, members, num_qubits):
@@ -2670,8 +2614,11 @@ def pooled_statistics(settings, moments, identity_shift, *, pools=None):
             vh.append(vsum([v[2] for v in values]))
             vs.append(0.0 if i == j else values[0][3])
             cov.append(0.0 if i == j else values[0][4])
+            # A zero V_S or C term adds exactly 0 for every c_I, so it is
+            # skipped before c_I * c_I, which can overflow, multiplies it.
             physical.append(None if vh[-1] is None or (c != 0 and (vs[-1] is None or cov[-1] is None))
-                            else vh[-1] + (c * c * vs[-1] + 2 * c * cov[-1] if c else 0.0))
+                            else vh[-1] + ((c * c * vs[-1] if vs[-1] else 0.0) + (2 * c * cov[-1] if cov[-1] else 0.0)
+                                           if c else 0.0))
         pairs[i, j] = (complex(*h), complex(*s))
         variances.append(SampledPairVariance(
             pair=(i, j), h0=tuple(vh), overlap=tuple(vs), covariance=tuple(cov), physical_h=tuple(physical),
@@ -2737,7 +2684,7 @@ def overlap_noise_estimate(moments, variances, *, basis_size, population, quadra
 def fixed_pencil_noise(result, reconstruction):
     """Return the ``OverlapNoiseEstimate`` of a FixedGCIM or QFD Result, whose basis no measurement selects."""
     plan = result.plan
-    if plan.execution != "quantum" or plan.shots is None:
+    if not sampled_counts(plan):
         return OverlapNoiseEstimate(status="not_applicable", reason="exact readout or classical execution samples "
                                                                     "no overlap")
     if not reconstruction._nonidentity_count():
@@ -2749,7 +2696,7 @@ def fixed_pencil_noise(result, reconstruction):
         quadratures=reconstruction.acquisition.quadratures or "complex", missing=len(result.missing))
 
 
-def read_groups(chunks, settings, *, members, rows, num_qubits, basis_size, max_bytes, max_analysis_work,
+def read_groups(chunks, settings, *, members, rows, num_qubits, basis_size, method,
                 label="GCIM"):
     """Check one complete grouped analysis pass against the limits, then reduce every count chunk.
 
@@ -2761,7 +2708,7 @@ def read_groups(chunks, settings, *, members, rows, num_qubits, basis_size, max_
     of group g's terms, and ``num_qubits`` is the system width n. The pass
     is checked before the first histogram decode, from the stored bin
     count ``len(chunk.values)`` of each chunk (explicit zero-count bins
-    included), by the per-chunk law of ``grouped_pass_requirements`` for
+    included), by the per-chunk law of ``_GroupedPass`` for
     L = ``len(rows)`` terms and the
     ``basis_size`` solve: bytes against ``max_bytes`` and work against
     ``max_analysis_work``. Repeated measurements enter its sums separately.
@@ -2770,13 +2717,10 @@ def read_groups(chunks, settings, *, members, rows, num_qubits, basis_size, max_
     of the two checks.
     """
     expected = {s[0]: s for s in settings}
-    size, used = grouped_pass_requirements(
+    budget = _GroupedPass(
         num_qubits, ((len(members[expected[chunk.experiment][-1]]), len(chunk.values)) for chunk in chunks),
         len(rows), basis_size, oriented=False)
-    _check_bytes(size, max_bytes, f"{label} grouped count arrays and scalar payload")
-    if exceeds(used, max_analysis_work):
-        raise ValueError(f"{label} grouped analysis needs {used} work units, exceeding "
-                         f"max_analysis_work={max_analysis_work}")
+    budget.check(method, label)
     moments = []
     for chunk in chunks:
         setting = expected[chunk.experiment]
@@ -2784,6 +2728,139 @@ def read_groups(chunks, settings, *, members, rows, num_qubits, basis_size, max_
         if row is not None:
             moments.append(row)
     return tuple(moments)
+
+
+def analysis_cutoff(method, settings, label):
+    """Return the overlap cutoff of a FixedGCIM or QFD analysis, after rejecting any other setting."""
+    from nwqlib._validation import overlap_cutoff
+
+    reanalysis_settings(settings, ("overlap_cutoff",), label)
+    return overlap_cutoff(settings.get("overlap_cutoff", method.overlap_cutoff))
+
+
+def _grouped(plan, rec):
+    """Return whether ``plan`` measures the groups of ``rec`` with shots, so its Result holds group moments."""
+    return sampled_counts(plan) and rec._nonidentity_count() > 0
+
+
+def _pass_chunks(plan, data):
+    """Return the checked count chunks of a grouped pass, the main stage only under PencilSampling."""
+    chunks = tuple(chunk for chunk, _ in matched_chunks(plan, data))
+    if plan.method.sampling is None:
+        return chunks
+    from .pencil_workflow import stage_chunks
+
+    return stage_chunks(chunks, 1)
+
+
+def _reduce_pass(plan, rec, chunks, label):
+    """Return the moments of ``chunks`` by ``read_groups`` with the Method's limits."""
+    return read_groups(
+        chunks, rec.settings(), members=[group.indices for group in rec.groups], rows=rec.nonidentity_terms,
+        num_qubits=rec.num_qubits, basis_size=rec.basis_size, method=plan.method, label=label)
+
+
+def _same_headers(moments, chunks, rec):
+    """Return whether ``moments`` name the chunks with returned shots, one each, in order.
+
+    For each such chunk the moment must give its content hash, its
+    experiment and that experiment's pair, quadrature and group, its
+    returned shots and one label mean per term of the group. Only chunk
+    headers are read, so this shows that ``moments`` cover the same counts
+    as a new reduction, not that their values are that reduction.
+    """
+    expected = {setting[0]: setting for setting in rec.settings()}
+    returned = [chunk for chunk in chunks if chunk.returned_shots != 0]
+    if len(returned) != len(moments):
+        return False
+    for chunk, row in zip(returned, moments):
+        name, i, j, quad, g = expected[chunk.experiment]
+        if (row.experiment, row.contribution_id, row.pair, row.quadrature, row.group, row.shots,
+                len(row.label_means)) != (name, chunk.content_id, (i, j), quad, g, chunk.returned_shots,
+                                          len(rec.groups[g].indices)):
+            return False
+    return True
+
+
+def grouped_pencil(plan, data, rec, cutoff, *, label, moments=None):
+    """Return ``(moments, estimates, missing, variances, pencil)`` of a sampled grouped analysis.
+
+    The analysis reduces each count chunk to a ``GroupMoment``
+    (``read_groups``), pools the moments per setting
+    (``pooled_statistics``), assembles the offset-free ``H0`` and ``S``
+    and solves them at ``cutoff`` with the identity shift ``c_I`` of
+    ``rec`` added once (``solve_pencil``). Only the solve reads the cutoff.
+    ``moments`` that an earlier analysis of this Plan and data reduced, and
+    whose headers still match the chunks (``_same_headers``), replace the
+    reduction, so no histogram is decoded. The projected solve is then
+    checked against ``max_bytes`` and ``max_analysis_work`` on its own.
+    Under PencilSampling only the main-stage chunks enter.
+    """
+    chunks = _pass_chunks(plan, data)
+    reused = moments is not None and _same_headers(moments, chunks, rec)
+    if not reused:
+        moments = _reduce_pass(plan, rec, chunks, label)
+    estimates, missing, pairs, variances = pooled_statistics(rec.settings(), moments, rec.identity_shift)
+    pencil = None
+    if not missing:
+        b = rec.basis_size
+        if reused:
+            _check_bytes(_projected_solve_bytes(b), plan.method.max_bytes, f"{label} projected analysis")
+            _check_projected_solve_work(b, plan.method.max_analysis_work, f"{label} projected analysis",
+                                        type(plan.method).__name__)
+        h, s = assemble_pair_pencil(b, pairs)
+        pencil = solve_pencil(h, s, cutoff=cutoff, sampled=True, enclosure=processed_pauli_enclosure(rec),
+                              identity_shift=rec.identity_shift)
+    return moments, estimates, missing, variances, pencil
+
+
+def reused_moments(result):
+    """Return the group moments of ``result`` when they are confirmed as the reduction of its data, else None.
+
+    Its own analysis, a load of its saved archive (``_restored``) or a save
+    that reduced the data again (``confirm_moments``) confirms the tuple it
+    holds. A copy that ``revise``, ``model_copy`` or ``model_validate`` built has no
+    confirmation, and changed moments are a different tuple. A Result class
+    of a Method author's own that does not derive from ``FixedGCIMResult``
+    or ``QFDResult`` holds no confirmation.
+    """
+    held = getattr(result, "_reduction", None)
+    return held if held is not None and held is result.group_moments else None
+
+
+def reanalysis_moments(result, method_type):
+    """Return the moments that a reanalysis of ``result`` solves again without reading the counts, else None.
+
+    The moments must be confirmed (``reused_moments``), and the Plan's
+    Method must analyze as ``method_type`` does, the FixedGCIM or QFD class
+    whose analysis the shortcut runs. A subclass that overrides ``analyze``
+    would otherwise be skipped, for example one that sets another default
+    cutoff, so its reanalysis calls that ``analyze``, which reduces the
+    counts. Saving reads the confirmation alone (``confirm_moments``),
+    because it chooses no analysis.
+    """
+    moments = reused_moments(result)
+    if moments is None or type(result.plan.method).analyze is not method_type.analyze:
+        return None
+    return moments
+
+
+def confirm_moments(result, data, rec, label):
+    """Confirm the group moments of an attached grouped Result before it is saved.
+
+    Unconfirmed moments are reduced again from ``data`` and must equal the
+    saved ones, so a loaded archive never holds moments that differ from
+    the reduction of its own counts.
+
+    Raises:
+        ValueError: If the moments differ from that reduction.
+    """
+    if not _grouped(result.plan, rec) or reused_moments(result) is not None:
+        return
+    if _reduce_pass(result.plan, rec, _pass_chunks(result.plan, data), label) != result.group_moments:
+        raise ValueError(f"{label} group moments differ from the reduction of the Result's count data; "
+                         "analyze the Result again to recompute them")
+    result._reduction = result.group_moments
 
 
 class FixedGCIMResult(Result):
@@ -2859,6 +2936,78 @@ class FixedGCIMResult(Result):
         "projected estimate; smallest full-space eigenvalue not established"
     )
     shot_allocation: ShotAllocation | None = None
+    _reduction: object = PrivateAttr(default=None)
+
+    def analyze(self, **settings):
+        """Solve the same run data again at another overlap cutoff.
+
+        The new Result keeps the Plan, the data and, under `PencilSampling`,
+        the shot allocation. For a Plan with shots, the cutoff enters only
+        the final solve, so `group_moments` are pooled and solved again
+        without reading any count histogram when this Result's own
+        analysis, `run.wait()`, `load_result` or `load_run` produced them.
+        For a Method that subclasses `FixedGCIM`, which can return moments
+        of its own, the moments of a loaded Result, of a reopened Run's
+        Result and of a Result whose moments the subclass changed are
+        computed again from the counts on its first reanalysis. When a
+        subclass overrides `analyze`, every reanalysis calls it and computes
+        the moments again from the counts, so its own settings, such as
+        another default cutoff, always apply. A copy made with `revise` carries no Plan or data, so
+        call this method on the Result that `solve`, `run.wait()` or
+        `load_result` returned, or on `run.result` of a reopened Run.
+        Nothing is measured, and this Result is unchanged.
+
+        Args:
+            **settings (object): `overlap_cutoff`, a finite positive cutoff
+                on the overlap eigenvalues, a Python or NumPy real number.
+                A boolean is refused. When it is omitted, the Method's
+                `overlap_cutoff` applies.
+
+        Returns:
+            result (FixedGCIMResult): The new Result, attached to the same
+                Plan and data.
+
+        Raises:
+            ValueError: If no Plan or run data is attached, a setting other
+                than `overlap_cutoff` is given, the cutoff is not finite and
+                positive, or the analysis needs more than the Method's
+                `max_bytes` or `max_analysis_work`.
+        """
+        moments = reanalysis_moments(self, FixedGCIM)
+        if moments is None:
+            return super().analyze(**settings)
+        method = self.plan.method
+        return method._analyze_groups(self.plan, self.data, analysis_cutoff(method, settings, "FixedGCIM"),
+                                      moments=moments)
+
+    def validate_data(self, data):
+        """Check, before the Result is saved, that `group_moments` are the reduction of the count data.
+
+        Moments produced by this Result's own analysis or by a load pass
+        without reading the counts. Other moments are computed again from
+        `data` and must be equal.
+
+        Args:
+            data (RunData): The attached run data.
+
+        Raises:
+            ValueError: If the moments differ from those of the counts.
+        """
+        confirm_moments(self, data, self.plan.reconstruction, "GCIM")
+
+    def _restored(self):
+        # A saved Result had its moments confirmed when it was saved
+        # (validate_data), and the Run of a FixedGCIM Plan saves the Result
+        # of FixedGCIM's own analysis. A subclass can return other moments
+        # from execute, so its Results reduce the counts again when they are
+        # first reanalyzed.
+        if (type(self.plan.method) is FixedGCIM and self.origin is not None and self.origin.analyzer == METHOD
+                and _grouped(self.plan, self.plan.reconstruction)):
+            self._reduction = self.group_moments
+        return self
+
+    def _has_estimate(self):
+        return self.eigenvalue is not None
 
     def _summary_lines(self):
         lines = [
@@ -2873,9 +3022,9 @@ class FixedGCIMResult(Result):
                     and any(p.overlap_bound is None for p in self.pairs if p.pair[0] != p.pair[1])):
                 lines.append(UNQUALIFIED_GRAM_REFUSAL)
         if self.pencil is not None:
-            lines.extend(self.pencil._sampled_summary())
+            lines.extend(self.pencil._cutoff_summary() + self.pencil._sampled_summary())
         if self.shot_allocation is not None:
-            lines.append(self.shot_allocation._summary(self.pencil))
+            lines.append(self.shot_allocation._summary(self.pencil, self.group_moments))
         if self._plan is not None:
             lines.extend(self.overlap_noise._summary())
         return lines
@@ -2919,14 +3068,15 @@ class FixedGCIMResult(Result):
         if self.missing and (self.eigenvalue is not None or self.pencil is not None):
             raise ValueError("partial observations cannot produce a projected estimate")
         rec = plan.reconstruction
+        sampled = sampled_counts(plan)
         # A sampled Plan with nonidentity terms acquires exactly the settings
         # of its recorded group partition and resolved quadratures.
-        if plan.execution == "quantum" and plan.shots is not None and rec._nonidentity_count() and (
+        if sampled and rec._nonidentity_count() and (
             not rec.groups
             or tuple(e.name for e in plan.experiments) != tuple(s[0] for s in rec.settings())
         ):
             raise ValueError("GCIM sampled Plan differs from its declared group settings")
-        grouped = plan.execution == "quantum" and plan.shots is not None and rec._nonidentity_count() > 0
+        grouped = sampled and rec._nonidentity_count() > 0
         if not grouped and (rec.groups or self.group_moments or self.sampled_pair_variances):
             raise ValueError("GCIM group statistics belong only to a sampled Plan with nonidentity terms")
         if grouped and self.pairs:
@@ -2951,22 +3101,23 @@ class FixedGCIMResult(Result):
                 raise ValueError("GCIM pencil differs from its basis or analysis settings")
             if self.eigenvalue != (p.eigenvalues[0] if p.eigenvalues else None):
                 raise ValueError("GCIM eigenvalue differs from its projected spectrum")
-            p._validate_sampled_enclosure(plan.reconstruction, sampled=plan.execution == "quantum" and plan.shots is not None)
+            p._validate_sampled_enclosure(plan.reconstruction, sampled=sampled)
         _check_shot_allocation(self.shot_allocation, self.missing, plan, "GCIM")
 
     def energy_endpoint(self):
         """Return this Result's ``EnergyEndpoint`` for energy-shift verification.
 
-        The endpoint carries the projected value, the operator's data
-        (Pauli terms or matrix entries) and the content hashes of the
-        normalized basis preparations. The ``H -> H + cI`` check of
-        ``nwqlib.evidence.energy_shift`` compares two such endpoints without
-        new measurements.
+        The endpoint carries the projected value, the data of the original
+        operator (Pauli terms, or matrix entries in its own dimension, also
+        when quantum execution measured a padded Pauli form of a matrix) and
+        the content hashes of the normalized basis preparations. The
+        ``H -> H + cI`` check of ``nwqlib.evidence.energy_shift`` compares two
+        such endpoints without new measurements.
         """
         from nwqlib.evidence.energy_shift import EnergyEndpoint, _operator_table
 
         plan = self.plan
-        operator = plan._native["operator"]
+        operator = plan.problem.A
         return EnergyEndpoint(
             plan_id=self.plan_id,
             result_id=self.content_id,
@@ -2974,7 +3125,7 @@ class FixedGCIMResult(Result):
             operator_id=plan.problem.A.reference.identity,
             basis=plan.problem.basis,
             unit=plan.output.frame(plan.problem).unit,
-            preparations=tuple(state.preparation.content_id for state in plan._native["basis"]),
+            preparations=tuple(state.preparation.content_id for state in plan.method.basis),
             subspace_rule="fixed_preparations",
             order=plan.reconstruction.basis_size,
             sector=plan.problem.sector,
@@ -3233,7 +3384,7 @@ class FixedGCIM(Method):
     The call chooses how H and S are obtained, for M basis pairs of which D
     are diagonal:
 
-    - Default, quantum execution with `shots=None`: one joint state per
+    - Default, quantum execution with `shots=None` and `sampling=None`: one joint state per
       off-diagonal pair, which keeps the phases of both preparations, and
       one system state per diagonal pair. Each is reduced to the
       offset-free `H0_ij` and `S_ij` as soon as it is prepared, by exact
@@ -3292,6 +3443,8 @@ class FixedGCIM(Method):
     the circuits, for example from the depth recorded for a setting prepared
     by `nwqlib.prepare` (`prepared.run.prepared_artifacts`).
 
+    With `with_batching`, all circuits prepared together are checked before
+    the first job, including those with different shot counts.
     Each circuit is checked just before its submission. One whose depth
     exceeds D or is unavailable is not submitted, and the run raises
     `nwqlib.backends.inspection.NativeDepthCapRefusal`, which names the
@@ -3337,7 +3490,8 @@ class FixedGCIM(Method):
     Attributes:
         basis: Required. Trial states phi_i, a nonempty tuple of states in a
             form that `StateData` accepts. Each is normalized.
-        overlap_cutoff: Default `1e-12`, positive. Overlap eigenvectors with
+        overlap_cutoff: Default `1e-12`. A finite positive Python or NumPy
+            real number, and a boolean is refused. Overlap eigenvectors with
             eigenvalues above it are kept for the solve.
         max_basis_size: Default `64`. Largest accepted number of trial
             states, checked before pairs are formed.
@@ -3348,10 +3502,8 @@ class FixedGCIM(Method):
             prepared.
         max_analysis_work: Default `None`, no limit. Optional limit on the
             work of the projected matrices and eigensolve and of each pass
-            of the grouped count analysis. Sampled planning checks the
-            worst-case pass for one measurement per setting before it builds
-            circuits, and analysis checks the stored counts, which repeated
-            measurements can enlarge, before decoding them.
+            of the grouped count analysis. The analysis checks the number
+            of bins in the measured counts before decoding them.
         max_products: Default `None`, no limit. Optional limit on
             the counted classical work of basis preparation and projection,
             and on the summed classical work of the exact pair reductions.
@@ -3374,8 +3526,9 @@ class FixedGCIM(Method):
             submitted quantum circuit, every grouped count setting and every
             exact pair reduction, to have a native two-qubit depth of at most
             D, with D itself allowed. See `max_2q_depth` above.
-        sampling: Default `None`, which measures every setting with the
-            `shots=` of the call. A
+        sampling: Default `None`. In quantum execution this uses exact
+            readout when `shots` is omitted and otherwise takes `shots`
+            per setting. A
             [`PencilSampling`][nwqlib.algorithms.gcim.fixed_basis.PencilSampling]
             replaces `shots=` with a pilot stage that decides the shots per
             setting of a main stage, and needs quantum execution. The
@@ -3405,7 +3558,7 @@ class FixedGCIM(Method):
 
     schema_version: Literal[4] = 4
     basis: Annotated[tuple[StateData, ...], Field(min_length=1)]
-    overlap_cutoff: Annotated[Real, Field(gt=0)] = 1e-12
+    overlap_cutoff: Annotated[AnalysisReal, Field(gt=0)] = 1e-12
     # max_basis_size is an untuned ceiling on the basis, checked before pairs
     # are formed (docs/ENGINEERING_CONSTANTS.md). The optional work and
     # count limits set none by default (nwqlib._limits.exceeds), and
@@ -3419,6 +3572,11 @@ class FixedGCIM(Method):
     max_2q_depth: Count | None = None
     sampling: PencilSampling | None = None
     result_type: ClassVar[type] = FixedGCIMResult
+    _independent_points: ClassVar[bool] = True
+    _additional_counts: ClassVar[bool] = True
+    # before_submit checks max_2q_depth, so a batch checks each circuit before
+    # preparing the next (_prepared_execution._check_depth_before_batch).
+    _checks_native_depth: ClassVar[bool] = True
 
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
 
@@ -3438,8 +3596,10 @@ class FixedGCIM(Method):
             if execution != "quantum":
                 raise ValueError("FixedGCIM.sampling measures counts on a quantum register; "
                                  "use execution='quantum'")
-            # Plan.shots marks a counts Plan at the two-shot stage minimum.
-            # The stages bind each setting's actual shots (pencil_workflow).
+            # The construction below takes the counts route with the
+            # two-shot stage minimum, the least that a stage binds. The Plan
+            # records no shots, because the stages bind each setting's shots
+            # (pencil_workflow) and Plan.measurements states their budget.
             shots = 2
         if execution == "classical":
             if shots is not None:
@@ -3458,7 +3618,7 @@ class FixedGCIM(Method):
             input_conversion=self.input_conversion,
         )
         basis = tuple(eigen_state(state, problem, max_bytes=self.max_bytes) for state in self.basis)
-        basis_record = FixedGCIMBasis(preparations=tuple(state.preparation for state in basis))
+        basis_record = FixedGCIMBasis(preparations=tuple(state.preparation for state in self.basis))
         if problem.subspace is not None and problem.subspace != basis_record.reference:
             raise ApplicabilityError("requested subspace differs from this fixed normalized basis")
         q = operator.basis.dimension.bit_length() - 1
@@ -3541,7 +3701,7 @@ class FixedGCIM(Method):
             method=self,
             output=output,
             execution=execution,
-            shots=shots,
+            shots=None if self.sampling is not None else shots,
             randomness=rng.snapshot(),
             construction=construction,
             experiments=tuple(experiments),
@@ -3565,10 +3725,17 @@ class FixedGCIM(Method):
         return plan._bind(blocks=blocks, operator=operator, basis=basis)
 
     def before_submit(self, plan, prepared, *, run):
-        """Refuse a circuit whose native two-qubit depth exceeds `max_2q_depth` or is unavailable, before the Run records its submission."""
+        """Refuse a circuit whose native two-qubit depth exceeds `max_2q_depth` or is unavailable, or whose fixed sampling stream the Run already uses, before the Run records its submission.
+
+        The pencil noise estimate pools the shots of a setting as independent
+        draws. A fixed-seed sampler restarts at the same draws. Reuse can change
+        the pilot allocation and understate the main variance even when two
+        settings return different histograms.
+        """
         from nwqlib.backends.inspection import check_native_depth_cap
 
-        check_native_depth_cap(prepared, self.max_2q_depth)
+        check_native_depth_cap(prepared, self.max_2q_depth, run=run)
+        run.admit_count_preparations(prepared, likelihood=False)
 
     def reduction_allowance(self, plan, point, *, observation, width, run):
         """Check a point's workspace and, under ``max_products``, the summed pair work, and return the remaining allowance or None (``pair_reduction_allowance``)."""
@@ -3596,6 +3763,21 @@ class FixedGCIM(Method):
 
         return CATALOG_REASON
 
+    def measurements(self, plan):
+        """Under PencilSampling, a pilot and a main stage over the m settings that spend ``total_shots`` exactly, else the default.
+
+        The stages measure each of the Plan's m experiments once, with the
+        pilot budget of ``pencil_sampling.pilot_split``, as
+        ``pencil_workflow`` runs them (``_eigen_support.two_stage_measurements``).
+        """
+        if self.sampling is None:
+            return super().measurements(plan)
+        from nwqlib.algorithms._eigen_support import two_stage_measurements
+        from .pencil_sampling import pilot_split
+
+        m = len(plan.experiments)
+        return two_stage_measurements(m, lambda: pilot_split(self.sampling.total_shots, self.sampling.pilot_fraction, m))
+
     def prepare(self, plan, *, run, settings="first"):
         """Prepare the next pilot or main setting under PencilSampling (``pencil_workflow``), else the static path.
 
@@ -3611,10 +3793,13 @@ class FixedGCIM(Method):
     def execute(self, plan, *, run):
         """Run the pilot and main stages of ``pencil_workflow`` under PencilSampling, else the static path."""
         if self.sampling is None:
+            if plan.reconstruction.groups:
+                from nwqlib._prepared_execution import execute_static
+                return execute_static(plan, run=run, before_work=lambda: admit_grouped_work(run, plan.reconstruction))
             return super().execute(plan, run=run)
         from .pencil_workflow import execute_stages
 
-        return execute_stages(plan, run=run, rec=plan.reconstruction, label="GCIM")
+        return execute_stages(plan, run=run, rec=plan.reconstruction, label="GCIM", execute=FixedGCIM.execute)
 
     def recover_analysis(self, plan, *, run):
         """Clear an interrupted PencilSampling allocation or final analysis for an explicit retry (``pencil_workflow``)."""
@@ -3785,13 +3970,7 @@ class FixedGCIM(Method):
 
     def analyze(self, plan, data, *, settings):
         """Reconstruct the obtained Hermitian pencil and solve its usable overlap subspace."""
-        reanalysis_settings(settings, ("overlap_cutoff",), "FixedGCIM")
-        cutoff = settings.get("overlap_cutoff", self.overlap_cutoff)
-        if (
-            not isinstance(cutoff, (int, float))
-            or not 0 < cutoff < float("inf")
-        ):
-            raise ValueError("overlap_cutoff must be finite and positive")
+        cutoff = analysis_cutoff(self, settings, "FixedGCIM")
         rec = plan.reconstruction
         if plan.execution == "classical":
             chunks = tuple(chunk for chunk, _ in matched_chunks(plan, data))
@@ -3833,9 +4012,10 @@ class FixedGCIM(Method):
                 origin=capture_analysis_origin(
                     analyzer=METHOD, method_id=self.content_id, dependencies=("numpy", "scipy")
                 ),
-                facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+                facts=exact_readout_sampling(plan, data.observations, available=bool(pencil.eigenvalues),
+                                             random_draws=False),
             )._attach(plan, data)
-        if plan.shots is None and rec._nonidentity_count():
+        if not sampled_counts(plan) and rec._nonidentity_count():
             return self._analyze_pairs(plan, data, cutoff)
         if rec._nonidentity_count():
             return self._analyze_groups(plan, data, cutoff)
@@ -3860,43 +4040,34 @@ class FixedGCIM(Method):
             estimates=(),
             pencil=None,
             analysis_cutoff=cutoff,
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=True,
+                                         random_draws=False),
             shot_allocation=allocation,
         )._attach(plan, data)
 
-    def _analyze_groups(self, plan, data, cutoff):
+    def _analyze_groups(self, plan, data, cutoff, moments=None):
         """Reduce the counts of every group measurement, pool the settings and solve the sampled pencil.
 
-        ``read_groups`` checks the pass against the limits and reduces each matched chunk,
-        ``pooled_statistics`` pools repeated measurements and reconstructs
-        ``(H0_ij, S_ij)`` with their variances, and a complete pencil is
-        solved with the positive-subspace policy, ``identity_shift = c_I``,
-        and the processed-operator enclosure as a numerical diagnostic of the
-        sampled Ritz estimate. The recorded ``H`` is ``H0 + c_I S``. Under
-        PencilSampling the pass reads the main-stage chunks only, and the
-        Result carries the frozen ``ShotAllocation`` of the saved iteration
-        state, so neither the pilot solve nor the allocation is repeated.
+        ``grouped_pencil`` reduces each matched chunk, or reuses ``moments``
+        confirmed for this Plan and data, pools repeated measurements,
+        reconstructs ``(H0_ij, S_ij)`` with their variances and solves a
+        complete pencil with the positive-subspace policy,
+        ``identity_shift = c_I``, and the processed-operator enclosure as a
+        numerical diagnostic of the sampled Ritz estimate. The recorded ``H``
+        is ``H0 + c_I S``. Under PencilSampling the pass reads the main-stage
+        chunks only, and the Result carries the frozen ``ShotAllocation`` of
+        the saved iteration state, so neither the pilot solve nor the
+        allocation is repeated.
         """
         rec = plan.reconstruction
-        settings = rec.settings()
-        chunks = tuple(chunk for chunk, _ in matched_chunks(plan, data))
         allocation = None
         if self.sampling is not None:
-            from .pencil_workflow import frozen_allocation, stage_chunks
+            from .pencil_workflow import frozen_allocation
 
-            allocation, chunks = frozen_allocation(plan, data), stage_chunks(chunks, 1)
-        moments = read_groups(
-            chunks, settings,
-            members=[group.indices for group in rec.groups] or [()], rows=rec.nonidentity_terms,
-            num_qubits=rec.num_qubits, basis_size=rec.basis_size, max_bytes=plan.method.max_bytes,
-            max_analysis_work=plan.method.max_analysis_work)
-        estimates, missing, pairs, variances = pooled_statistics(settings, moments, rec.identity_shift)
-        pencil = None
-        if not missing:
-            h, s = assemble_pair_pencil(rec.basis_size, pairs)
-            pencil = solve_pencil(h, s, cutoff=cutoff, sampled=True, enclosure=processed_pauli_enclosure(rec),
-                                  identity_shift=rec.identity_shift)
-        return FixedGCIMResult(
+            allocation = frozen_allocation(plan, data)
+        moments, estimates, missing, variances, pencil = grouped_pencil(
+            plan, data, rec, cutoff, label="GCIM", moments=moments)
+        result = FixedGCIMResult(
             plan_id=plan.content_id,
             construction_id=plan.construction.content_id,
             observation_id=data.observations.content_id,
@@ -3911,9 +4082,12 @@ class FixedGCIM(Method):
             origin=capture_analysis_origin(
                 analyzer=METHOD, method_id=self.content_id, dependencies=("numpy", "scipy")
             ),
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=pencil is not None and bool(pencil.eigenvalues),
+                                         random_draws=False),
             shot_allocation=allocation,
         )._attach(plan, data)
+        result._reduction = result.group_moments
+        return result
 
     def _analyze_pairs(self, plan, data, cutoff):
         """Pool each exact pair's reductions, assemble the unit-diagonal pencil and solve it (``exact_pair_pencil``)."""
@@ -3933,7 +4107,8 @@ class FixedGCIM(Method):
             pairs=tuple(estimates),
             pencil=pencil,
             analysis_cutoff=cutoff,
-            facts=exact_readout_sampling(plan, data.observations, random_draws=False),
+            facts=exact_readout_sampling(plan, data.observations, available=value is not None,
+                                         random_draws=False),
         )._attach(plan, data)
 
     def save_archive(self, plan, files):
@@ -4015,5 +4190,5 @@ class FixedGCIM(Method):
             operator=operator,
             basis=basis,
             **({"pair_table": _pair_table(operator)}
-               if plan.execution == "quantum" and plan.shots is None and plan.experiments else {}),
+               if plan.execution == "quantum" and not sampled_counts(plan) and plan.experiments else {}),
         )

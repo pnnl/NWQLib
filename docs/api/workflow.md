@@ -1,17 +1,16 @@
 # Solve, plan and read results {#shared-workflow-api}
 
-These calls turn a [Problem](../glossary.md#problem) and a configured [Method](../glossary.md#method) into a [Result](../glossary.md#result). `solve` does it in one step, and `plan`, `prepare` and `submit` do it step by step, with `compare`, `estimate` and `scan` to choose before running. The [Plan, compare and solve](../scientist.md) guide shows them in context, and [Choose a problem and output](../problems.md) explains the Problems and their outputs.
+These calls turn a [Problem](../glossary.md#problem) and a configured [Method](../glossary.md#method) into a [Result](../glossary.md#result). `solve` does it in one step, and `plan`, `prepare` and `submit` do it step by step, with `compare` and `estimate` to check costs before running. The [Plan, compare and solve](../scientist.md) guide shows them in context, and [Choose a problem and output](../problems.md) explains the Problems and their outputs.
 
 ```python
 from nwqlib import (
     Accuracy, ConstrainedOptimization, Eigenproblem, Eigenvalue, Expectation,
     LinearDynamics, LinearSystem, Optimization, SpectralEstimation,
-    compare, estimate, load_result, load_run, methods, plan, prepare, scan,
+    compare, estimate, load_result, load_run, methods, plan, prepare,
     solve, submit,
 )
 from nwqlib.core import Record
 from nwqlib.execution import ExecutionLimits, Run, RunFailed
-from nwqlib.search import Candidate, Objective
 ```
 
 The outputs `Eigenphase`, `NormSquared`, `NormalizedExpectation`, `OptimizationCandidate`, `QuadraticForm`, `Samples`, `Solution` and `StateVector` also import from `nwqlib`.
@@ -35,7 +34,6 @@ print(round(result.eigenvalue, 10))  # 1.0
 | State the question | [Problems and outputs](#scientific-inputs-and-output-quantities), [`Accuracy`](#nwqlib.problems.records.Accuracy) |
 | Read the answer, check it and save it | [`Result`](#nwqlib.core.analysis.Result) and the table of answer fields in its entry |
 | Plan, compare or estimate before running | [`plan`](#nwqlib.scientist.plan), [`compare`](#nwqlib.scientist.compare), [`estimate`](#nwqlib.scientist.estimate) |
-| Rank [Plans](../glossary.md#plan) by shots, width or predicted time | [`scan`](#nwqlib.search.scan) |
 | Run step by step, with limits | [`prepare`](#nwqlib.scientist.prepare), [`submit`](#nwqlib.scientist.submit), [`Run`](#nwqlib._prepared_execution.Run), [`ExecutionLimits`](#nwqlib.execution.ExecutionLimits) |
 | Reopen a saved Result or [Run](../glossary.md#run) | [`load_result`](#nwqlib.scientist.load_result), [`load_run`](#nwqlib.scientist.load_run) |
 
@@ -147,7 +145,8 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
 ::: nwqlib.core.planning.Plan
     options:
       heading_level: 3
-      members: false
+      members:
+        - measurements
 
 ::: nwqlib.scientist.compare
     options:
@@ -172,47 +171,9 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
     options:
       heading_level: 3
 
-## Rank candidate plans {#finite-search}
-
-::: nwqlib.search.scan
-    options:
-      heading_level: 3
-
-::: nwqlib.search.Candidate
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.search.Objective
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.search.SearchResult
-    options:
-      heading_level: 3
-      members:
-        - select
-
-::: nwqlib.search.SearchSelection
-    options:
-      heading_level: 3
-      members:
-        - validate_comparison
-
-::: nwqlib.search.ObjectiveValue
-    options:
-      heading_level: 3
-      members: false
-
-::: nwqlib.search.SearchWork
-    options:
-      heading_level: 3
-      members: false
-
 ## Run step by step {#actual-execution-state}
 
-`prepare` builds the Plan's first circuit, or every circuit with `settings="all"`, and returns a `Prepared` that holds the built circuits and their open `Run`. `submit` starts the Run, and `Run.wait` returns the Result. The [Run on a backend](../prepared_execution.md) guide describes progress, pending jobs, cancellation and limits.
+`prepare` builds the Plan's next circuit or classical computation and returns a `Prepared` with its open `Run`. [`settings="all"`](../prepared_execution.md#prepare-every-setting-before-measuring) prepares all settings in advance for a fixed Plan on local Aer, local NWQ-Sim or the classical backend. `submit` starts execution, and `Run.wait` returns the Result. The [Run on a backend](../prepared_execution.md) guide describes progress, pending jobs, cancellation and limits.
 
 ::: nwqlib.scientist.prepare
     options:
@@ -239,6 +200,8 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
         - wait
         - resume
         - result
+        - measure_extra
+        - analyze
         - cancel
         - close
         - save
@@ -246,6 +209,9 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
         - limits
         - extend_limits
         - limit_amendments
+        - change_container
+        - container_id
+        - container_changes
         - trace
         - data
         - observations
@@ -262,6 +228,11 @@ A Result's answer field depends on its Method, as the table in the `Result` entr
       members: false
 
 ::: nwqlib.execution.LimitAmendment
+    options:
+      heading_level: 3
+      members: false
+
+::: nwqlib.execution.ContainerChange
     options:
       heading_level: 3
       members: false

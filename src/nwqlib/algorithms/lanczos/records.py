@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 from nwqlib.core.analysis import Result
 from nwqlib.core.planning import Plan
-from nwqlib.core.records import ContentID, InputRef, Nonnegative, PositiveInt, Real, Record, Text
+from nwqlib.core.records import ContentID, InputRef, Nonnegative, PositiveInt, Real, Record, StrictInteger, Text
 from nwqlib.problems.inputs import PhysicalScale
 
 
@@ -119,9 +119,11 @@ class MomentStatistics(Record):
     """Sample mean and second moment of one obtained Chebyshev moment, with its shots.
 
     `LanczosResult.statistics` pairs each obtained degree with one. The
-    property `variance` is the unbiased sample-mean variance
-    `(second_moment - mean**2)/(shots - 1)`, an empirical value only. It is
-    `None` without shots or for one shot. The fields below are read-only.
+    property `variance` estimates the variance of the mean as
+    `(second_moment - mean**2)/(shots - 1)`. This estimate is unbiased for
+    independent, identically distributed shots when the number and choice
+    of shots are independent of their outcomes. It is `None` without shots
+    or for one shot. The fields below are read-only.
 
     Attributes:
         mean: Mean of the per-shot values of the moment.
@@ -142,6 +144,92 @@ class MomentStatistics(Record):
         return (self.second_moment - self.mean**2) / (self.shots - 1) if self.shots > 1 else None
 
 
+Shots = Annotated[StrictInteger, Field(ge=0)]
+
+
+class SensitivityAllocation(Record):
+    """The shots of each measured moment in the pilot and the main stage of a `SensitivitySampling` Run.
+
+    `LanczosResult.shot_allocation` holds it. The Run decides the main-stage
+    shots once, after the last pilot setting returns and before the first
+    main-stage setting is prepared, and saves the decision. Analysis,
+    `result.analyze(...)` at another cutoff, `load_result` and a Run that
+    `load_run` reopens read that decision as it was made. They read no
+    pilot data, solve no pilot pencil and choose no shot again.
+
+    The four arrays of requested and returned shots follow `degrees` and
+    cover only the measurements that `SensitivitySampling` requested.
+    The main-stage request of degree i is the
+    proposal in proportion to `weights`, or the uniform split when
+    `fallback_reason` is set, with the floor `floors[i]` set aside first
+    whenever the proposal falls below it ([Allocation rule and its
+    limits](../../algorithms/lanczos.md#allocation-rule-and-its-limits)).
+    The fields below are read-only.
+
+    Attributes:
+        degrees: The measured moment degrees, in increasing order. Empty
+            when every moment is known and nothing is measured.
+        pilot_requested: Shots requested for each degree in the pilot
+            stage, the uniform split of the pilot budget.
+        pilot_returned: Shots returned for each pilot request.
+        main_requested: Shots requested for each degree in the main stage.
+        main_returned: Shots returned for each main request. `None` in an
+            analysis made before the main stage reports its returns.
+        additional: Totals of the further main-stage measurements of a
+            degree that an analysis uses beside its allocated one, as
+            `("main", degree, requested, returned)` rows. Their shots are in
+            `LanczosResult.statistics`. Empty for the Result of the Run's
+            own measurements.
+        floors: The main-stage floor of each degree,
+            `min(max(2, r), 2 + (U - 2)//2)` for the pilot return r and the
+            uniform main-stage share U.
+        binding: Number of degrees whose weighted proposal fell below its
+            floor. It counts floors that changed the proposal, and does not
+            show whether the main stage ended uniform.
+        weights: The weight `|g_k| sqrt(v_k)` of each degree from the pilot,
+            with g_k the derivative of the lowest Ritz value with respect to
+            moment k and v_k its per-shot pilot variance, in the energy unit
+            of the Problem. Empty when `fallback_reason` is set.
+        fallback_reason: Why the main stage starts from the uniform split
+            instead of the weights, as a code, or None. Examples are
+            `"unavailable_or_nonpositive_empirical_setting_variance"`, as for
+            a degree with one pilot shot, and `"pilot_overlap_rank_unstable"`.
+    """
+
+    degrees: tuple[PositiveInt, ...]
+    pilot_requested: tuple[PositiveInt, ...]
+    pilot_returned: tuple[Shots, ...]
+    main_requested: tuple[PositiveInt, ...]
+    main_returned: tuple[Shots, ...] | None
+    additional: tuple[tuple[Literal["main"], PositiveInt, PositiveInt, Shots], ...] = ()
+    floors: tuple[PositiveInt, ...]
+    binding: Shots
+    weights: tuple[Nonnegative, ...] = ()
+    fallback_reason: Text | None = None
+
+    def _summary(self):
+        """Return the lines that `print(result)` shows for this allocation."""
+        if not self.degrees:
+            return ("Shot allocation: none, because every moment is known and nothing is measured",)
+
+        def shots(values):
+            return ", ".join(map(str, values))
+
+        if self.fallback_reason is not None:
+            rule = f"uniform main stage ({self.fallback_reason})"
+        else:
+            total = sum(self.weights)
+            rule = "main stage by pilot weight shares " + ", ".join(format(weight / total, ".3g")
+                                                                    for weight in self.weights)
+        main = "returns pending" if self.main_returned is None else f"{shots(self.main_returned)} returned"
+        lines = [f"Shot allocation for degrees {shots(self.degrees)}: pilot {shots(self.pilot_requested)} requested, "
+                 f"{shots(self.pilot_returned)} returned. Main {shots(self.main_requested)} requested, {main}",
+                 f"{rule[0].upper() + rule[1:]}, floors {shots(self.floors)}, {self.binding} binding"]
+        lines.extend(f"Additional {stage} shots at degree {degree}: {requested} requested, {returned} returned"
+                     for stage, degree, requested, returned in self.additional)
+        return lines
+
+
 class LanczosResult(Result):
     """Projected estimate of the smallest eigenvalue from a `Lanczos` run.
 
@@ -160,7 +248,8 @@ class LanczosResult(Result):
     The value is a projected estimate with unresolved error sources, and it
     does not establish the smallest full-space eigenvalue.
 
-    `print(result)` shows the value with its cutoff and rank notes.
+    `print(result)` shows the value with its cutoff and rank notes, and
+    under `SensitivitySampling` the shots of each stage (`shot_allocation`).
     `result.analyze(...)` recomputes it from the same moments with other
     values of `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
     `overlap_fail_prob`.
@@ -200,7 +289,10 @@ class LanczosResult(Result):
     `gram_sampling_bound`. With probability at least `1 - delta`, where
     delta is `analysis_failure_probability`, the field value `m*e` bounds
     the spectral norm of the Gram sampling error, provided the shots are
-    independent outcomes in [-1, 1] and the measurements are unbiased
+    independent outcomes in [-1, 1] and the measurements are unbiased.
+    Conditional on any pilot, the tables selected and the number of shots
+    received must be independent of the main outcomes. The bound follows
+    from Hoeffding's inequality
     (Hoeffding (1963), Theorem 2, Eq. (2.6), p. 16, made two-sided as in
     Eq. (1.4), p. 13, with a union bound over the r sampled moments).
     [Proposition 12](../../mathematics.md#r12) derives
@@ -258,9 +350,15 @@ class LanczosResult(Result):
         analysis_noise_multiplier: Empirical-noise multiplier used by this analysis.
         analysis_failure_probability: Tail probability used for this analysis's Gram sampling bound.
         target_identification: Statement that the value is a projected estimate, not an identified ground state.
+        shot_allocation: Default `None`. Under `SensitivitySampling`, the
+            pilot and main-stage shots of each measured degree, with
+            additional measurements listed separately ([`SensitivityAllocation`][nwqlib.algorithms.lanczos.records.SensitivityAllocation]).
+            None without `SensitivitySampling` and when the moments are
+            analyzed without the Run's saved iteration state.
+        schema_version: Format version of the record, 5.
     """
 
-    schema_version: Literal[3] = 3
+    schema_version: Literal[5] = 5
     eigenvalue: Real | None
     eigenvalues: tuple[Real, ...] | None
     coefficients: tuple[Real, ...] | None
@@ -320,9 +418,13 @@ class LanczosResult(Result):
     target_identification: Text = (
         "projected Ritz estimate; smallest full-space eigenvalue not established"
     )
+    shot_allocation: SensitivityAllocation | None = None
+
+    def _has_estimate(self):
+        return self.eigenvalue is not None
 
     def _summary_lines(self):
-        """Return the printed summary: the Ritz value, its scope, and cutoff and rank notes."""
+        """Return the printed summary: the Ritz value, its scope, cutoff and rank notes, and the shot allocation."""
         lines = [
             f"Ritz eigenvalue: {self._scalar_text(self.eigenvalue)}{self._unit_text()}",
             self.target_identification,
@@ -336,8 +438,13 @@ class LanczosResult(Result):
         if self.gram_sampling_bound is not None:
             lines.append(f"Conditional Gram sampling bound: {self._scalar_text(self.gram_sampling_bound)} "
                          f"at failure probability {self.analysis_failure_probability:g}")
-        if self.kept_rank is not None and self.overlap_spectrum is not None and self.kept_rank < len(self.overlap_spectrum):
-            lines.append(f"Gram rank after {self.cutoff_source}: {self.kept_rank}/{len(self.overlap_spectrum)}")
+        # Only a solve applies the cutoff: missing moments, a scalar operator and an unavailable
+        # policy leave no overlap spectrum, and a failed solve records its failure instead.
+        if not self.failure and self.cutoff is not None and self.kept_rank is not None and self.overlap_spectrum is not None:
+            lines.append(f"Overlap cutoff {self._scalar_text(self.cutoff)} ({self.cutoff_source}): Gram rank "
+                         f"{self.kept_rank}/{len(self.overlap_spectrum)}")
+        if self.shot_allocation is not None:
+            lines.extend(self.shot_allocation._summary())
         return lines
 
     def validate_plan(self, plan):
@@ -392,7 +499,9 @@ class LanczosResult(Result):
         else:
             # Recompute O(m) scalar evidence from its actual stored populations.
             # No Gram matrix, eigensolve or state application is repeated.
-            sampled = plan.shots is not None
+            from nwqlib.algorithms._eigen_support import sampled_counts
+
+            sampled = sampled_counts(plan)
             known = rec.known_moments
             cutoff, evidence = _resolve_overlap_cutoff(self.analysis_cutoff, m, sampled=sampled,
                 variances=np.array([np.nan if v is None else v for v in variances]) if sampled else None,
@@ -411,21 +520,45 @@ class LanczosResult(Result):
             self.gram_sampling_bound is not None or self.empirical_gram_noise_frobenius_rms is not None
         ):
             raise ValueError("unevaluated Gram noise cannot supply sampling evidence")
+        allocation = self.shot_allocation
+        if allocation is not None:
+            sampling, degrees = plan.method.sampling, rec.moment_indices
+            sizes = {len(getattr(allocation, name)) for name in (
+                "pilot_requested", "pilot_returned", "main_requested", "floors")}
+            extra = {d: received for _, d, _, received in allocation.additional}
+            known = set(degrees)
+            if (sampling is None or allocation.degrees != degrees or sizes != {len(degrees)}
+                    or len(extra) != len(allocation.additional) or not extra.keys() <= known
+                    or degrees and sum(allocation.pilot_requested) + sum(allocation.main_requested)
+                    != sampling.total_shots
+                    or allocation.main_returned is not None and allocation.main_returned != tuple(
+                        (statistics[d].shots if d in statistics else 0) - extra.get(d, 0)
+                        for d in degrees)):
+                raise ValueError("Lanczos shot allocation belongs to another Plan or to other main-stage data")
 
     def energy_endpoint(self):
         """Return this Result's EnergyEndpoint for verify_energy_shift.
 
         The endpoint carries the Ritz value, the content hashes of the original
         operator and of the reference preparation, the Chebyshev subspace rule
-        and Krylov dimension, and the data of the operator access that the Plan
-        used.
+        and Krylov dimension, and the entries of the original operator: its
+        Pauli terms, or its matrix entries in its own dimension, also when
+        quantum execution measured a padded Pauli form of a matrix.
         verify_energy_shift uses them to establish A_target-A_baseline=shift*I,
         unless that relation is asserted, before it compares two such values.
         """
         from nwqlib.evidence.energy_shift import EnergyEndpoint, _operator_table
 
         plan = self.plan
-        operator = plan._native["operator"]
+        operator = plan.problem.A
+        reference = plan.method.initial_state
+        if reference is None:
+            reference = plan._native["reference"]
+            if reference.basis.dimension != plan.problem.dimension:
+                # draw_padded_state draws and normalizes only the original coordinates.
+                from nwqlib.problems import ingest_vector
+                reference = ingest_vector(reference.physical_vector()[:plan.problem.dimension],
+                                          max_bytes=plan.method.max_bytes)
         return EnergyEndpoint(
             plan_id=self.plan_id,
             result_id=self.content_id,
@@ -433,7 +566,7 @@ class LanczosResult(Result):
             operator_id=plan.problem.A.reference.identity,
             basis=plan.problem.basis,
             unit=plan.output.frame(plan.problem).unit,
-            preparations=(plan._native["reference"].preparation.content_id,),
+            preparations=(reference.preparation.content_id,),
             subspace_rule="chebyshev",
             order=plan.reconstruction.krylov_dimension,
             sector=plan.problem.sector,

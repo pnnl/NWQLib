@@ -238,9 +238,12 @@ def save(method,plan,files):
     return dict(saved,native=native,selected=selected)
 
 
-def load(saved,files):
+def load(method_type,saved,files):
     """Give the saved LCHS block constructors the saved numerical payload and the Problem again.
 
+    The Method is rebuilt as ``method_type``, the LCHS class or subclass that
+    the caller passed to ``load_run`` or ``load_result`` and that the saved
+    class name matched.
     The numerical payload is read back from the JSON file that save named,
     and each PREP tensor payload from its block entry. The other blocks
     receive their data as at planning (see save). When the Problem has no
@@ -255,7 +258,7 @@ def load(saved,files):
     """
     if saved.get('format')!=FORMAT:
         raise unsupported_archive_format("LCHS archive", saved.get('format'), FORMAT)
-    method = LCHS.model_validate(saved['method'])
+    method = method_type.model_validate(saved['method'])
     plan = files.read_plan(saved['plan'],problem=files.read_problem(saved['problem']),method=method,
         output=files.read_output(saved['output']),reconstruction=LCHSReconstruction.model_validate(saved['plan']['reconstruction']))
     data = _SelectedData(files,method)

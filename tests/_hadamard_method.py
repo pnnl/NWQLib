@@ -9,6 +9,7 @@ Its inert registration is declared in ``_hadamard_method_metadata``.
 
 from typing import ClassVar, Literal
 
+from nwqlib.algorithms.authoring import FixedCircuitArchive
 from nwqlib.algorithms.protocol import Method, AlgorithmDescriptor, ApplicabilityError
 from nwqlib.blocks import (
     SelectedConstruction,
@@ -196,11 +197,17 @@ class HadamardExpectationResult(Result):
             raise ValueError("Hadamard result differs from the actual acquired ancilla statistic")
 
 
-class HadamardPauliExpectation(Method):
-    """One real nonzero Pauli term, using normalized preparation and one ancilla."""
+class HadamardPauliExpectation(FixedCircuitArchive, Method):
+    """One real nonzero Pauli term, using normalized preparation and one ancilla.
+
+    The built-in Expectation Problem and normalized-expectation output keep
+    their inputs in the standard archive, and `Reconstruction` is rebuilt
+    from its saved fields.
+    """
 
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR
     result_type: ClassVar[type[Result]] = HadamardExpectationResult
+    reconstruction_type: ClassVar[type] = Reconstruction
     prep_choice: Literal["native", "hzh"] = "native"
     max_bytes: PositiveInt = 64 * 1024**2
 
@@ -385,31 +392,6 @@ class HadamardPauliExpectation(Method):
         )
         result.validate_data(data)
         return result._attach(plan, data)
-
-    def save_archive(self, plan, files):
-        from nwqlib.blocks import write_blocks
-
-        return dict(
-            plan=plan.to_record(),
-            problem=files.write_problem(plan.problem),
-            output=files.write_output(plan.output),
-            blocks=write_blocks(plan.blocks, files),
-        )
-
-    @classmethod
-    def load_archive(cls, saved, files):
-        from nwqlib.blocks import read_blocks
-
-        fields = saved["plan"]
-        method = cls.model_validate(fields["method"]["fields"])
-        plan = files.read_plan(
-            fields,
-            problem=files.read_problem(saved["problem"]),
-            method=method,
-            output=files.read_output(saved["output"]),
-            reconstruction=Reconstruction.model_validate(fields["reconstruction"]),
-        )
-        return plan._bind(blocks=read_blocks(saved["blocks"], plan.construction.selections, files))
 
 
 def case():

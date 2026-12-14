@@ -2,7 +2,8 @@
 
 from importlib import import_module
 
-_OWNERS = {"Lanczos": "method", "SensitivitySampling": "method", "LanczosResult": "records"}
+_OWNERS = {"Lanczos": "method", "SensitivitySampling": "method", "LanczosResult": "records",
+           "SensitivityAllocation": "records"}
 __all__ = list(_OWNERS)
 
 

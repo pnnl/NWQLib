@@ -2919,9 +2919,9 @@ class QHD(Method):
         init_prep: Default `"structured"`. How quantum execution prepares the initial
             state. The default is the library's circuit for the encoding and state, and
             the Plan records its CX count. `"qiskit_state_preparation"` appends a Qiskit
-            `StatePreparation`, and `"none"` selects a resource-only construction, which
-            classical execution rejects. The State preparation note below describes
-            each.
+            `StatePreparation`, and `"none"` estimates the evolution without
+            preparing the initial state. Only quantum planning supports `"none"`.
+            Such a Plan has no complete run to measure, rank or execute.
         theory_flavor: Default `"schrodinger"`. Classical evaluation of the model under
             `execution="classical"`, which evolves the `K**d` grid amplitudes:
             `"schrodinger"`, the exponential of each step's Hamiltonian, `"ir_product"`,
@@ -3096,6 +3096,7 @@ class QHD(Method):
     """
 
     result_type: ClassVar[type] = QHDAnalysis
+    _independent_points: ClassVar[bool] = True
 
     schema_version: Literal[4] = 4
     # num_grid_points=2, num_steps=1 and total_time=1 are the smallest legal
@@ -4012,6 +4013,8 @@ class QHD(Method):
             construction=construction,
             reconstruction=r,
             error_model=model,
+            requirements=("init_prep='none' is resource-only. To run QHD, select an initial-state "
+                          "preparation for your encoding.",) if self.init_prep == "none" else (),
             experiments=()
             if self.init_prep == "none"
             else ((Experiment(name="qhd", setting="qhd", observation=observation),)
@@ -4572,7 +4575,7 @@ class QHD(Method):
         """Rebind a saved QHD Plan without replanning, or reject another format (``archive.load``)."""
         from .archive import load
 
-        return load(data, files)
+        return load(cls, data, files)
 
     def verify(self, plan, result, *, checks):
         """Run the explicitly requested checks on an analyzed result.

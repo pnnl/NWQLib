@@ -196,7 +196,7 @@ Building the logical circuit uses one selected body regardless of these measurem
 
 MetadataRef carries both a versioned format Source and immutable declared data InputRef. An analyzer can therefore distinguish Lanczos degree, parity and readout formats from the matrix, pair, Pauli and quadrature formats of GCiM, the generator-coordinate-inspired method, without `nwqlib.ir` importing either algorithm. The structural check neither decodes nor fetches the contents of the metadata.
 
-Each setting or axis point is an independent experiment starting with empty wire and classical scope. Its body must explicitly release all wires, and no state or classical result escapes by name. A later observation step associates measured results with their point or setting. Repeated references to the batch keep fresh logical scope and do not carry a coherent state between experiments.
+Each setting or axis point starts with empty wire and classical scope. Its body must explicitly release all wires, and no state or classical result escapes by name. A later observation step associates measured results with their point or setting. Repeated references to the batch keep fresh logical scope and do not carry a coherent state between experiments. This separation of state does not establish statistical independence of the measurements.
 
 Nesting an independent batch while outer quantum wires remain live is explicitly unsupported, including inside a CoherentRegion. Fresh local scope cannot hide an outer lifetime obligation from a host boundary. Root batches and batches entered after explicit release are valid. Ordinary in-job ClassicalStage processing with unrelated live wires remains valid in its existing scope.
 

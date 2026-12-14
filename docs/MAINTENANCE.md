@@ -24,8 +24,7 @@ python docs/scripts/check_algorithm_protocol.py       # inert discovery and expl
 python docs/scripts/check_ordered_operator_records.py # ordered mapping/metadata SDK audit
 python docs/scripts/check_ordered_operator_records.py --poison # MUST fail: caught SDK import
 python docs/scripts/check_qasm_records.py             # direct writer import-attempt audit
-python docs/scripts/check_profile_records.py          # five-axis assessment/import-attempt audit
-python docs/scripts/check_scientist_records.py        # root two-method workflow/import audit
+python docs/scripts/check_scientist_records.py        # compare three methods and estimate their resources
 python docs/scripts/check_qls_records.py              # explicit dense-dilation QLS classical models; archive/reanalysis import audit
 python docs/scripts/check_qls_records.py --poison     # MUST fail: caught SDK import
 python docs/scripts/check_qpe_records.py              # four QPE choices with injected work, no native acquisitions
@@ -33,7 +32,7 @@ python docs/scripts/check_qpe_records.py --poison     # MUST fail: caught SDK im
 python docs/scripts/check_qhd_records.py              # QHD planning/injected host/readout and AL run/archive import audit
 python docs/scripts/check_qhd_records.py --poison     # MUST fail: caught SDK import
 python docs/scripts/check_adapt_records.py            # ADAPT planning/scalar comparison import audit
-python docs/scripts/check_df_records.py               # supplied-factor conversion and FixedGCIM scan import audit
+python docs/scripts/check_df_records.py               # supplied-factor conversion and FixedGCIM estimate
 python docs/scripts/check_adapt_records.py --poison   # MUST fail: caught SDK import
 python docs/scripts/check_lchs_records.py             # injected primary host workflow/import audit; no native evolution
 python docs/scripts/check_lchs_records.py --poison    # MUST fail: caught SDK import negative control
@@ -57,6 +56,7 @@ The following notes apply to the test suite, the policy lint, the documentation 
     - implementation maps,
     - the code locations on the mathematics page and registered constant definitions,
     - internal Markdown file links at every documentation depth,
+    - the `main` branch and the target path in the working tree for NWQLib GitHub links in Markdown and Python sources, including notebook generators,
     - the labels and document names that Python comments and strings cite, as [Cited labels and document names](#cited-labels-and-document-names) describes,
     - ```` ```math ```` fences, which must not contain `<` before a letter because MkDocs passes their content to the page unescaped.
 - The optional rendered check reads an existing build, verifies directive targets and class/function documentation on API pages, and checks document links and HTML anchors. It performs no build, SDK import or network request. The default and the rendered checks do not determine whether explanatory prose accurately describes the code. That question still needs review.
@@ -64,7 +64,7 @@ The following notes apply to the test suite, the policy lint, the documentation 
 
 ### Record audits and poison controls
 
-The core, prepared, QASM and profile audits normally run both a clean child process and a poison child process. Use `--child --poison` to run their failing control directly. The protocol audit's corresponding control is `--child --poison MODULE`. For scripts whose help lists a standalone `--poison`, that option directly runs the failing audit. A failing poison control counts as the expected result only when its failure reports the intended forbidden import. An argument or environment error is not evidence that the control worked.
+The core, prepared and QASM audits normally run both a clean child process and a poison child process. Use `--child --poison` to run their failing control directly. The protocol audit's corresponding control is `--child --poison MODULE`. For scripts whose help lists a standalone `--poison`, that option directly runs the failing audit. A failing poison control counts as the expected result only when its failure reports the intended forbidden import. An argument or environment error is not evidence that the control worked.
 
 The lightweight `CI` workflow directly runs the core and prepared record audits. Full CI runs the core, prepared and QASM record audits through `test_core_records.py` and the protocol audit through `test_algorithm_protocol.py`, both in the full suite. The other SDK-isolation audits and the poison controls of the menu are checks that you select explicitly. Their place in the menu does not mean that every CI job runs them.
 
@@ -275,7 +275,7 @@ Each workflow runs at the events in this table. There are no scheduled runs.
 | `CI` | Ordinary pushes, including the push after a merge, and pull requests targeting branches other than `main` |
 | `Full CI` | Pull requests targeting `main` and manual dispatches |
 | `Mutation Probes` | Pull requests targeting `main` and manual dispatches |
-| `Nexus Offline Qualification` | The same main-target pull requests and manual dispatches |
+| `Nexus SDK checks` | The same main-target pull requests and manual dispatches |
 | `Documentation` | The push after a merge |
 
 Opening, reopening, or updating a `main` pull request runs the full checks before merge.
@@ -284,11 +284,23 @@ The lightweight `CI` workflow installs Ruff, jsonschema, Pydantic, NumPy, SciPy 
 
 Both environment jobs of `Full CI` explicitly install the development, Aer, QASM, documentation, notebook, chemistry, IBM, IonQ, and tensor dependencies. They run `pip check`, import the provider SDK symbols without credentials, run Ruff, build the documentation with strict MkDocs checks, and run source and rendered-site policy lint. Both jobs execute the test suite without the example notebooks, list their 25 slowest tests and publish their resolved environment. The stable job also publishes report-only coverage. The `Notebooks (stable)` job executes the example notebooks in parallel with them, in the stable environment with the extras and the `scikit_tt` revision that the notebooks' install lines name.
 
-`Mutation Probes` runs separately in the stable environment. The three `Full CI` jobs, `Mutation Probes` and `Nexus Offline Qualification` run on `ubuntu-latest`. The three `Full CI` jobs and `Mutation Probes` preload the OpenMP runtime of PySCF with `LD_PRELOAD` because the Linux wheels of Aer and PySCF have failed to load together ([Dependency issues](dependency_issues.md#openmp-runtime-with-pyscf-on-linux)). The preload stays until both load in one process without it.
+`Mutation Probes` runs separately in the stable environment. The three `Full CI` jobs, `Mutation Probes` and `Nexus SDK checks` run on `ubuntu-latest`. The three `Full CI` jobs and `Mutation Probes` preload the OpenMP runtime of PySCF with `LD_PRELOAD` because the Linux wheels of Aer and PySCF have failed to load together ([Dependency issues](dependency_issues.md#openmp-runtime-with-pyscf-on-linux)). The preload stays until both load in one process without it.
 
 The `Documentation` workflow builds the site with strict MkDocs checks and publishes it to GitHub Pages.
 
-The separate `Nexus Offline Qualification` workflow installs the stable Nexus packages with the shared constraints, checks their dependency consistency and exercises conversion, result decoding and Run recovery without credentials. The [Nexus guide](nexus.md#what-has-been-checked) records the separate emulator campaign.
+The separate `Nexus SDK checks` workflow installs the stable Nexus packages with the shared constraints, checks their dependency consistency and tests circuit conversion and preparation limits. The [Nexus guide](nexus.md#what-has-been-checked) records the emulator runs.
+
+### Hosted simulator checks
+
+The ordinary test suite and CI submit no cloud jobs. To test submission, retrieval and reopening a Run, install the corresponding provider extra alongside `.[dev,aer]`, configure access and name the file explicitly. Each command submits one small job to the indicated service and may consume account quota.
+
+| Command | Target and measurement | Required access |
+| --- | --- | --- |
+| `python -m pytest tests/hosted/ibm.py` | IBM Quantum `mock_chicago`, 80 shots. Its random output checks job identity, format and shot accounting. | Set `NWQLIB_IBM_ACCOUNT_NAME` to a saved account name and `NWQLIB_IBM_INSTANCE` to the instance CRN. |
+| `python -m pytest tests/hosted/ionq.py` | IonQ Direct `simulator`, `forte-1` noise model, 64 shots | Supply the API key through `NWQLIB_IONQ_API_KEY`. |
+| `python -m pytest tests/hosted/nexus.py` | Nexus `H2-1LE`, 64 shots, with `max_cost_hqc=0` | Log in through qnexus and set `NWQLIB_NEXUS_PROJECT` to an existing project UUID. |
+
+The IonQ and Nexus tests compute the expectation value independently from the counts each job returns. A passing test checks that calculation and the saved result. It gives no measure of how closely the simulator reproduces a QPU.
 
 ### Stable and latest environments
 

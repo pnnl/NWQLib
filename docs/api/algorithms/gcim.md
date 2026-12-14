@@ -47,6 +47,7 @@ The guide to [GCiM](../../algorithms/gcim.md), the generator-coordinate-inspired
     options:
       heading_level: 3
       members:
+        - analyze
         - projected_diagnostics
         - overlap_noise
 
@@ -136,7 +137,10 @@ The guide to [GCiM](../../algorithms/gcim.md), the generator-coordinate-inspired
       show_signature: false
       members:
         - eigenproblem
+        - reference_state
         - adapt_method
+        - active_space_problem
+        - qsci_method
         - to_dict
 
 ::: nwqlib.algorithms.gcim.chemistry.closed_shell_reference_occupations

@@ -6,6 +6,8 @@ For the default QSCI ground energy from a Hamiltonian, run [qsci_ground_state.py
 
 ## Start from the problem you have
 
+To **add shots after seeing a result**, start with Section 4 of the [IBM notebook](ibm_hardware_run.ipynb) on local Aer. Pick a count table, call `run.measure_extra` to measure that setting again, then use `run.analyze(additional=[extra])` to compare the original and combined estimates. The [H₂ measurement example](gcim_qfd_shallow_workflows.ipynb) shows how to add shots to a single group in FixedGCIM or QFD. The [eigenvalue introduction](gcim_lanczos_qpe_eigenvalue_intro.ipynb) covers Lanczos, RFE and SPE. The [IonQ](ionq_emulator_run.ipynb) and [Nexus](quantinuum_nexus_run.ipynb) notebooks show how to repeat an expectation measurement or a QCELS query on a hosted simulator.
+
 | You have | Notebook | Methods | Largest simulated circuit | Run time | Extras |
 | --- | --- | --- | --- | --- | --- |
 | A linear system, $A x = b$ | [qls_linear_system_intro](qls_linear_system_intro.ipynb): steady heat in a plate | QSVT (quantum singular value transformation) inverse, Dalzell kernel shortcut ([Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) | 12 qubits | about 12 s | `aer,notebook` |
@@ -42,7 +44,7 @@ The [IonQ notebook](ionq_emulator_run.ipynb) measures a two-qubit energy from on
 
 Its first example analyzes with both candidate rules the counts that QSCI measured on `ibm_boston` for an eight-site Hubbard chain, then rehearses the same Plan on the Aer simulator, including closing and reopening the Run. Its second example puts one particle on two sites, in a state with one angle that the notebook chooses on your computer by minimizing the state's energy. At that angle the energy equals the lowest energy of the two-site model, −√5/2 in units of the hopping amplitude, compared with −1/2 for the particle on the lower-energy site.
 
-Running all cells submits nothing, needs no IBM account and needs the `aer` and `notebook` extras. A live run starts only when you switch it on in the notebook. It sends either the three Sampler jobs of the QSCI example or one Estimator job that estimates the energy at the chosen angle. A live run needs:
+Running all cells submits nothing, needs no IBM account and needs the `aer` and `notebook` extras. A live run starts only when you switch it on in the notebook. The QSCI example sends its three circuits in one Sampler job. The Estimator example sends one job to estimate the energy at the chosen angle. A live run needs:
 
 - the `ibm` extra
 - an IBM Quantum Platform account that you have saved on your computer under a name of your choice

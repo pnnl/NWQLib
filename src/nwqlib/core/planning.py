@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from bisect import bisect_right
+from itertools import accumulate
 from math import prod
 from types import MappingProxyType
 import json
@@ -1259,16 +1261,27 @@ def point_key(name, pairs):
     return f"{name}[{','.join(f'{parameter}={value}' for parameter, value in pairs)}]" if pairs else name
 
 
-def _grid(grids):
+def _grid(grids, start=0):
     """Yield one value of each grid per tuple, the last grid fastest, reading each grid only as far as the tuples need.
 
     An odometer over one iterator per grid, without recursion, so the
     number of grids is not limited by the interpreter's recursion depth. A
     grid that runs out restarts from its first value and advances the grid
-    before it.
+    before it. A positive ``start`` skips the first ``start`` tuples without
+    producing them: its mixed-radix digits, last grid fastest, give each
+    grid's first position, which needs grids that support ``len`` and
+    slicing, such as ``range``.
     """
+    if start:
+        offsets = []
+        for grid in reversed(grids):
+            start, digit = divmod(start, len(grid))
+            offsets.append(digit)
+        firsts = [grid[digit:] for grid, digit in zip(grids, reversed(offsets))]
+    else:
+        firsts = grids
     end = object()
-    iterators = [iter(grid) for grid in grids]
+    iterators = [iter(grid) for grid in firsts]
     values = [next(iterator, end) for iterator in iterators]
     if any(value is end for value in values):
         return
@@ -1434,14 +1447,19 @@ class Plan(Record):
     [`solve`][nwqlib.scientist.solve] or
     [`prepare`][nwqlib.scientist.prepare] to run it, or to
     [`estimate`][nwqlib.scientist.estimate] to count its resources.
-    `print(plan)` shows its Method, Problem, output, execution mode, shots
-    and number of experiments, followed by any line that the Method's
+    `print(plan)` shows its Method, Problem, output, execution mode and
+    number of experiments. For quantum execution its first line also gives
+    the requested shots, measurement visits and shots per visit of one
+    complete run (`measurements`), led by `readout=exact simulator` when
+    some visits are exact readouts, and the next lines give the
+    stages of a Method that allocates shots in stages, the reason for each
+    count that is not a fixed integer, and any line that the Method's
     `reconstruction` record adds, such as what the LCHS construction chosen
     under fixed shots gives up in precision.
 
     The rule that a changed choice needs a new Plan lets a
     [Result](../glossary.md#result), its observations and a resource
-    forecast name the Plan they belong to by `plan_id`. If planning could be
+    estimate name the Plan they belong to by `plan_id`. If planning could be
     repeated silently, data could end up attached to a construction it was
     not measured from.
 
@@ -1465,10 +1483,19 @@ class Plan(Record):
             computation.
         output (OutputRecord): Required. The requested output.
         execution: Required. `"quantum"` or `"classical"`.
-        shots: Positive number of shots when the Plan specifies a common
-            count per sampled measurement. With the default `None`, the
-            Plan can request exact readout or set the shot count in each
-            measurement batch. Exact readout is subject to numerical rounding.
+        shots: The `shots` input in the Method's convention, not the shots
+            of a run. For example, `QSCI.from_preparations` records shots
+            per preparation, sampled LCHS branch pairs record the total
+            across rows, SPE and RFE the base count that each drawn power
+            multiplies, and ADAPT the shots of each query that grows its
+            basis. For quantum execution, `None` can mean exact readout, a
+            provider estimate, counts that the measurement batches set, as
+            in guided QSCI, or a two-stage allocation, as with
+            `SensitivitySampling` for Lanczos or `PencilSampling` for
+            `FixedGCIM` or QFD, whose pilot data decide each setting's
+            shots. Exact readout is subject to numerical rounding. Read the
+            shots that a run requests from `measurements`, and whether its
+            visits are exact readouts from `measurements.readouts`.
         selection_accuracy: Default `None`. The accuracy request that chose
             the shots. It is a request, not an achieved error bound.
         randomness: Required. Root seed and the states of the named random
@@ -1489,8 +1516,8 @@ class Plan(Record):
         assumptions: Default `()`. Mathematical or experimental assumptions,
             kept without checking them.
         requirements: Default `()`. Unmet operational or scientific
-            requirements that the Method reports. The `prepare` function
-            rejects a Plan that has any.
+            requirements that the Method reports. A Plan with unmet
+            requirements can be inspected but cannot start a Run.
         content_id: The Plan's content hash, read-only. It covers the fields
             above, with the concrete types of the Problem, Method and output,
             and not the bound circuit blocks.
@@ -1558,17 +1585,30 @@ class Plan(Record):
         """Summarize the Plan from its selected records, without preparing or running it.
 
         The first line names the Method, Problem and output types, the
-        execution mode, the shots and the number of experiments. A Method may
-        add lines that qualify the Plan, such as a premise the user asserted.
+        execution mode and the number of experiments. For quantum execution
+        it also gives the requested shots, the measurement visits and the
+        shots per visit (`shots_per_point`) of one complete run
+        (`measurements`), each an integer, `varies`, `not applicable` or
+        `unknown`, after `readout=exact simulator` when some visits are
+        exact readouts, whose zero shots are still a measurement. The next
+        lines give each stage of
+        a Method that allocates shots in stages, and the reason for each
+        count that is not a single integer. A Method may add lines that
+        qualify the Plan, such as a premise the user asserted.
         `model_dump()` or `to_record()` returns every field in full.
         """
-        sampling = f"shots={self.shots}, experiments={len(self.experiments)}"
-        per_setting = getattr(self.reconstruction, "_plan_sampling_summary", None)
-        if self.execution == "quantum" and self.shots is None and per_setting is not None:
-            sampling = per_setting(self)
+        measured = self.measurements if self.execution == "quantum" else None
+        counts = "" if measured is None else measured._head() + ", "
         head = (f"Plan(method={type(self.method).__name__}, problem={type(self.problem).__name__}, "
-                f"output={type(self.output).__name__}, execution={self.execution}, {sampling})")
-        return "\n".join((head, *getattr(self.reconstruction, "_plan_summary_lines", tuple)()))
+                f"output={type(self.output).__name__}, execution={self.execution}, {counts}"
+                f"experiments={len(self.experiments)})")
+        return "\n".join((head, *(() if measured is None else measured._lines()),
+                          *getattr(self.reconstruction, "_plan_summary_lines", tuple)(),
+                          *self._method_summary_lines()))
+
+    def _method_summary_lines(self):
+        summary = getattr(self.method, "_plan_summary_lines", None)
+        return () if summary is None else summary(self)
 
     def __repr__(self):
         return str(self)
@@ -1663,7 +1703,52 @@ class Plan(Record):
         context.update(admission.binding_map(batch.settings[experiment.setting_index].bindings))
         return admission.expressions(context)[batch.repetitions.expression]
 
-    def _static_points(self, experiments=None):
+    @property
+    def measurements(self):
+        """The shots and measurement visits that one complete run of this Plan requests (`PlanMeasurements`).
+
+        The Method's measurement rules give them (`Method.measurements`)
+        from the Plan's experiments, without preparing, compiling or running
+        anything. Read `requested_shots`, `visits` and `shots_per_point`, and
+        `stages` for a Method that allocates shots in stages. Each count is
+        `exact`, `conditional` or unavailable with its reason, never a
+        guess. A visit measures one point or setting once, with all its
+        shots. `print(plan)` shows the same counts on its first line for
+        quantum execution. `nwqlib.estimate(plan)` also shows them first.
+
+        The Plan adds `readouts`, the kinds of readout of the visits, from
+        the readout that each of its experiments declares, so a Plan whose
+        visits are exact readouts shows `readout=exact simulator` beside
+        its zero requested shots. A Plan without a visit has none.
+
+        Raises:
+            TypeError: If the Method's `measurements` hook returns another
+                type.
+        """
+        if "measurements" not in self._cache:
+            from nwqlib.resources.records import PlanMeasurements
+
+            measurements = self.method.measurements(self)
+            if not isinstance(measurements, PlanMeasurements):
+                raise TypeError(f"{type(self.method).__name__}.measurements must return PlanMeasurements")
+            visits = measurements.visits.fact
+            no_visit = visits.availability == "concrete" and visits.value.numerator == 0
+            readouts = () if self.execution != "quantum" or no_visit else _declared_readouts(self)
+            if readouts != measurements.readouts:
+                fields = {name: getattr(measurements, name) for name in type(measurements).model_fields}
+                measurements = type(measurements).model_validate(dict(fields, readouts=readouts))
+            self._cache["measurements"] = measurements
+        return self._cache["measurements"]
+
+    @property
+    def _point_ends(self):
+        """The number of points (`_point_count`) up to and including each experiment, computed once per Plan."""
+        if "point_ends" not in self._cache:
+            self._cache["point_ends"] = tuple(accumulate(self._point_count((experiment,))
+                                                         for experiment in self.experiments))
+        return self._cache["point_ends"]
+
+    def _static_points(self, experiments=None, start=0):
         """Yield each point of the Plan's experiments, or of ``experiments`` of the Plan, as a `StaticPoint`, in order.
 
         An experiment without range axes is one point, named by the
@@ -1671,11 +1756,28 @@ class Plan(Record):
         the Cartesian product of its axis grids, each in increasing order and
         the last axis fastest. Only the yielded point is built, and each axis
         is read only as far as the yielded points need, so the first point of
-        an axis of 10**12 values reads one value of it.
+        an axis of 10**12 values reads one value of it. ``start`` begins at
+        that position of the sequence. The points before it are skipped by
+        their counts alone (`_point_count`), without being built. For the
+        whole Plan, the experiment that holds position ``start`` is found by
+        binary search in the cumulative point counts (`_point_ends`), so the
+        experiments before it are not read again.
         """
-        for experiment in self.experiments if experiments is None else experiments:
+        chosen = self.experiments if experiments is None else experiments
+        if start and experiments is None:
+            ends = self._point_ends
+            first = bisect_right(ends, start)
+            start -= ends[first - 1] if first else 0
+            chosen = (self.experiments[index] for index in range(first, len(self.experiments)))
+        for experiment in chosen:
             axes = self._axes(experiment)
-            for values in _grid(tuple(range(axis.start, axis.stop, axis.step) for axis in axes)):
+            if start:
+                count = self._point_count((experiment,))
+                if start >= count:
+                    start -= count
+                    continue
+            grids, offset, start = tuple(range(axis.start, axis.stop, axis.step) for axis in axes), start, 0
+            for values in _grid(grids, offset):
                 pairs = tuple(zip((axis.parameter for axis in axes), values))
                 yield StaticPoint(point_key(experiment.name, pairs), experiment,
                                   tuple(Binding(parameter=name, value=value) for name, value in pairs))
@@ -1930,6 +2032,131 @@ class Plan(Record):
             encodings=tuple(encoding for definition in program.definitions
                             for encoding in self._cache["encodings"].get(definition.id, ())))
         return selected, construction
+
+
+def _point_measurements(plan):
+    """Count the measurements of a Plan whose every experiment point runs once, from the Plan's declarations alone.
+
+    This is the default of ``Method.measurements``. Each point of a quantum
+    experiment is one visit: one point for a direct experiment and
+    ``Plan._point_count`` for a batch. An experiment of the classical
+    routines (``host_scalars``) is no visit. Each visit requests the shots of
+    its readout, the batch repetitions that ``Plan._point_shots`` fixes for
+    every point of a counts batch, the declared shots of a direct counts
+    readout and zero for exact readout, so the total is the sum over the
+    experiments of points times shots. It is the count that static execution
+    requests and ``_prepared_execution._admit_static_workload`` admits.
+
+    Nothing is resolved per point. A count stays unavailable with the reason
+    when the declarations do not fix it:
+
+    - unmet requirements prevent a complete run
+    - the Method returns a ``query_catalog_reason``, because its iteration
+      binds the experiments as query templates any number of times
+    - the Program has an ``AdaptiveLoop``, whose rounds a run decides
+    - a provider-managed estimator (``estimated_observable``) chooses its
+      shots
+    - a batch's repetitions depend on the point, or its body holds another
+      measurement batch
+    - a direct experiment of a Method that overrides
+      ``Method.specialize_experiment``, which may change that readout at
+      each point
+    """
+    from nwqlib.algorithms.protocol import Method
+    from nwqlib.ir import AdaptiveLoop
+    from nwqlib.resources.records import PlanMeasurements, measurement_count
+
+    reason = " ".join(plan.requirements) or plan.method.query_catalog_reason()
+    if reason is None and any(isinstance(item.node, AdaptiveLoop) for item in plan.construction.program.definitions):
+        reason = "an AdaptiveLoop of the Program repeats measurements as often as a run decides"
+    if reason is not None:
+        return PlanMeasurements(requested_shots=measurement_count("shots", None, reason=reason),
+                                visits=measurement_count("settings", None, reason=reason),
+                                shots_per_point=measurement_count("shots", None, per_visit=True, reason=reason))
+    specialized = type(plan.method).specialize_experiment is not Method.specialize_experiment
+    admission = plan._program_admission if any(item.batch is not None for item in plan.experiments) else None
+    visits = total = 0
+    shots, unknown = set(), []
+    for experiment in plan.experiments:
+        if experiment.batch is None:
+            kind, points, point_shots = experiment.observation.kind, 1, experiment.observation.shots
+            if kind == "host_scalars":
+                continue
+            if specialized:
+                unknown.append(f"{experiment.name}: the Method sets the readout of each point")
+        else:
+            batch = admission.nodes[experiment.batch]
+            kind, points, point_shots = batch.observation_kind, plan._point_count((experiment,)), None
+            if admission.contains_batch[batch.body]:
+                unknown.append(f"{experiment.name}: its batch holds another measurement batch")
+            elif points:
+                point_shots = plan._point_shots(experiment)
+                if point_shots is None and kind != "estimated_observable":
+                    unknown.append(f"{experiment.name}: " + (
+                        "its batch declares no readout kind or repetitions" if kind is None or batch.repetitions is None
+                        else "its shots depend on the point"))
+        visits += points
+        if kind == "estimated_observable":
+            unknown.append(f"{experiment.name}: a provider-managed estimator chooses its own shots")
+        elif point_shots is not None and points:
+            total += points * point_shots
+            shots.add(point_shots)
+    reason = "; ".join(unknown) or None
+    if unknown:
+        per_point = measurement_count("shots", None, per_visit=True, reason=reason)
+    elif len(shots) == 1:
+        per_point = measurement_count("shots", shots.pop(), per_visit=True)
+    else:
+        per_point = measurement_count("shots", None, per_visit=True, varies=True, reason=(
+            f"the visits request from {min(shots)} to {max(shots)} shots" if shots
+            else "the Plan requests no measurement visit"))
+    return PlanMeasurements(requested_shots=measurement_count("shots", None if unknown else total, reason=reason),
+                            visits=measurement_count("settings", visits), shots_per_point=per_point)
+
+
+# Readout kinds that a simulator computes without shot sampling (`ObservationSpec`).
+EXACT_READOUTS = frozenset({"pauli_expectation", "probabilities", "amplitudes", "trajectory"})
+
+
+def _declared_readouts(plan):
+    """Return the kinds of readout that the Plan's quantum experiments declare, as `PlanMeasurements.readouts`.
+
+    A direct experiment declares its readout kind in its readout and a batch
+    experiment in its batch (``observation_kind``), which a point's
+    specialization keeps. ``EXACT_READOUTS`` are ``"exact"``, counts are
+    ``"sampled"`` and ``estimated_observable`` is ``"provider"``. A
+    classical routine (``host_scalars``) and a batch whose range axes have
+    no point are no visit. The result is ``()`` when a declaration leaves a
+    readout open: a batch without a readout kind, as an outer batch, and a
+    direct experiment of a Method that overrides
+    ``Method.specialize_experiment``, which may change that readout at each
+    point. Only the declarations are read, so no point is resolved and the
+    Program is not admitted.
+    """
+    from nwqlib.algorithms.protocol import Method
+    from nwqlib.resources.records import READOUT_NAMES
+
+    specialized = type(plan.method).specialize_experiment is not Method.specialize_experiment
+    nodes, kinds = None, set()
+    for experiment in plan.experiments:
+        if experiment.batch is None:
+            kind = experiment.observation.kind
+            if kind == "host_scalars":
+                continue
+            if specialized:
+                return ()
+        else:
+            if nodes is None:
+                nodes = {item.id: item.node for item in plan.construction.program.definitions}
+            batch = nodes.get(experiment.batch)
+            if not all(len(range(axis.start, axis.stop, axis.step)) for axis in getattr(batch, "axes", ())):
+                continue
+            kind = getattr(batch, "observation_kind", None)
+            if kind is None:
+                return ()
+        kinds.add("exact" if kind in EXACT_READOUTS else "provider" if kind == "estimated_observable"
+                  else "sampled")
+    return tuple(name for name in READOUT_NAMES if name in kinds)
 
 
 class Realization(Record):

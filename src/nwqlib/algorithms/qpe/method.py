@@ -9,9 +9,9 @@ Re(exp(i*s)*z_p) with its ancilla phase s. Reading order for one ``solve``
 call:
 
 1. ``_QPEMethod.plan`` checks the input (``_inputs``), chooses tau
-   (``_safe_time`` or the Pauli l1 bound), separates and prunes Pauli terms
-   (``_split_pauli_terms``), draws the query schedule
-   (numerical.planned_power_schedule), chooses the construction of each
+   (``_safe_time`` or the Pauli l1 bound), draws the query schedule
+   (numerical.planned_power_schedule), separates and prunes Pauli terms
+   (``_split_pauli_terms``), chooses the construction of each
    controlled power once per Plan (powers.select_powers) and builds either
    the quantum Program (``_quantum_program``) or the classical routine
    (``_host_construction``).
@@ -215,7 +215,7 @@ def _check_context(context, target, kind, preparation=None):
         raise ValueError("live QPE reference belongs to another exact preparation")
 
 
-def _eigensystem(target, matrix, *, kind, context):
+def _eigensystem(target, matrix, *, kind, context, dimension=None):
     """Return the context's eigensystem of the target, computing it once per context.
 
     Within one context, the classical signal, the dense Hamiltonian powers
@@ -227,7 +227,17 @@ def _eigensystem(target, matrix, *, kind, context):
     _check_context(context, target, kind)
     created = context["eigensystem"] is None
     if created:
-        eigensystem = numerical.nominal_eigensystem(matrix, kind=kind)
+        # The padded operator is A direct-sum cI. Diagonalize A alone
+        # so a degeneracy with c cannot mix physical and padding columns.
+        # Powers use both blocks. Verification reads the first d columns.
+        d = len(matrix) if dimension is None else dimension
+        eigensystem = numerical.nominal_eigensystem(matrix[:d, :d], kind=kind)
+        if d < len(matrix):
+            values, vectors = eigensystem
+            extra = np.diagonal(matrix)[d:]
+            extended = np.eye(len(matrix), dtype=vectors.dtype)
+            extended[:d, :d] = vectors
+            eigensystem = np.concatenate((values, extra if kind == "unitary" else extra.real)), extended
         for array in eigensystem:
             array.flags.writeable = False
         context.update(target=(target, kind), eigensystem=eigensystem)
@@ -281,7 +291,7 @@ def _reference_data(state):
     )
 
 
-def _spectrum(data, context):
+def _spectrum(data, context, dimension):
     """Return ((values, vectors, weights), setup, projected) from the run-local context.
 
     The eigendecomposition and the projection of the reference each run at
@@ -294,7 +304,7 @@ def _spectrum(data, context):
     spectral = data.spectral
     _check_context(context, spectral.manifest.reference, kind, preparation)
     (values, vectors), setup = _eigensystem(
-        spectral.manifest.reference, spectral.dense_array(), kind=kind, context=context
+        spectral.manifest.reference, spectral.dense_array(), kind=kind, context=context, dimension=dimension
     )
     if context["reference"] is None:
         reference = _reference_data(data.reference)
@@ -361,12 +371,11 @@ def _safe_time(matrix, supplied, *, phase_radius=pi):
 def _analysis_size(options, count, *, power_span, complex_points):
     """Return (work, bytes, sample bytes, law) declared for one QCELS, SPE or RFE analysis.
 
-    ``count`` is the number of scalar samples (query settings) and
-    ``complex_points`` the number N of distinct complex points after the two
-    quadratures of each power are combined. Planning checks this size against
-    the limits before the schedule is drawn, and reanalysis checks it again
-    before a changed grid is evaluated, so max_work and max_bytes bound the
-    analysis before it runs. The values are operation-size units, not measured CPU time
+    ``count`` is the number of scalar samples, including any repeats, and
+    ``complex_points`` counts powers after their quadratures are paired.
+    Planning checks the grouped samples. Reanalysis uses the supplied
+    samples before evaluating a changed grid. These are operation-size
+    units, distinct from measured CPU time
     (docs/ENGINEERING_CONSTANTS.md, QCELS finite complex search). The sample
     bytes are the part of the bytes that follows the samples and complex points
     rather than the grid. ``law`` tells a refusal what those bytes hold and
@@ -395,22 +404,17 @@ def _analysis_size(options, count, *, power_span, complex_points):
             "a smaller grid_size while it sets that maximum, needs less.",
         )
     if options.estimator == "rfe":
-        grid, rows = options.num_frequencies, count
+        grid = options.num_frequencies
         law = (f"It holds 160 bytes for each of its {grid} frequencies, set by num_frequencies, and 128 bytes for each "
-               f"of its {rows} samples, which grow with num_samples. A Plan with a smaller num_frequencies or "
-               "num_samples needs less.")
+               f"of its {count} scalar samples. Reducing num_frequencies or num_samples can reduce the size.")
     else:
         grid = options.grid_size
-        rows = count
         law = (f"It holds 160 bytes for each of its {grid} threshold points, set by grid_size, and 128 bytes for each "
-               f"of its {rows} samples, which grow with num_samples. A smaller grid_size, or a Plan with a smaller "
-               "num_samples, needs less.")
-    # SPE and RFE evaluate one complex row of length `grid` per drawn power
-    # (numerical.spe_cdf, numerical.rfe), and each draw has two scalar
-    # samples. The law charges 16 units per grid point and sample plus 64 per
-    # sample for pooling. Bytes: an allowance of 160 per grid point for the
-    # coordinates, accumulator and row temporaries, and 128 per sample.
-    return 16 * grid * max(1, rows) + 64 * max(1, rows), 160 * grid + 128 * rows, 128 * rows, law
+               f"of its {count} scalar samples. Reducing grid_size or num_samples can reduce the size.")
+    # Pool all samples before evaluating the two quadratures per power on the grid.
+    work = 64 * count + 16 * grid * (2 * complex_points)
+    return work, 160 * grid + 128 * count, 128 * count, law
+
 
 
 def _plan_only_offer(config, amount, sample_bytes, reason):
@@ -753,7 +757,7 @@ def _bind_host(plan, data, declaration):
 
         def invoke():
             """Evaluate Re(exp(i phase) <psi|U^power|psi>) and record spectral setup/reuse work."""
-            (values, _, weights), setup, projected = _spectrum(data, context)
+            (values, _, weights), setup, projected = _spectrum(data, context, plan.problem.dimension)
             # Reuse each distinct scalar power within this query batch, including
             # the real/imaginary quadratures that share the same overlap.
             powers = tuple(dict.fromkeys(power for power, _ in queries))
@@ -1106,29 +1110,35 @@ def _static_estimate(plan, samples, options, *, mean_window=None):
     missing names are returned.
 
     Each sampled SPE or RFE query contributes its mean over the shots
-    returned, weighted by its draw multiplicity, the number of times its
-    power was drawn (``received_fourier_exposure``). The third returned value
-    holds the exposure facts of those sampled queries, None otherwise.
+    returned by all its count tables, weighted by its draw multiplicity, the
+    number of times its power was drawn (``received_fourier_exposure``). The
+    third returned value holds the exposure facts of those sampled queries,
+    None otherwise.
     """
     rec = plan.reconstruction
-    powers = tuple(power.power for power in rec.powers)
-    _admit_analysis(options, len(samples), power_span=max(powers) - min(powers), complex_points=len(powers))
     grouped = {}
     for sample in samples:
         grouped.setdefault(sample.experiment, []).append(sample)
     missing = tuple(q.experiment for q in rec.queries if q.experiment not in grouped)
     if missing:
         return None, missing, None
+    powers = tuple(power.power for power in rec.powers)
+    _admit_analysis(options, len(samples), power_span=max(powers) - min(powers), complex_points=len(powers))
     if options.estimator in {"spe", "rfe"}:
         drawn_powers, overlaps, multiplicities, received = [], [], [], []
+
+        def tables(query, shots):
+            """The returned shots of each count table of a sampled query, or None for exact data."""
+            return None if shots is None else tuple(sample.shots for sample in grouped[query.experiment])
+
         for real, imag in zip(rec.queries[::2], rec.queries[1::2], strict=True):
             real_mean, real_shots = _aggregate(grouped[real.experiment])
             imag_mean, imag_shots = _aggregate(grouped[imag.experiment])
-            received.append((real, imag, real_shots, imag_shots))
+            received.append((real, imag, tables(real, real_shots), tables(imag, imag_shots)))
             drawn_powers.append(real.power)
             overlaps.append(complex(real_mean, imag_mean))
             multiplicities.append(real.multiplicity)
-        counted = {shots is not None for _, _, *pair in received for shots in pair}
+        counted = {tables is not None for _, _, *pair in received for tables in pair}
         if len(counted) != 1:
             raise ValueError("one QPE Fourier analysis cannot mix sampled and exact populations")
         exposure = received_fourier_exposure(received, plan.shots) if counted == {True} else None
@@ -1138,7 +1148,8 @@ def _static_estimate(plan, samples, options, *, mean_window=None):
                 filter_beta=options.filter_beta, overlap_lower_bound=options.overlap_lower_bound,
                 multiplicities=multiplicities), (), exposure
         return numerical.rfe(drawn_powers, overlaps, tau=rec.tau, num_frequencies=options.num_frequencies,
-                             multiplicities=multiplicities, mean_window=mean_window), (), exposure
+                             multiplicities=multiplicities, mean_window=mean_window,
+                             phase_output=isinstance(plan.output, Eigenphase)), (), exposure
     pairs = {}
     for query in rec.queries:
         mean, _ = _aggregate(grouped[query.experiment])
@@ -1164,8 +1175,8 @@ def _exposure_fields(exposure):
     effective = exposure["minimum_effective_shots_per_draw"]
     return dict(
         exposure=tuple(QPEExposure(experiment=name, multiplicity=m, requested=requested,
-                                   received=received)
-                       for name, m, requested, received in exposure["queries"]),
+                                   selected_requested=selected, received=received)
+                       for name, m, requested, selected, received in exposure["queries"]),
         requested_exposure_complete=exposure["requested_exposure_complete"],
         minimum_effective_shots_per_draw=(effective.numerator, effective.denominator),
         rfe_coordinate_variance_upper=_finite_upper(
@@ -1176,33 +1187,39 @@ def _exposure_fields(exposure):
 def received_fourier_exposure(pairs, shots):
     """Return the facts about the shots received by sampled SPE or RFE queries.
 
-    ``pairs`` contains (real_query, imag_query, real_received, imag_received)
-    per drawn power. Let M be the number of paired random-power draws and m
-    the multiplicity of a distinct drawn power, with sum m = M. A query
-    requests N = s*m shots and returns n with 1 <= n <= N, and its mean is
-    (Z - O)/n. Conditioned on the drawn schedule and the received counts,
-    and assuming every counted observation is a genuine outcome of that
-    query with the same conditional mean and was not selected by its
-    outcome or an outcome-dependent stopping rule, linearity gives
-    E[m*mean | schedule, counts] = m*mu for every positive integer n,
-    including n < m. The two quadratures need not agree. Keeping the original
-    draw multiplicities therefore keeps the same unconditional finite Fourier
-    or CDF target. With conditionally independent +/-1 shots of variance
-    v = 1 - mu**2, Var(m*mean | schedule, counts) = m**2*v/n. The RFE
-    coordinate proxy is A = sum_u (m_u/M)**2 max(1/n_uR, 1/n_uI), an upper
-    bound on each real and imaginary coordinate proxy of the sampled Fourier
-    coefficients, kept exact. The uniform effective exposure is the rational
-    min_q n_q/m_q, not a fractional physical shot count. These are
-    statements about the finite CDF or Fourier arrays, not about the
-    nonlinear crossing or peak, and exclude evolution bias and
-    floating-point evaluation error. Source: NWQLib's analysis of the shots
-    received for the pooled draws, with the uniform random draws of
-    Kshirsagar, Katabarwa and Johnson, arXiv:2209.11322v3, Eqs. (5)-(7), and
-    the sampled filter of Wan, Berta and Campbell, arXiv:2110.12071v2.
+    ``pairs`` contains (real_query, imag_query, real_tables, imag_tables)
+    per drawn power, where a query's tables are the returned shots of each
+    of its count tables. Let M be the number of paired random-power draws
+    and m the multiplicity of a distinct drawn power, with sum m = M. Each
+    count table of a query is one request of P = s*m shots and returns
+    n_i with 1 <= n_i <= P. The Plan's own measurement of the query is one
+    such table, and an analysis with a further measurement of the query
+    selects t tables, a total request R = t*P. The query's mean is
+    (Z - O)/n over the n = sum n_i shots of its tables. Conditioned on the
+    drawn schedule and the received counts, and assuming every counted
+    observation is a genuine outcome of that query with the same
+    conditional mean and that neither the tables nor their counts were
+    selected by their outcomes or an outcome-dependent stopping rule,
+    linearity gives E[m*mean | schedule, counts] = m*mu for every positive
+    integer n, including n < m. The two quadratures need not agree. Keeping
+    the original draw multiplicities therefore keeps the same unconditional
+    finite Fourier or CDF target. With conditionally independent +/-1 shots
+    of variance v = 1 - mu**2, Var(m*mean | schedule, counts) = m**2*v/n.
+    The RFE coordinate proxy is A = sum_u (m_u/M)**2 max(1/n_uR, 1/n_uI), an
+    upper bound on each real and imaginary coordinate proxy of the sampled
+    Fourier coefficients, kept exact. The uniform effective exposure is the
+    rational min_q n_q/m_q, not a fractional physical shot count. A query's
+    selected request is complete when n = R. These are statements about the
+    finite CDF or Fourier arrays, not about the nonlinear crossing or peak,
+    and exclude evolution bias and floating-point evaluation error. Source:
+    NWQLib's analysis of the shots received for the pooled draws, with the
+    uniform random draws of Kshirsagar, Katabarwa and Johnson,
+    arXiv:2209.11322v3, Eqs. (5)-(7), and the sampled filter of Wan, Berta
+    and Campbell, arXiv:2110.12071v2.
 
     Raises ValueError for an empty draw schedule, for quadratures that do not
-    represent the same draws and for a received count outside 1..N (no
-    shots, or more shots than requested).
+    represent the same draws and for a table that returned no shots or more
+    shots than its request P.
     """
     from fractions import Fraction
 
@@ -1212,27 +1229,34 @@ def received_fourier_exposure(pairs, shots):
     proxy = Fraction(0)
     effective = None
     exposures = []
-    for real, imag, nr, ni in pairs:
+    for real, imag, real_tables, imag_tables in pairs:
         m = real.multiplicity
         if imag.multiplicity != m or real.power != imag.power:
             raise ValueError("Fourier quadratures must represent the same draws")
-        for query, n in ((real, nr), (imag, ni)):
+        received = []
+        for query, tables in ((real, real_tables), (imag, imag_tables)):
             requested = shots * m
-            if type(n) is not int or not 1 <= n <= requested:
-                raise ValueError(
-                    f"QPE query {query.experiment} returned {n!r} shots "
-                    f"for an admitted request of {requested}"
-                )
-            exposures.append((query.experiment, m, requested, n))
+            for n in tables:
+                if type(n) is not int or not 1 <= n <= requested:
+                    raise ValueError(f"a count table of QPE query {query.experiment} returned {n!r} shots "
+                                     f"for its request of {requested}")
+            n = sum(tables)
+            exposures.append((query.experiment, m, requested, requested * len(tables), n))
+            received.append(n)
             per_draw = Fraction(n, m)
             effective = per_draw if effective is None else min(effective, per_draw)
-        proxy += Fraction(m*m, M*M) * max(Fraction(1, nr), Fraction(1, ni))
+        proxy += Fraction(m*m, M*M) * max(Fraction(1, received[0]), Fraction(1, received[1]))
     return {
         "queries": tuple(exposures),
-        "requested_exposure_complete": all(req == got for _, _, req, got in exposures),
+        "requested_exposure_complete": all(selected == got for _, _, _, selected, got in exposures),
         "minimum_effective_shots_per_draw": effective,
         "rfe_coordinate_variance_upper": proxy,
     }
+
+
+def _check_power(power, config):
+    if exceeds(power, config.max_power):
+        raise ResourceLimitError(f"selected QPE power {power} exceeds max_power={config.max_power}")
 
 
 def _schedule_size(config, tau):
@@ -1241,26 +1265,13 @@ def _schedule_size(config, tau):
     ``count`` is the number of logical quadrature settings before repeated
     SPE and RFE draws are grouped, two per power for the static estimators and
     one per RWPE step.
-    ``maximum`` is the largest power the schedule can contain, which
-    an explicit max_power limits: the largest QCELS power, 2*fourier_degree+1
-    for SPE, K-1 for RFE and the last relative time 1/sigma for RWPE. Planning
-    calls this before the method RNG draws the schedule, so an oversized
-    schedule or a power above max_power is rejected before any draw or
-    construction. The size checked against the memory limit is 64 bytes per
-    unit of ``frontier``, which counts the schedule entries plus
-    2*fourier_degree+1 for SPE (the filter's maximum frequency) or K for RFE
-    (its number of frequencies). Its work grows no faster, so max_work does
-    not apply. Planning allocates the samples and the SPE filter. K only bounds
-    the RFE draws (numerical.planned_power_schedule), so RFE alone can offer an
-    explicit limit here (``_plan_only_offer``), at its analysis size, which
-    exceeds 64*(2*S + K) for every S and K. The Plan's query, power and Program
-    records are not part of this size.
+    Check schedule storage before drawing. RFE samples integer powers
+    directly. SPE also builds a filter table. Neither allocates its
+    analysis grid here. The largest power of the two random schedules
+    is known only after the draw.
     """
-    offer = None
     if config.estimator == "qcels":
         positive, maximum = numerical.qcels_schedule_size(config, tau)
-        # A single positive linspace point is power 1, not the far endpoint.
-        maximum = 1 if positive == 1 else maximum
         count = 2 * (1 + positive)
         frontier = count
         law = (f"It holds 64 bytes for each of its {count} entries, two for power 0 and two for each of its {positive} "
@@ -1275,21 +1286,15 @@ def _schedule_size(config, tau):
                "num_samples or fourier_degree needs less.")
     elif config.estimator == "rfe":
         maximum = config.num_frequencies - 1
-        count = 2 * config.num_samples
-        frontier = count + config.num_frequencies
-        law = (f"It allows 64 bytes for each of its {count} samples, 2*num_samples, and each of its "
-               f"{config.num_frequencies} frequencies, num_frequencies. Planning allocates the samples, and "
-               "num_frequencies only bounds their powers here. A smaller num_samples or num_frequencies needs less.")
-        _, later, sample_bytes, _ = _analysis_size(config, count, power_span=maximum, complex_points=count // 2)
-        offer = _plan_only_offer(config, later, sample_bytes, "that is its later analysis size and planning draws "
-                                                              "powers below num_frequencies without holding them")
+        frontier = count = 2 * config.num_samples
+        law = f"It allows 64 bytes for each of {count} samples, 2*num_samples. A smaller num_samples needs less."
     else:
         maximum = 1/numerical.rwpe_scale(config.prior_std, max(0, config.max_steps-1))
         count = frontier = max(1, config.max_steps)
         law = f"It holds 64 bytes for each of its {count} steps, max(1, max_steps). A smaller max_steps needs less."
-    if exceeds(maximum, config.max_power):
-        raise ResourceLimitError(f"selected QPE power {maximum} exceeds max_power={config.max_power}")
-    config._admit(None, 64 * frontier, f"The {type(config).__name__} schedule", law, plan_only=offer)
+    if config.estimator == "qcels" or (config.estimator == "rwpe" and config.max_steps):
+        _check_power(maximum, config)
+    config._admit(None, 64 * frontier, f"The {type(config).__name__} schedule", law)
     return count, maximum
 
 
@@ -1358,6 +1363,7 @@ def _analysis(
     observations,
     samples,
     *,
+    contributions=None,
     receipts=(),
     settings=None,
     gaussian=None,
@@ -1367,7 +1373,11 @@ def _analysis(
     """Return the QPEAnalysis Result for existing samples, without new observations.
 
     RWPE reports the saved Gaussian moments through numerical.rwpe_estimate
-    and is complete once all planned steps are processed. The static
+    and is complete once all planned steps are processed. Its
+    ``contributions`` are the observations of the applied steps
+    (``controller.applied_observations``), which can be fewer than the
+    collected ``observations``. Without them, every collected observation
+    contributes. The static
     estimators run _static_estimate and are complete when no query is
     missing and the estimator routine identified an estimate.
     records.public_estimate derives from the routine's value the phase in
@@ -1422,7 +1432,7 @@ def _analysis(
         plan_id=plan.content_id,
         construction_id=plan.construction.content_id,
         observation_id=observations.content_id,
-        contribution_ids=tuple(c.content_id for c in observations.chunks),
+        contribution_ids=tuple(c.content_id for c in (observations if contributions is None else contributions).chunks),
         estimator=config.estimator,
         estimator_value=value,
         phase_turns=phase,
@@ -1438,7 +1448,8 @@ def _analysis(
             Binding(parameter=name, value=value if type(value) is int else Float64(value=value))
             for name, value in sorted((name, getattr(config, name)) for name in settings)
         ),
-        facts=exact_readout_sampling(plan, observations, random_draws=random_draws),
+        facts=exact_readout_sampling(plan, observations, available=value is not None,
+                                     random_draws=random_draws, contributions=contributions),
         **_exposure_fields(exposure),
     )
     # Result._attach checks the Result against the Plan (validate_plan) on
@@ -1495,19 +1506,11 @@ def _split_pauli_terms(rows, rtol, *, num_qubits, max_bytes):
             tuple(label for label, _ in pairs), tuple(values[kept].tolist()))
 
 
-def _host_construction(method, data, d, queries, powers):
-    """Return (construction, experiments, declaration) for classical execution.
-
-    The Program has one ClassicalStage that calls the classical routine of
-    _bind_host. Static estimators evaluate every query in one ``overlaps``
-    experiment with scalars ``z_0``, ``z_1``, and so on. RWPE has one
-    experiment per query with the single scalar ``z`` and a symbolic
-    ``feedback`` parameter. The declaration carries the routine's size
-    formula, already checked against the limits, as its invocation work and
-    workspace bytes.
-    """
+def _host_requirements(d, original, kind, per_batch, queries):
+    """Return work and bytes of one host invocation at the specified dimension."""
     # Size law of the host kernel for dimension D:
-    # - numerical.nominal_eigensystem_work(D): the dense eigendecomposition
+    # - numerical.nominal_eigensystem_work(original): only the input block
+    #   requires a dense eigendecomposition
     #   (numerical.nominal_eigensystem), the Schur form of a unitary.
     # - 16*D**2 work: projecting the reference on the eigenvectors.
     # - 16*D per distinct power in one invocation: the D-term spectral sum of
@@ -1520,12 +1523,32 @@ def _host_construction(method, data, d, queries, powers):
     #   2*D**2 + 5*D + 1 values. The real DSYEVD route and the Schur form of
     #   a unitary need less, and projecting the reference afterwards holds
     #   the input, the eigenvectors and their conjugate.
-    per_batch = 1 if method.estimator == "rwpe" else len(powers)
-    kind = "unitary" if data.tau is None else "hamiltonian"
-    work = (numerical.nominal_eigensystem_work(d, kind=kind) + 16 * d * d + 16 * d * per_batch
-            + 64 * len(queries))
+    work = (numerical.nominal_eigensystem_work(original, kind=kind) + 16 * d * d + 16 * d * per_batch
+            + 64 * queries)
     payload = 80 * d * d
-    method._admit(work, payload)
+    return work, payload
+
+
+def _host_construction(method, data, d, original, queries, powers):
+    """Return (construction, experiments, declaration) for classical execution.
+
+    The Program has one ClassicalStage that calls the classical routine of
+    _bind_host. Static estimators evaluate every query in one ``overlaps``
+    experiment with scalars ``z_0``, ``z_1``, and so on. RWPE has one
+    experiment per query with the single scalar ``z`` and a symbolic
+    ``feedback`` parameter. The declaration carries the routine's size
+    formula, already checked against the limits, as its invocation work and
+    workspace bytes.
+    """
+    if method.estimator == "rwpe" and method.max_steps == 0:
+        # The unbound schedule returns the prior. A request with feedback
+        # selects and pays for the actual kernel in RWPE.selected_kernels.
+        work = payload = 0
+    else:
+        kind = "unitary" if data.tau is None else "hamiltonian"
+        work, payload = _host_requirements(d, original, kind, 1 if method.estimator == "rwpe" else len(powers),
+                                           len(queries))
+        method._admit(work, payload)
     labels = (
         ("z",) if method.estimator == "rwpe" else tuple(f"z_{i}" for i in range(len(queries)))
     )
@@ -1675,6 +1698,7 @@ class _QPEMethod(Method):
     """
 
     result_type: ClassVar[type] = QPEAnalysis
+    _independent_points: ClassVar[bool] = True
     initial_state: StateData | None = None
     tau: Annotated[Real, Field(gt=0)] | None = None
     estimator: ClassVar[str]
@@ -1733,6 +1757,9 @@ class _QPEMethod(Method):
         and does not raise the row-sum bound used to choose tau.
         """
         if isinstance(problem, Eigenproblem):
+            if problem.subspace is not None:
+                raise ApplicabilityError("QPE evolves the full operator and cannot target a specified subspace. "
+                                         "For a fixed trial basis use FixedGCIM.")
             if not isinstance(output, (Eigenvalue, Eigenphase)):
                 raise ApplicabilityError("QPE requires an eigenvalue or phase output")
             if self.initial_state is None:
@@ -1792,17 +1819,17 @@ class _QPEMethod(Method):
            Pauli target never triggers a dense spectral construction.
         3. Choose tau: the supplied value, or `0.9*phase_radius/R` with R the
            dense row-sum bound or the Pauli L1 norm. A unitary has no tau.
-        4. Obtain Pauli coefficients for product-formula powers and separate
-           the identity term and the pruned terms.
-        5. Draw the schedule. Repeated SPE and RFE draws of one
-           (power, phase) become one query with a multiplicity. Exact
-           readout evaluates it once, and counts measure `shots` times its
-           multiplicity in fresh shots.
-        6. Choose the powers once: one polar factor for a unitary, one common
+        4. Check the schedule storage and, for QCELS, the analysis grid.
+        5. Draw the schedule. For SPE and RFE, group equal (power, phase)
+           pairs before checking the analysis cost. Exact readout evaluates
+           each pair once. Counts use `shots` fresh shots per draw.
+        6. Form the polar base of a unitary or obtain the Pauli coefficients
+           for product-formula powers and separate the identity and pruned terms.
+        7. Choose the powers once: one polar factor for a unitary, one common
            step for exact-trajectory product-formula powers, one
            independently chosen step per sampled or RWPE product-formula
            power, and one dense block per trajectory gap or sampled power.
-        7. Build the circuit description: one trajectory for exact static
+        8. Build the circuit description: one trajectory for exact static
            estimators, one Hadamard test per sampled or RWPE query, or the
            classical routine, with the record that analysis reads and the
            error model.
@@ -1830,10 +1857,11 @@ class _QPEMethod(Method):
             raise ApplicabilityError(
                 "classical QPE needs explicit dense spectral input; no implicit Pauli expansion"
             )
+        template_only = self.estimator == "rwpe" and self.max_steps == 0
         if execution == "classical":
-            # The query-independent part of the host-kernel law that
-            # _host_construction admits in full once the schedule is known.
-            self._admit(numerical.nominal_eigensystem_work(d, kind=kind) + 16 * d * d, 80 * d * d)
+            if not template_only:
+                # The host setup is already known before drawing the schedule.
+                self._admit(*_host_requirements(d, problem.dimension, kind, 0, 0))
             if not _scalar_reference_available(state) and state.preparation.implementation not in (
                 "qiskit.direct",
                 "qiskit.product",
@@ -1861,30 +1889,13 @@ class _QPEMethod(Method):
         polar = None
         if representation == "dense":
             matrix = target.dense_array()
-            if kind == "unitary":
-                # One SVD forms the polar base that every power, gap, spectral
-                # consumer and verification uses, V = polar(A), and its
-                # singular values decide the unitarity check of A
-                # (powers.polar_base).
-                polar = polar_base(matrix, self)
-            else:
+            if kind != "unitary":
                 # Bytes: the input and, on the scaled path for overflowing
                 # row sums, four D x D float64 temporaries (48*D**2). The
                 # elementwise row sums of _safe_time are work of that order.
                 self._admit(None, 48 * d * d)
                 tau, radius, tau_selection = _safe_time(
                     matrix, self.tau, phase_radius=phase_radius)
-                if execution == "quantum" and backend == "trotter_error_budgeted":
-                    # The block transform runs width levels of O(D**2)
-                    # arithmetic and one O(D**2) pass that checks the
-                    # coefficients, 32*D**2 work units each. Bytes: the
-                    # input, the two active levels and their componentwise
-                    # temporaries, four D x D complex128 arrays. The masks of
-                    # the nonzero words are checked once their number is
-                    # known (pauli_coefficient_masks), and the labels of the
-                    # kept words in _split_pauli_terms.
-                    self._admit(32 * (width + 1) * d * d, 64 * d * d)
-                    rows = pauli_coefficient_masks(matrix, max_bytes=self.max_bytes)
         else:
             table = target.pauli_terms()
             rows = table.x, table.z, table.coefficients
@@ -1901,29 +1912,44 @@ class _QPEMethod(Method):
             tau_selection = "supplied" if self.tau is not None else "Pauli coefficient l1 bound"
         if tau is not None and (not isfinite(tau) or tau <= 0):
             raise ValueError("Hamiltonian tau must remain positive and finite")
-        identity, mass, labels, coefficients = _split_pauli_terms(
-            rows, self.pauli_pruning_rtol, num_qubits=width, max_bytes=self.max_bytes)
-        # Admit estimator work before drawing the schedule, then select each
-        # distinct power once for reuse across its interference quadratures.
         count, maximum = _schedule_size(self, tau)
-        if self.estimator != "rwpe":
-            # RWPE analysis reads only its saved Gaussian moments, and each
-            # step of its loop is scalar arithmetic, so it has no size law.
+        if self.estimator == "qcels":
             _admit_analysis(self, count, power_span=maximum, complex_points=count // 2, planning=True)
         schedule = numerical.planned_power_schedule(self, tau, rng.method)
         if self.estimator in {"spe", "rfe"}:
-            # One query per distinct drawn (power, quadrature), weighted by its
-            # draw multiplicity. A counts batch acquires shots_per_draw times
-            # multiplicity fresh shots (_quantum_program), and analysis uses
-            # the shots each query actually returned (_static_estimate,
-            # received_fourier_exposure). Counter keeps first-occurrence
-            # order, so the real and imaginary queries of one power stay
-            # adjacent (_static_estimate pairs queries[::2] with
-            # queries[1::2]). An exact query is evaluated once.
             from collections import Counter
+
+            # Keep the draw order and the shot weight of each quadrature.
             entries = Counter(schedule).items()
+            maximum = max(power for (power, _), _ in entries)
+            _check_power(maximum, self)
+            _admit_analysis(self, len(entries), power_span=maximum, complex_points=len(entries) // 2, planning=True)
         else:
             entries = ((entry, 1) for entry in schedule)
+        if representation == "dense" and kind == "unitary":
+            # One SVD forms the polar base that every power, gap, spectral
+            # consumer and verification uses, V = polar(A), and its singular
+            # values decide the unitarity check of A (powers.polar_base).
+            # polar(A direct-sum I) = polar(A) direct-sum I. Preserve the
+            # exact zero coupling even for a repeated singular value of one.
+            n = problem.dimension
+            polar = polar_base(matrix[:n, :n], self)
+            if n < d:
+                padded = np.eye(d, dtype=complex)
+                padded[:n, :n] = polar
+                polar = padded
+        elif representation == "dense" and execution == "quantum" and backend == "trotter_error_budgeted":
+            # The block transform runs width levels of O(D**2) arithmetic and
+            # one O(D**2) pass that checks the coefficients, 32*D**2 work units
+            # each. Bytes: the input, the two active levels and their
+            # componentwise temporaries, four D x D complex128 arrays. The
+            # masks of the nonzero words are checked once their number is
+            # known (pauli_coefficient_masks), and the labels of the kept
+            # words in _split_pauli_terms.
+            self._admit(32 * (width + 1) * d * d, 64 * d * d)
+            rows = pauli_coefficient_masks(matrix, max_bytes=self.max_bytes)
+        identity, mass, labels, coefficients = _split_pauli_terms(
+            rows, self.pauli_pruning_rtol, num_qubits=width, max_bytes=self.max_bytes)
         # The exact static quantum route observes every query on one
         # controlled trajectory. Sampled static queries and RWPE keep one
         # Hadamard test each, and the classical static route one host kernel.
@@ -1951,8 +1977,9 @@ class _QPEMethod(Method):
             pruned_mass=mass,
             powers=tuple(sorted({q.power for q in queries})),
             backend="classical" if execution == "classical" else backend,
-            config=self,
+            config=self.revise(max_trotter_steps=None) if template_only else self,
             route=route,
+            original_dimension=problem.dimension,
         )
         # Declare native experiments or a bounded host spectral model explicitly.
         # Neither construction performs the eventual acquisition at this point.
@@ -1964,7 +1991,7 @@ class _QPEMethod(Method):
             )
         else:
             construction, experiments, declaration = _host_construction(
-                self, data, d, queries, selection.powers
+                self, data, d, problem.dimension, queries, selection.powers
             )
             blocks = ()
         evaluation = selection.evaluation
@@ -2024,9 +2051,24 @@ class _QPEMethod(Method):
         return selected._bind(blocks=blocks, input=data)
 
     def validate_point(self, plan, experiment, values):
-        """Require a bound ``feedback`` value for every RWPE query, raising KeyError otherwise."""
-        if self.estimator == "rwpe" and "feedback" not in values:
-            raise KeyError("feedback")
+        """Check the requested RWPE query, including direct submissions of a zero-step Plan."""
+        if self.estimator == "rwpe":
+            if "feedback" not in values:
+                raise KeyError("feedback")
+            if self.max_steps == 0:
+                from .powers import _admit_step_count
+
+                template = plan.reconstruction.powers[0]
+                _check_power(template.power, self)
+                _admit_step_count(template.power, template.steps, self)
+                d = plan.reconstruction.preparation.basis.dimension
+                if template.backend == "classical":
+                    self._admit(*_host_requirements(d, plan.problem.dimension, "hamiltonian", 1, 1))
+                elif template.backend == "dense_exact":
+                    from .powers import _dense_power_requirements
+
+                    self._admit(*_dense_power_requirements(d, template.power, tau=plan.reconstruction.tau,
+                                                          squares=0, original_dimension=plan.problem.dimension))
 
     def before_submit(self, plan, prepared, *, run):
         """Before submission, reject count data known to be unusable as independent likelihoods."""
@@ -2044,6 +2086,28 @@ class _QPEMethod(Method):
             )
         return super().prepare_all_refusal()
 
+    def measurements(self, plan):
+        """For quantum RWPE, ``max_steps`` measurement visits of one shot each, else the default.
+
+        The controller measures one shot at each of its ``max_steps`` steps
+        and stops at none earlier (see ``prepare``), so a complete run
+        requests exactly ``max_steps`` shots, whatever feedback angles the
+        outcomes choose. The Plan's query experiments are templates of those
+        steps and do not count them: with ``max_steps=0`` the run measures
+        nothing and reports the prior. Classical RWPE draws its bits from
+        computed probabilities and requests no measurement visit, as the
+        default counts it.
+        """
+        if self.estimator != "rwpe" or plan.execution != "quantum":
+            return super().measurements(plan)
+        from nwqlib.resources.records import PlanMeasurements, measurement_count
+
+        steps = self.max_steps
+        return PlanMeasurements(
+            requested_shots=measurement_count("shots", steps), visits=measurement_count("settings", steps),
+            shots_per_point=measurement_count("shots", 1, per_visit=True) if steps else measurement_count(
+                "shots", None, per_visit=True, varies=True, reason="the Plan requests no measurement visit"))
+
     def prepare(self, plan, *, run, settings="first"):
         """Prepare the first static setting, every one for ``settings="all"``, or only RWPE's next feedback query.
 
@@ -2053,8 +2117,7 @@ class _QPEMethod(Method):
         take it.
 
         Quantum RWPE plans ``max_steps`` circuit preparations, measurements
-        and one-shot observations. It checks all three totals before preparing
-        the first feedback query. Cancellation by the caller can end the Run
+        and one-shot observations. Cancellation by the caller can end the Run
         earlier. The feedback angle remains dependent on preceding outcomes,
         so only the next circuit is prepared at a time. ``controller.run_rwpe``
         processes one datum at each of ``max_steps`` scheduled steps, and
@@ -2065,20 +2128,17 @@ class _QPEMethod(Method):
 
         The Gaussian width update introduces no early convergence stop, so
         ``max_steps`` is the exact total of completed work on the normal route
-        and a sufficient upper bound when the caller cancels. The check is
-        ``Run.check_capacity``, which sets nothing aside, so the per-step
-        counts against the Run limits are unchanged and nothing is counted
-        twice. It runs on a fresh Run only. A restored Run already has
-        submitted work and may have a prepared or completed pending step, and
-        its existing per-step checks protect resumed and exceptional work. The
-        classical route calls the classical routine and draws the Bernoulli
-        datum locally, and neither is counted as a quantum shot.
+        and a sufficient upper bound when the caller cancels. Before each
+        step that adds work, the controller checks that step against the
+        Run limits with ``Run.check_capacity``, which sets
+        nothing aside (``controller._admit``). ``prepare`` and ``Run.resume``
+        reach the same check. The classical route calls the classical
+        routine and draws the Bernoulli datum locally, and neither is
+        counted as a quantum shot.
         """
         if self.estimator == "rwpe":
             from .controller import prepare_rwpe
 
-            if plan.execution == "quantum" and run.checkpoint_state is None:
-                run.check_capacity(preparations=self.max_steps, circuits=self.max_steps, shots=self.max_steps)
             return prepare_rwpe(plan, run=run)
         return super().prepare(plan, run=run, settings=settings)
 
@@ -2096,23 +2156,27 @@ class _QPEMethod(Method):
         `result.analyze(...)` calls it, and it measures nothing new. RWPE
         reads the Gaussian mean and the number of processed steps from the
         saved run state, and its width follows Granade and Wiebe,
-        arXiv:2208.04526v1, Eq. (7b), without replaying observations.
-        Without saved run state, the RWPE estimate is reported as missing.
+        arXiv:2208.04526v1, Eq. (7b), without replaying observations. Its
+        samples and contributions are the observations of the steps that
+        state has applied. Without saved run state, the RWPE estimate is
+        reported as missing.
         Its stop reason is the one the run recorded when it ended. The
         Result is checked against the Plan, selection included, when it is
         attached.
         """
-        samples = _samples(plan, data.observations, data.trace, receipts=data.receipts)
-        state = None
+        state, used = None, data.observations
         if self.estimator == "rwpe" and data.controller is not None:
             import json
-            from .controller import Checkpoint
+            from .controller import Checkpoint, applied_observations
 
             state = Checkpoint.model_validate(json.loads(data.controller)["state"])
+            used = applied_observations(plan, data.observations, data.trace, state)
+        samples = _samples(plan, used, data.trace, receipts=data.receipts)
         return _analysis(
             plan,
             data.observations,
             samples,
+            contributions=used,
             receipts=data.receipts,
             settings=settings,
             gaussian=None if state is None else RWPEGaussian(mean=state.mean,
@@ -2208,21 +2272,25 @@ class QCELS(_QPEMethod):
     The [QPE guide](../../algorithms/qpe.md) describes the search and its
     aliasing limits.
 
-    `num_times`. For maximum power P (set by `max_time`), `num_times >= P`
-    gives the consecutive powers 0 through P, the form of the data set of
-    Ding and Lin (2023), Eq. (6). Otherwise power 0 is kept and `num_times`
-    integer powers are spread over 1 through P. Their Theorems 1 and 2 do
-    not describe that schedule, and its fit can land on a replica of the
-    energy ([QPE guide](../../algorithms/qpe.md#qcels-schedule)).
+    `num_times`. For the time window A (10, or set by `max_time`),
+    `num_times >= A` gives the consecutive powers 0 through A, the form of
+    the data set of Ding and Lin (2023), Eq. (6). `num_times = 1` gives
+    powers 0 and 1. Otherwise power 0 is kept and `num_times` integer powers
+    are spread over 1 through A. Their Theorems 1 and 2 do not describe
+    that schedule, and its fit can land on a replica of the energy
+    ([QPE guide](../../algorithms/qpe.md#qcels-schedule)). `max_power`
+    limits the largest power in the schedule. For `num_times = 1`,
+    that power is 1.
 
     Attributes:
         num_times: Default `16`. Upper bound on the number of positive
             sampling times. The zero-power quadratures are added separately.
             See `num_times` above.
-        max_time: Default `None`, which selects maximum integer power 10,
-            independent of units. Otherwise it is the positive maximum
-            physical sampling time, which selects maximum power
-            `floor(max_time/tau)`, or `floor(max_time)` for a unitary.
+        max_time: Default `None`, which selects the time window A = 10
+            in integer powers, independent of units. Otherwise it is the
+            positive maximum physical sampling time, which selects
+            A = `floor(max_time/tau)`, or `floor(max_time)` for a unitary.
+            A is the largest power of the schedule unless `num_times = 1`.
         grid_size: Default `4096`, at least 8. Requested minimum number of
             phase-grid points. The effective grid is
             `max(grid_size, 8*(max(p) - min(p)) + 1)`, so it also resolves
@@ -2241,6 +2309,7 @@ class QCELS(_QPEMethod):
 
     schema_version: Literal[2] = 2
     estimator: ClassVar[str] = "qcels"
+    _additional_counts: ClassVar[bool] = True
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR.revise(
         method="qcels", version="2", references=(REFERENCES[0],)
     )
@@ -2328,6 +2397,7 @@ class SPE(_QPEMethod):
 
     schema_version: Literal[3] = 3
     estimator: ClassVar[str] = "spe"
+    _additional_counts: ClassVar[bool] = True
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR.revise(
         method="spe", version="3", references=(REFERENCES[2],)
     )
@@ -2349,6 +2419,11 @@ class RFE(_QPEMethod):
     is `j/K` turns for the index j of the largest-magnitude sampled Fourier
     coefficient among the K. For a Hamiltonian its energy is `-phi/tau`,
     where `phi` is `2*pi*j/K` reduced to the principal branch `[-pi, pi)`.
+    A flat spectrum or separated peaks tied within numerical resolution
+    leave the estimate unavailable. When just two adjacent points of a
+    larger grid tie, RFE reports the lower index unless the points straddle
+    the branch cut for an energy output. See `stop_reason` for the indices.
+    This comparison does not account for shot noise.
 
     Build it with keyword arguments and pass it as `method=`, for example
     `solve(Eigenproblem(A=H), method=RFE(initial_state=psi))`. An
@@ -2396,12 +2471,28 @@ class RFE(_QPEMethod):
 
     schema_version: Literal[2] = 2
     estimator: ClassVar[str] = "rfe"
+    _additional_counts: ClassVar[bool] = True
     descriptor: ClassVar[AlgorithmDescriptor] = DESCRIPTOR.revise(
         method="rfe", version="3", references=(REFERENCES[3],)
     )
     num_samples: PositiveInt = 97
     num_frequencies: Annotated[PositiveInt, Field(ge=2)] = 49
     _integers = field_validator("num_samples", "num_frequencies", mode="before")(_estimator_integer)
+
+    def _plan_summary_lines(self, plan):
+        rec = plan.reconstruction
+        grid = self.num_frequencies
+        order = numerical.fourier_alias_order((p.power for p in rec.powers), grid)
+        if order > 1:
+            yield (f"RFE grid: the planned powers force {order} equivalent peaks on the {grid}-point grid. "
+                   "This repetition is independent of the phase branch. Try another seed or more draws.")
+        # Half a grid spacing is pi/K. Even the nearest grid point can
+        # cross the branch cut if the phase bound comes this close to pi.
+        if (isinstance(plan.output, Eigenvalue) and rec.spectral_radius_bound is not None
+                and rec.tau * rec.spectral_radius_bound + pi / grid >= pi):
+            yield ("RFE energy: the phase bound comes within half a grid spacing of the principal branch cut "
+                   "or crosses it. Mapping the peak to energy can reverse its sign. "
+                   "Check tau and num_frequencies.")
 
 
 class RWPE(_QPEMethod):
@@ -2469,3 +2560,13 @@ class RWPE(_QPEMethod):
     prior_mean: Real = 0.
     prior_std: Annotated[Real, Field(gt=0)] = pi
     _integers = field_validator("max_steps", mode="before")(_estimator_integer)
+
+    def selected_kernels(self, plan, experiment, program):
+        """Charge the full spectral calculation for a directly requested classical query."""
+        if self.max_steps == 0 and plan.execution == "classical":
+            kernel, = plan.construction.kernels
+            d = plan.reconstruction.preparation.basis.dimension
+            work, payload = _host_requirements(d, plan.problem.dimension, "hamiltonian", 1, 1)
+            return (kernel.revise(invocation_work=work, workspace=(kernel.workspace[0].revise(bytes=payload),),
+                                  resource_laws=(kernel.resource_laws[0].revise(value=work),)),)
+        return super().selected_kernels(plan, experiment, program)

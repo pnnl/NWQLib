@@ -9,7 +9,7 @@ from nwqlib.blocks import (
     select_preparation, select_zero_reflection, transform_block,
 )
 from nwqlib.blocks.selection import select_pauli_group_basis
-from nwqlib.core import Basis, Float64, InputRef, Limit, Source, Unit
+from nwqlib.core import Basis, Float64, InputRef, Source
 from nwqlib.evidence import Evidence
 from nwqlib.ir import (
     AdaptiveLoop, Allocate, Argument, Binding, BlockCall, BlockSignature, Branch,
@@ -371,18 +371,14 @@ def test_metadata_only_law_and_current_mask_storage():
 
 
 def test_per_location_reuse_and_simultaneous_workspace():
-    # Both declared devices have 8 GiB; one concurrent peak is 10 GiB on gpu0.
     gib = 2**30
     workspace = (Workspace(location="gpu0", purpose="workspace", bytes=5*gib, source=SOURCE),)
     record = selected(workspace=workspace)
-    context = ResourceContext(basis="clifford_t", capacities=tuple(
-        Limit(stage="execution", metric="memory", unit=Unit(symbol="byte", dimension="bytes"),
-              kind="capacity_stock", value=8*gib, scope=device) for device in ("gpu0", "gpu1")))
+    context = ResourceContext(basis="clifford_t")
     serial = estimate(calls(record), context=context)
     concurrent = estimate(calls(record, parallel=True), context=context)
     assert scalar(serial, "memory", "gpu0") == 5*gib
     assert scalar(concurrent, "memory", "gpu0") == 10*gib
-    assert 8*gib < scalar(concurrent, "memory", "gpu0") < sum(cap.value for cap in context.capacities)
     c, _ = preparation()
     # Independently listed live widths: gpu0 2 -> 0 -> 3 -> 0 -> 2; gpu1 remains 7.
     regs = (Register(name="a", width=2, location="gpu0", role="clean_ancilla"),
@@ -769,3 +765,115 @@ def test_a_saved_estimate_has_no_more_evaluated_contexts_than_work_units():
     """Each evaluated context costs at least one work unit."""
     workload = estimate(calls(selected()), context=ResourceContext())
     assert 0 < workload.evaluated_contexts <= workload.work_units
+
+
+def _counts_batch(name, body):
+    metadata = MetadataRef(format=SOURCE, data=InputRef(identity="test:setting", representation="test", source=SOURCE))
+    return Definition(id=name, node=MeasurementBatch(body=body, repetitions=1, observation_kind="counts",
+                                                     settings=(Setting(label="one", metadata=metadata),)))
+
+
+def test_evaluated_contexts_count_each_distinct_context_once_whether_or_not_its_result_is_kept():
+    """Hand count: 9 node contexts and 1 call cost, with a body shared by two batches and one used once."""
+    record = selected()
+    use = ("allocate", "call", "release")
+    definitions = (
+        Definition(id="allocate", node=Allocate(wire="a")), Definition(id="release", node=Release(wire="a")),
+        Definition(id="call", node=BlockCall(signature=record.signature.name, ports=(PortMap(port="q", wire="a"),))),
+        Definition(id="shared", node=Sequence(children=use)), Definition(id="solo", node=Sequence(children=use)),
+        _counts_batch("first", "shared"), _counts_batch("second", "shared"), _counts_batch("third", "solo"),
+        Definition(id="root", node=Sequence(children=("first", "second", "third"))),
+    )
+    construction = SelectedConstruction(program=Program(root="root", definitions=definitions,
+        registers=(Register(name="a", width=1),), signatures=(record.signature,)), selections=(record,))
+    workload = estimate(construction, context=ResourceContext(basis="clifford_t"))
+    # root, three batches, the two bodies, and allocate, call and release with
+    # nothing and then one qubit live: both bodies reach these three contexts.
+    assert workload.evaluated_contexts == 9 + 1
+    assert scalar(workload, "shots") == scalar(workload, "settings") == 3
+    assert scalar(workload, "t") == 3 * 3
+
+
+def _state_bytes(program):
+    workload = estimate(SelectedConstruction(program=program, selections=()))
+    return {item.location: item.fact.value.numerator for item in workload.quantities
+            if item.metric == "statevector_bytes" and item.interpretation == "lower_bound"}
+
+
+def test_a_batch_passes_the_width_of_its_settings_only_when_they_must_run():
+    """Two settings bind a 30- and a 2-qubit register. A run needs the 30 only when every setting runs."""
+    from nwqlib.ir import Binding
+
+    metadata = MetadataRef(format=SOURCE, data=InputRef(identity="test:setting", representation="test", source=SOURCE))
+
+    def required(repetitions, lower=None):
+        parameters = (Parameter(name="w", domain="integer", lower=1, upper=64),)
+        expressions = (Expression(id="w", value=ParameterRef(parameter="w")),)
+        if lower is not None:
+            parameters += (Parameter(name="r", domain="integer", lower=lower, upper=9),)
+            expressions += (Expression(id="r", value=ParameterRef(parameter="r")),)
+        settings = tuple(Setting(label=f"w{w}", metadata=metadata, bindings=(Binding(parameter="w", value=w),))
+                         for w in (30, 2))
+        program = Program(root="batch", parameters=parameters, expressions=expressions,
+            registers=(Register(name="q", width=ExprRef(expression="w")),),
+            definitions=(Definition(id="allocate", node=Allocate(wire="q")), Definition(id="release", node=Release(wire="q")),
+                         Definition(id="body", node=Sequence(children=("allocate", "release"))),
+                         Definition(id="batch", node=MeasurementBatch(body="body", repetitions=repetitions,
+                                                                      observation_kind="counts", settings=settings))))
+        return _state_bytes(program)
+
+    assert required(5) == {"logical_device": 16 << 30}
+    assert required(0) == {}
+    # Repetitions that a parameter's lower bound proves positive count, and ones that may be zero do not.
+    assert required(ExprRef(expression="r"), lower=1) == {"logical_device": 16 << 30}
+    assert required(ExprRef(expression="r"), lower=0) == {}
+
+
+def test_a_loop_passes_its_body_width_only_when_the_body_must_run():
+    """A 30-qubit body inside Repeat(k) or an AdaptiveLoop. Only k >= 1 by its parameter's lower bound proves a run."""
+
+    def required(node, parameters=()):
+        program = Program(root="loop", parameters=parameters,
+            expressions=tuple(Expression(id=p.name, value=ParameterRef(parameter=p.name)) for p in parameters),
+            registers=(Register(name="q", width=30),),
+            definitions=(Definition(id="allocate", node=Allocate(wire="q")), Definition(id="release", node=Release(wire="q")),
+                         Definition(id="body", node=Sequence(children=("allocate", "release"))),
+                         Definition(id="loop", node=node)))
+        return _state_bytes(program)
+
+    count = ExprRef(expression="k")
+    assert required(Repeat(body="body", count=count), (Parameter(name="k", domain="integer", lower=1, upper=9),)) == {
+        "logical_device": 16 << 30}
+    assert required(Repeat(body="body", count=count), (Parameter(name="k", domain="integer", lower=0, upper=9),)) == {}
+    assert required(AdaptiveLoop(body="body", max_rounds=5, policy=ClassicalStage(implementation=SOURCE),
+                                 termination="external history")) == {}
+
+
+def test_one_complex128_state_vector_depends_on_circuit_width_and_not_shots():
+    from nwqlib import Expectation, estimate as estimate_plan, plan
+    from nwqlib.algorithms import ExpectationMethod
+    from nwqlib.operators import ingest_pauli
+    from nwqlib.problems import ingest_occupation
+
+    for q, gib in ((29, 8), (30, 16)):
+        problem = Expectation(state=ingest_occupation((0,) * q, num_qubits=q),
+                              observable=ingest_pauli((("Z" + "I" * (q - 1), 1.),), num_qubits=q))
+        for shots in (1, 96):
+            workload = estimate_plan(plan(problem, method=ExpectationMethod(), shots=shots, seed=7))
+            body = workload.quantity("statevector_bytes", location="logical_device")
+            assert body.interpretation == "lower_bound" and body.required_schedule is None
+            assert body.fact.unit.symbol == "byte" and body.fact.value.numerator == gib * 2**30
+
+
+def test_state_vector_lower_bound_excludes_an_optional_wide_branch():
+    program = Program(root="root", registers=(Register(name="a", width=2), Register(name="b", width=30)),
+                      classical=(ClassicalValue(name="coin", dtype="bool"),), definitions=(
+                          Definition(id="coin", node=ClassicalStage(implementation=SOURCE, outputs=("coin",))),
+                          Definition(id="a", node=Allocate(wire="a")), Definition(id="b", node=Allocate(wire="b")),
+                          Definition(id="ra", node=Release(wire="a")), Definition(id="rb", node=Release(wire="b")),
+                          Definition(id="wide", node=Sequence(children=("b", "rb"))),
+                          Definition(id="narrow", node=Sequence(children=("a", "ra"))),
+                          Definition(id="either", node=Branch(condition="coin", when_true="wide", when_false="narrow")),
+                          Definition(id="root", node=Sequence(children=("coin", "either")))))
+    # The narrow path needs four amplitudes, even though the other path reaches 30 qubits.
+    assert _state_bytes(program) == {"logical_device": 64}

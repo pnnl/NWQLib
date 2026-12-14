@@ -114,6 +114,28 @@ def write_blocks(blocks, files):
     return dict(format=BLOCKS_FORMAT, nodes=nodes, roots=indices)
 
 
+def unsupported_block(blocks):
+    """Return the signature name of a block that `write_blocks` cannot save, among ``blocks`` and their bases, or None.
+
+    `write_blocks` saves a leaf block by the kind of the built-in function
+    that made it (``_CONSTRUCTORS``) and a transformed block through its base.
+    A block bound to an author's own constructor has no saved kind. A caller
+    that must refuse before it writes any file checks the block graph here,
+    because `write_blocks` writes each leaf's input as it reaches it.
+    """
+    known, seen, pending = set(_CONSTRUCTORS.values()), set(), list(blocks)
+    while pending:
+        block = pending.pop()
+        if id(block) in seen:
+            continue
+        seen.add(id(block))
+        if block._base is not None:
+            pending.append(block._base)
+        elif block._constructor not in known:
+            return block.record.signature.name
+    return None
+
+
 def read_blocks(data, records, files):
     """Restore the blocks saved by `write_blocks`, for a Method's `load_archive` hook.
 

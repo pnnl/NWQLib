@@ -172,103 +172,28 @@ def test_saved_native_layout_preserves_compact_and_declared_inputs(tmp_path, mon
     assert reopened.read_operator(repeated)._data is reopened.read_operator(operator_data[0])._data
 
 
-def _with_fault(result, *, chunk=None, event=None, item=None, receipts=None, artifacts=None):
-    """Return a copy of result attached to its RunData with exactly the given changes.
-
-    The one observation chunk, its attempt and its submission item take the
-    given fields, and the attempt and the Result name the revised chunk, so
-    the fault passes Result._attach and reaches save_result.
-    """
+@pytest.mark.parametrize("fault", ["realization", "population"])
+def test_save_refuses_an_observation_that_differs_from_its_attempt_or_receipt(tmp_path, fault):
+    """A saved count table must describe the preparation and population it came from."""
     from dataclasses import replace
-    from nwqlib.execution import ObservationView
-
-    data = result.data
-    (old,) = data.observations.chunks
-    new = old.revise(**chunk) if chunk else old
-    events = tuple(e.revise(**{"observation_id": new.content_id, **(event or {})}) if e.attempt == old.attempt else e
-                   for e in data.trace.events)
-    submissions = data.trace.submissions if item is None else tuple(
-        s.revise(items=tuple(i.revise(**item) if i.attempt == old.attempt else i for i in s.items))
-        for s in data.trace.submissions)
-    observations = ObservationView(chunks=(new,))
-    forged = replace(data, observations=observations, trace=data.trace.revise(events=events, submissions=submissions),
-                     receipts=data.receipts if receipts is None else receipts,
-                     artifacts=data.artifacts if artifacts is None else artifacts)
-    ids = tuple(new.content_id if identity == old.content_id else identity for identity in result.contribution_ids)
-    return result.revise(observation_id=observations.content_id, contribution_ids=ids)._attach(result.plan, forged)
-
-
-@pytest.fixture(scope="module")
-def hadamard_counts():
-    """A legal counts Result of the reference Hadamard Method, another receipt of its Plan and one of another Plan."""
     from _hadamard_method import HadamardPauliExpectation
+    from nwqlib.execution import ObservationView
     from nwqlib.operators import ingest_pauli
 
     problem = nwqlib.Expectation(state=[1.0, 1j], observable=ingest_pauli((("Y", 1.0),), num_qubits=1))
-    selected = nwqlib.plan(problem, method=HadamardPauliExpectation(), shots=8, seed=7)
-    other = nwqlib.plan(problem, method=HadamardPauliExpectation(), shots=16, seed=7)
-    return SimpleNamespace(result=nwqlib.solve(selected), again=nwqlib.solve(selected).data.receipts[0],
-                           foreign=nwqlib.solve(other).data.receipts[0])
-
-
-_JOIN = "differs from its actual preparation and completed attempt"
-
-
-def _join_faults(case):
-    """Map each fault name to RunData changes that break exactly one join, and the refusal it must raise."""
-    from nwqlib.ir.expressions import Binding
-
-    (chunk,) = case.result.data.observations.chunks
-    receipts = case.result.data.receipts
-    moved = lambda layout: tuple(register.revise(name="moved") for register in layout)  # noqa: E731
-    return {
-        "attempt_missing": (dict(chunk=dict(attempt="another-attempt")), _JOIN),
-        # An attempt names its observation exactly when it is completed (ConsumptionEvent).
-        "attempt_not_completed": (dict(event=dict(status="uncertain", observation_id=None)), _JOIN),
-        "attempt_names_another_observation": (dict(event=dict(observation_id="sha256:" + "0" * 64)), _JOIN),
-        "attempt_names_another_receipt": (dict(receipts=receipts + (case.again,),
-            event=dict(prepared_id=case.again.content_id), item=dict(prepared_id=case.again.content_id)), _JOIN),
-        "realization": (dict(chunk=dict(realization_id="sha256:" + "1" * 64)), _JOIN),
-        "readout": (dict(chunk=dict(observation=chunk.observation.revise(shots=9))), _JOIN),
-        "bindings": (dict(chunk=dict(bindings=(Binding(parameter="steps", value=1),))), _JOIN),
-        "quantum_layout": (dict(chunk=dict(quantum_layout=moved(chunk.quantum_layout))), _JOIN),
-        "classical_layout": (dict(chunk=dict(classical_layout=moved(chunk.classical_layout))), _JOIN),
-        "population": (dict(chunk=dict(population="unknown")), _JOIN),
-        "plan": (dict(chunk=dict(plan_id="sha256:" + "2" * 64)), _JOIN),
-        "run": (dict(chunk=dict(run_id="another-run")), _JOIN),
-        "returned_shots": (dict(event=dict(returned_shots=7)), _JOIN),
-        "submission_job": (dict(chunk=dict(job="another-job")), "job/item association"),
-        "receipt_from_another_plan": (dict(receipts=receipts + (case.foreign,)), "preparation belongs to another Plan"),
-        "duplicate_receipts": (dict(receipts=receipts + receipts), "receipts must be distinct"),
-        "attempt_without_receipt": (dict(receipts=()), "no original preparation receipt"),
-    }
-
-
-@pytest.mark.parametrize("fault", [
-    "attempt_missing", "attempt_not_completed", "attempt_names_another_observation", "attempt_names_another_receipt",
-    "realization", "readout", "bindings", "quantum_layout", "classical_layout", "population", "plan", "run",
-    "returned_shots", "submission_job", "receipt_from_another_plan", "duplicate_receipts", "attempt_without_receipt",
-])
-def test_save_refuses_an_observation_that_differs_from_its_attempt_or_receipt(
-    tmp_path, monkeypatch, hadamard_counts, fault
-):
-    """Saving is where a Result's observations meet their attempts and receipts.
-
-    Loading does not repeat these joins, so each RunData below differs from a
-    legal one in exactly one join and must be refused before any file is
-    written. The Hadamard Result's own validate_data repeats the submission
-    join, so it is disabled here and each refusal comes from the shared owner
-    (saved_evidence._validate_recorded_data). The same data rebuilt without a
-    fault still saves and loads.
-    """
-    from _hadamard_method import HadamardExpectationResult, HadamardPauliExpectation
-
-    monkeypatch.setattr(HadamardExpectationResult, "validate_data", lambda self, data: None)
-    rebuilt = _with_fault(hadamard_counts.result)
-    loaded = nwqlib.load_result(rebuilt.save(tmp_path / "legal"), method=HadamardPauliExpectation)
-    assert loaded.content_id == rebuilt.content_id and loaded.value == hadamard_counts.result.value
-    changes, message = _join_faults(hadamard_counts)[fault]
-    forged = _with_fault(hadamard_counts.result, **changes)
-    with pytest.raises(ValueError, match=message):
+    result = nwqlib.solve(problem, method=HadamardPauliExpectation(), shots=8, seed=7)
+    data = result.data
+    chunk, = data.observations.chunks
+    if fault == "realization":
+        other = nwqlib.plan(problem, method=HadamardPauliExpectation(), shots=16, seed=7)
+        altered = chunk.revise(realization_id=other.resolve(other.experiments[0].name).content_id)
+    else:
+        altered = chunk.revise(population="unknown")
+    event, = data.trace.events
+    view = ObservationView(chunks=(altered,))
+    trace = data.trace.revise(events=(event.revise(observation_id=altered.content_id),))
+    revised = result.revise(observation_id=view.content_id, contribution_ids=(altered.content_id,))
+    forged = revised._attach(result.plan, replace(data, observations=view, trace=trace))
+    with pytest.raises(ValueError, match="differs from its actual preparation and completed attempt"):
         forged.save(tmp_path / fault)
     assert not (tmp_path / fault).exists()

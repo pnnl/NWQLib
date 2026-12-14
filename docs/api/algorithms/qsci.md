@@ -2,7 +2,7 @@
 
 <a id="qsci-api"></a>Quantum-selected configuration interaction (QSCI) estimates the lowest energy of an active-space Hamiltonian in a fixed electron sector. Give `solve` the `ActiveSpaceProblem`, `method=QSCI(reference=...)` and a total shot budget.
 
-With a paired reference and a real Hamiltonian written as scalar and creation-first one- and two-body terms, QSCI chooses the measurement orbitals and circuits. Pass `optimize_orbitals=False` to `QSCI` to keep the input orbitals. `plan.reconstruction.measurement_problem` holds the Hamiltonian in the measurement basis and `plan.reconstruction.guided_preparations` lists the circuits as logical preparations. The [ground-energy example](../../algorithms/qsci.md#guided-ground-state) shows how to read the result.
+With a paired reference and a real Hamiltonian written as scalar and creation-first one- and two-body terms, QSCI chooses the measurement orbitals and circuits. Pass `optimize_orbitals=False` to `QSCI` to keep the input orbitals. `plan.reconstruction.measurement_problem` holds the Hamiltonian in the measurement basis and `plan.reconstruction.guided_preparations` lists all generated circuits. Each entry of `plan.reconstruction.settings` identifies a measurement and its `guided_shots` lists the allocations combined into that measurement. The [ground-energy example](../../algorithms/qsci.md#guided-ground-state) shows how to read the result.
 
 For your own circuits, use `method=QSCI.from_preparations(preparations, reference=...)` and pass `shots` per setting to `solve`. For existing counts, call `QSCI(reference=...).analyze_counts(measurement_problem, acquisition=...)` with the Hamiltonian in the orbitals of the counts.
 
@@ -19,6 +19,7 @@ from nwqlib.algorithms.qsci import CountStratum, SpinStrings, occupation_counts,
 - the integral-reading functions of `nwqlib.algorithms.qsci.integrals`
 - the gate-list builders of `nwqlib.algorithms.qsci.quartets`
 - `QSCIReconstruction`, which a QSCI [Plan](../../glossary.md#plan) holds as `plan.reconstruction`
+- `QSCISetting`, which describes one measurement in `plan.reconstruction.settings`
 
 The [QSCI guide](../../algorithms/qsci.md) explains the selection rules, the counts, the preparations and the limits.
 
@@ -41,6 +42,11 @@ The [QSCI guide](../../algorithms/qsci.md) explains the selection rules, the cou
       members: false
 
 ::: nwqlib.algorithms.qsci.records.QSCIReconstruction
+    options:
+      heading_level: 3
+      members: false
+
+::: nwqlib.algorithms.qsci.records.QSCISetting
     options:
       heading_level: 3
       members: false

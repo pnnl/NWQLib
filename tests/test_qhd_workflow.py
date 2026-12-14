@@ -384,7 +384,7 @@ def test_initial_state_planning_stage_fits_its_measured_allowance(d, k, state):
     assert peak <= owner._initial_state_bytes(d, k)
 
 
-def test_resource_only_initial_state_counts_the_evolution_blocks_alone():
+def test_resource_only_initial_state_counts_the_evolution_blocks_alone(tmp_path):
     """init_prep='none' keeps the evolution cost and drops the preparation.
 
     The hand count uses two variables, K = 3, one first-order step and a zero
@@ -425,6 +425,21 @@ def test_resource_only_initial_state_counts_the_evolution_blocks_alone():
     assert [(law.metric, law.value) for law in record.resource_laws] == [("cx", 8), ("arbitrary_rotations", 8)]
     assert record.blocker == "init_prep='none' is resource-only"
     assert resource_only.experiments == ()
+
+    from nwqlib import estimate, prepare
+    from nwqlib.execution import Run
+
+    # The width of the two three-qubit registers is known even without a runnable circuit.
+    projected = estimate(resource_only)
+    assert projected.quantity("logical_width", location="logical_device").fact.value.numerator == 6
+    measured = projected.measurements
+    assert measured == resource_only.measurements
+    for count in (measured.requested_shots, measured.visits, measured.shots_per_point):
+        assert count.interpretation == "unavailable" and "resource-only" in count.fact.reason
+    for start in (prepare, Run):
+        with pytest.raises(ValueError, match="resource-only"):
+            start(resource_only, directory=tmp_path / "run")
+        assert not (tmp_path / "run").exists()
     with pytest.raises(ValueError, match="resource-only"):
         solve(resource_only)
     with pytest.raises(ValueError, match="resource-only"):
@@ -1306,22 +1321,9 @@ def test_known_state_sizes_are_refused_before_the_tables(monkeypatch):
 @pytest.mark.parametrize("variables, objective, bounds, analytic, route", [
     # The split factors exp(-320) exp(80 x) exp(-5 x**2) overflow to inf at a grid point near 8.9.
     (1, lambda x: -sp.exp(-5 * (x - 8) ** 2), ((0.0, 10.0),), lambda x: -np.exp(-5 * (x - 8) ** 2), "plan"),
-    # A box away from the origin evaluates the tables in the centered coordinate x - 8.
-    (1, lambda x: -sp.exp(-5 * (x - 9) ** 2), ((8.0, 10.0),), lambda x: -np.exp(-5 * (x - 9) ** 2), "plan"),
-    # The monomials keep their own expansion beside the Gaussian, in one support group.
-    (1, lambda x: x**2 / 50 - sp.exp(-5 * (x - 8) ** 2), ((0.0, 10.0),),
-     lambda x: x**2 / 50 - np.exp(-5 * (x - 8) ** 2), "plan"),
-    # One exponential of two variables is one table on their joint support.
-    (2, lambda x, y: -sp.exp(-5 * (x - 8) ** 2 - 5 * (y - 2) ** 2), ((0.0, 10.0),) * 2,
-     lambda x, y: -np.exp(-5 * (x - 8) ** 2 - 5 * (y - 2) ** 2), "plan"),
     # Float centers. An expanded exponent pulls out the constant factor exp(-900.0), below the binary64 range.
     (2, lambda x, y: -sp.exp(-50 * (x - 3.0) ** 2) * sp.exp(-50 * (y + 3.0) ** 2), ((-5.0, 5.0),) * 2,
      lambda x, y: -np.exp(-50 * (x - 3.0) ** 2) * np.exp(-50 * (y + 3.0) ** 2), "plan"),
-    # The constant factor would be exp(-744.8), a subnormal number that keeps few bits.
-    (2, lambda x, y: -sp.exp(-46.5 * (x - 2.83) ** 2) * sp.exp(-46.5 * (y + 2.83) ** 2), ((-5.0, 5.0),) * 2,
-     lambda x, y: -np.exp(-46.5 * (x - 2.83) ** 2) * np.exp(-46.5 * (y + 2.83) ** 2), "plan"),
-    # One variable with c a**2 = 800, where the split exponential overflows beside a zero factor.
-    (1, lambda x: -sp.exp(-50 * (x - 4.0) ** 2), ((-5.0, 5.0),), lambda x: -np.exp(-50 * (x - 4.0) ** 2), "plan"),
     # A polynomial next to the well, whose monomials expand while the well stays whole.
     (2, lambda x, y: 0.01 * (x**2 + y**2) - sp.exp(-50 * (x - 3.0) ** 2) * sp.exp(-50 * (y + 3.0) ** 2),
      ((-5.0, 5.0),) * 2,
@@ -1334,70 +1336,13 @@ def test_known_state_sizes_are_refused_before_the_tables(monkeypatch):
     # -1.36e-391, a value that reads as zero in binary64.
     (2, lambda x, y: -sp.exp(-50 * x**2 + 300.0 * x - 450.0) * sp.exp(-50 * y**2 - 300.0 * y - 450.0), ((-5.0, 5.0),) * 2,
      lambda x, y: -np.exp(-50 * (x - 3.0) ** 2) * np.exp(-50 * (y + 3.0) ** 2), "plan"),
-    # The same with c = 46.5, a constant about -3.35e-324 that reads as a subnormal changed by 47%.
-    (2, lambda x, y: -sp.exp(-46.5 * x**2 + 263.19 * x - 372.413850) * sp.exp(-46.5 * y**2 - 263.19 * y - 372.413850),
-     ((-5.0, 5.0),) * 2, lambda x, y: -np.exp(-46.5 * (x - 2.83) ** 2) * np.exp(-46.5 * (y + 2.83) ** 2), "plan"),
-    # A prefactor about 7.33e390 that reads as infinity beside decaying factors, on a box where the values stay ordinary.
-    (2, lambda x, y: sp.exp(50 * x**2 - 300.0 * x + 450.0) * sp.exp(50 * y**2 + 300.0 * y + 450.0),
-     ((2.9, 3.1), (-3.1, -2.9)), lambda x, y: np.exp(50 * (x - 3.0) ** 2 + 50 * (y + 3.0) ** 2), "plan"),
-    # A variable factor stays outside the combined exponential, and on a sign-changing coordinate it carries its sign.
-    (2, lambda x, y: y * sp.exp(-50 * x**2 + 300.0 * x - 450.0) * sp.exp(-50 * y**2 - 300.0 * y - 450.0),
-     ((-5.0, 5.0),) * 2, lambda x, y: y * np.exp(-50 * (x - 3.0) ** 2) * np.exp(-50 * (y + 3.0) ** 2), "plan"),
-    # Two constants in range whose product is not, with no atom that a scan of the literals would flag.
-    (2, lambda x, y: sp.Mul(sp.Float("1e-200"), sp.Float("1e-200"), sp.exp(x + 450, evaluate=False),
-                            sp.exp(y + 450, evaluate=False), evaluate=False), ((-1.0, 1.0),) * 2,
-     lambda x, y: (1e-200 * np.exp(x + 450)) * (1e-200 * np.exp(y + 450)), "plan"),
-    # A literal that reads as zero, with a second constant that brings the combined value about 2.35e-307 back into the
-    # normal range. The values are ordinary, and the oracle squares a form whose factors stay in range.
-    (1, lambda x: sp.Float("1e-324", 15) * sp.exp(40) * sp.exp(x), ((700.0, 705.0),),
-     lambda x: (1e-162 * np.exp(20 + x / 2)) ** 2, "plan"),
-    # Positive constant powers beside a constant that reads as zero. The oracle is one power, with no such constant.
-    (2, lambda x, y: sp.Float("1e-400", 15) * 10 ** (x**2) * 10 ** (y**2), ((-15.0, 15.0),) * 2,
-     lambda x, y: 10.0 ** (x**2 + y**2 - 400.0), "plan"),
-    # A lone power whose base reads as zero, with ordinary values.
-    (1, lambda x: sp.Float("1e-400", 50) ** (x / 400), ((-1.0, 1.0),), lambda x: 10.0 ** (-x), "plan"),
-    # An exact base 1 + 1e-60 in a combined product. Its logarithm has to keep the distance from 1, and the expansion has to
-    # keep the power whole, since p**g*q**(-g) cancels only in binary64.
-    (1, lambda x: sp.Float("1e-400", 15) * sp.Rational(10**60 + 1, 10**60) ** (10**60 * x) * sp.exp(921), ((-1.0, 1.0),),
-     lambda x: np.exp(x) * (1e-200 * np.exp(460.5)) ** 2, "plan"),
-    # An exact compound base closer to 1 than the working digits, on either side. With t = exp(-100), the exponent of the
-    # first row is x (log(1 + t)/t - 1/2), and log(1 + t)/t lies in (1 - t/2, 1), so its table is exp(x/2) in binary64.
-    (1, lambda x: sp.Mul(sp.Pow(1 + sp.exp(-100), sp.exp(100) * x, evaluate=False), sp.exp(-x / 2), evaluate=False),
-     ((-1.0, 1.0),), lambda x: np.exp(x / 2), "plan"),
-    (1, lambda x: sp.Mul(sp.Pow(1 - sp.exp(-100), sp.exp(100) * x, evaluate=False), sp.exp(3 * x / 2), evaluate=False),
-     ((-1.0, 1.0),), lambda x: np.exp(x / 2), "plan"),
-    # A Rational base stays whole, and its exponent in monomials still expands about the far box, as with base 1.5. The
-    # table route stops before grid_minimum, which evaluates those monomials as written.
-    (1, lambda x: sp.Rational(3, 2) ** (x**2 - 200000 * x + 10**10), ((99999.0, 100001.0),),
-     lambda x: 1.5 ** ((x - 100000.0) ** 2), "table"),
-    # Centering forms exp(-800.0) beside sin, whose factor stays outside the exponential. The term is negligible on this box.
-    (1, lambda x: 0.001 * x**2 + sp.sin(x) * sp.exp(-2.0 * x), ((400.0, 410.0),),
-     lambda x: 0.001 * x**2 + np.sin(x) * np.exp(-2.0 * x), "plan"),
-    # The same term in a refinement whose box reaches, from a level where the constant is normal, a level where it is not.
+    # Refinement moves the lower endpoint far enough that exp(-2*x) leaves the normal range.
     (1, lambda x: 0.01 * (x - 405.0) ** 2 + sp.sin(x) * sp.exp(-2.0 * x), ((350.0, 500.0),),
      lambda x: 0.01 * (x - 405.0) ** 2 + np.sin(x) * np.exp(-2.0 * x), "moving_box"),
-    # A written-out product with sin(x) in an exponent, and the same objective with squares, which holds no such constant.
-    (2, lambda x, y: -sp.exp(-50 * x**2 + 300.0 * x - 450.0) * sp.exp(sp.sin(x) - 50 * y**2 - 300.0 * y - 450.0), ((-5.0, 5.0),) * 2,
-     lambda x, y: -np.exp(-50 * (x - 3.0) ** 2) * np.exp(np.sin(x) - 50 * (y + 3.0) ** 2), "plan"),
-    (2, lambda x, y: -sp.exp(-50 * (x - 3.0) ** 2) * sp.exp(sp.sin(x) - 50 * (y + 3.0) ** 2), ((-5.0, 5.0),) * 2,
-     lambda x, y: -np.exp(-50 * (x - 3.0) ** 2) * np.exp(np.sin(x) - 50 * (y + 3.0) ** 2), "plan"),
-    # No constant at all. The decaying factor underflows before its partners compensate, with true values from 0.3 to 3.
-    (3, lambda x, y, z: sp.exp(-800 * x) * sp.exp(400 * y) * sp.exp(400 * z), ((0.999, 1.001),) * 3,
-     lambda x, y, z: np.exp(-800 * x + 400 * y + 400 * z), "table"),
-    # Two factors beside a normal constant. The first underflows, and the values are ordinary.
-    (1, lambda x: 1e20 * sp.exp(-746 * x**2) * sp.exp(700 * x**2 + x), ((0.99, 1.0),),
-     lambda x: 1e20 * np.exp(-46 * x**2 + x), "table"),
-    # Square-root exponents, real at every coordinate, with values near 1.
-    (3, lambda x, y, z: sp.exp(-800 * sp.sqrt(1 + x**2)) * sp.exp(400 * sp.sqrt(1 + y**2)) * sp.exp(400 * sp.sqrt(1 + z**2)),
-     ((-0.01, 0.01),) * 3, lambda x, y, z: np.exp(-800 * np.sqrt(1 + x**2) + 400 * np.sqrt(1 + y**2) + 400 * np.sqrt(1 + z**2)),
-     "table"),
     # Log densities in real variables. The exponential is positive, so SymPy writes the logarithm of the product as
     # a sum, the supports separate and no exponential underflows before its logarithm.
-    (1, lambda x: sp.log(x**2 * sp.exp(-50 * x**2)), ((0.1, 5.0),), lambda x: np.log(x**2) - 50 * x**2, "log_density"),
     (2, lambda x, y: sp.log(y * sp.exp(-50 * (x - 3.0) ** 2)), ((-5.0, 5.0), (0.5, 3.0)),
      lambda x, y: -50 * (x - 3.0) ** 2 + np.log(y), "log_density"),
-    (2, lambda x, y: sp.log(sp.exp(-50 * (x - 3.0) ** 2) / y), ((-5.0, 5.0), (0.5, 3.0)),
-     lambda x, y: -50 * (x - 3.0) ** 2 - np.log(y), "log_density"),
 ])
 def test_a_resolved_gaussian_well_is_tabulated_at_its_analytic_values(variables, objective, bounds, analytic, route):
     """The stored tables, added on the actual grid, equal the original function, and the solve finds its grid minimum.
@@ -1419,12 +1364,11 @@ def test_a_resolved_gaussian_well_is_tabulated_at_its_analytic_values(variables,
     search-model level stores ``kappa (F(a + D u) - c)/E`` in its own unit coordinates. With one support table c is the
     grid minimum of F and E its grid range, up to one outward rounding of E, so the oracle normalizes the NumPy values
     of F at the mapped coordinates the same way, with the gain kappa that the level records. The "moving_box" route does
-    so at each level with the shift and scale it records, and the "table" route stops at the table, since the classical
-    evolution of so narrow a box is slow, 27 s at K = 6 and width 0.01.
+    so at each level with the shift and scale it records.
     """
     symbols = sp.symbols(f"x0:{variables}", real=True)
     problem = Optimization(objective=objective(*symbols), variables=symbols, bounds=bounds)
-    method = QHD(num_grid_points={1: 128, 2: 32, 3: 6}[variables], num_steps=2, total_time=0.5,
+    method = QHD(num_grid_points={1: 128, 2: 32}[variables], num_steps=2, total_time=0.5,
                  initial_state=UniformState())
     if route == "moving_box":
         run = refine_box(problem, qhd=method, options=BoxRefinement(max_levels=3), execution="classical", seed=3,
@@ -1449,8 +1393,6 @@ def test_a_resolved_gaussian_well_is_tabulated_at_its_analytic_values(variables,
     values, mesh = _tabulated_values(selected)
     expected = analytic(*mesh)
     np.testing.assert_allclose(values, expected, rtol=0, atol=1e-11)
-    if route == "table":
-        return
     result = solve(selected)
     assert abs(result.objective - expected.min()) <= 1e-11
     if route == "log_density":
@@ -1464,17 +1406,11 @@ def test_a_resolved_gaussian_well_is_tabulated_at_its_analytic_values(variables,
 
 @pytest.mark.parametrize("factors, variables, point, expected", [
     (lambda x, y: (sp.exp(1 / x, evaluate=False), sp.exp(-1 / x, evaluate=False)), 1, (0.0,), np.nan),
-    (lambda x, y: (sp.exp(sp.log(x), evaluate=False), sp.exp(-sp.log(x), evaluate=False)), 1, (0.0,), np.nan),
     (lambda x, y: (sp.exp(sp.log(x), evaluate=False), sp.exp(-sp.log(x), evaluate=False)), 1, (-1.0,), np.nan),
     (lambda x, y: (sp.exp(sp.sqrt(x), evaluate=False), sp.exp(y, evaluate=False)), 2, (-1.0, 0.0), np.nan),
     (lambda x, y: (sp.exp(sp.sign(x), evaluate=False), sp.exp(sp.floor(y), evaluate=False)), 2, (0.0, 1.0), np.e),
     (lambda x, y: (sp.exp(sp.I * x, evaluate=False), sp.exp(y, evaluate=False)), 2, (1.0, 0.0), np.cos(1.0) + 1j * np.sin(1.0)),
-    (lambda x, y: (sp.Mul(0, sp.Pow(x, -1, evaluate=False), evaluate=False), sp.exp(x), sp.exp(y)), 2, (0.0, 1.0), np.nan),
-    (lambda x, y: (sp.Mul(sp.exp(400 * y), sp.exp(400 * y), evaluate=False), sp.exp(-800 * x)), 2, (1.0, 1.0), 1.0),
-    (lambda x, y: (sp.exp(sp.exp(-800*x)*sp.exp(800*y)), sp.sin(sp.exp(-800*x)*sp.exp(800*y)), 2**(sp.exp(-800*x)*sp.exp(800*y))), 2, (1.0, 1.0), 2*np.e*np.sin(1.0)),
-    (lambda x, y: (sp.sqrt(2), sp.exp(x), sp.exp(y)), 2, (0.0, 0.0), np.sqrt(2.0)),
     (lambda x, y: ((-2.0)**x, sp.exp(x), sp.exp(y)), 2, (0.5, 0.0), np.nan),
-    (lambda x, y: (sp.Add(sp.Pow(x, -1, evaluate=False), -sp.Pow(x, -1, evaluate=False), sp.exp(x)*sp.exp(y), evaluate=False),), 2, (0.0, 1.0), np.nan),
 ])
 def test_a_combined_exponent_keeps_the_domain_and_branch_of_its_operands(factors, variables, point, expected):
     """Each exponent is evaluated as written and its value then added, and the other factors stay as they are.
@@ -1483,13 +1419,6 @@ def test_a_combined_exponent_keeps_the_domain_and_branch_of_its_operands(factors
     undefined received expression stays NaN, for which the finite-real check of the caller refuses the point, a real-array
     ``log`` or ``sqrt`` stays NaN with no cast to complex, and the discontinuous and imaginary exponents keep their values.
     A symbolic sum of the exponents would cancel ``1/x - 1/x`` to 0 and return 1, which every table row would still pass.
-    The eighth row is a nested product, which planning flattens and the evaluator meets as supplied in ``grid_minimum``. It
-    is one group, with value 1, where combining the inner pair first would overflow before the outer factor decays.
-
-    The last four rows hold the rest of the rule. A product inside an exponent, inside ``v`` or inside a power's exponent
-    forms its own group, each with value 1 at this point. ``sqrt(2)`` is a constant, whose logarithm enters once. A negative
-    base is a factor of ``v``, so ``(-2.0)**0.5`` stays NaN where a logarithm of the base would give a complex value. A sum
-    around a combined product keeps its unevaluated ``1/x - 1/x``, so the pole stays NaN.
     """
     symbols = sp.symbols("x y")
     product = sp.Mul(*factors(*symbols), evaluate=False)

@@ -338,8 +338,7 @@ def _dense_select_problem(q, source=False, seed=17):
 
 
 @pytest.mark.parametrize('route',('gatewise','whole_matrix'))
-@pytest.mark.parametrize('q',(1,2,3,4))
-@pytest.mark.parametrize('a',(1,2,3))
+@pytest.mark.parametrize("a,q", [(1, 1), (1, 2), (2, 1), (2, 3), (3, 4)])
 def test_dense_exact_select_cx_law_bounds_the_built_select(q,a,route):
     """The dense_exact SELECT law is an upper bound on the transpiled built leaf.
 

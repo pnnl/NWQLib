@@ -170,6 +170,28 @@ def test_wait_distinguishes_terminal_backend_from_pending(tmp_path, status):
         assert sum(call[0] == "launch" for call in InjectedBackend.calls) == 1
 
 
+def test_a_detached_batch_with_a_circuit_of_another_run_is_refused_whole(tmp_path):
+    """A batch whose second circuit another Run of the Plan prepared is refused before the backend sees any of it.
+
+    Neither Run counts an attempt or a job, and the backend restores, admits or launches nothing. The submitting
+    Run's own circuit then goes out alone in one job.
+    """
+    from nwqlib.execution import submit_detached
+
+    with (Run(selected(), backend=InjectedBackend(), directory=tmp_path / "other") as other,
+          Run(selected(), backend=InjectedBackend(), directory=tmp_path / "run") as run):
+        foreign = prepare_experiment(other.plan.resolve("counts"), run=other)
+        own = prepare_experiment(run.plan.resolve("counts"), run=run)
+        prepared = list(InjectedBackend.calls)
+        with pytest.raises(ValueError, match="belongs to another Run"):
+            submit_detached((own, foreign), run=run)
+        assert InjectedBackend.calls == prepared
+        assert (run.trace.jobs, run.trace.events, other.trace.jobs, other.trace.events) == (0, (), 0, ())
+        submit_detached((own,), run=run)
+        assert [call[0] for call in InjectedBackend.calls[len(prepared):]] == ["launch"]
+        assert run.trace.jobs == 1 and other.trace.jobs == 0
+
+
 def test_failure_updates_physical_exposure_and_reopens_original_job(tmp_path):
     from nwqlib._run_archive import load
     InjectedBackend.supports_synchronous = True
@@ -228,24 +250,13 @@ def test_saved_unused_aer_preparation_executes_without_new_lowering(tmp_path, mo
     restored.close()
 
 
-def test_cancellation_calls_original_pending_job_and_does_not_refund(tmp_path):
-    run = Run(selected(), backend=InjectedBackend(), directory=tmp_path / "cancel")
-    run.resume()
-    run.cancel()
-    assert ("cancel", "original-job") in InjectedBackend.calls
-    assert run.exposure["reserved"] == dict(jobs=1, circuits=1, shots=7, provider_managed_sampling=0)
-    with pytest.raises(ValueError, match="cancellation"):
-        run.check_capacity(circuits=1, shots=1)
-    assert [name for name, _ in InjectedBackend.calls].count("launch") == 1
-    run.close()
-
-
 def test_cancellation_reaches_every_job_and_sends_a_failed_request_again(tmp_path):
     """The first of two jobs refuses its first cancellation request.
 
     The second job still receives its request, each job is read after its request, the first error is
     raised after both, and only the failed submission's flag returns to unset. A second call sends the
     failed request once more and repeats no delivered one, and the Run's own request stays throughout.
+    Both jobs stay counted, and the cancelled Run prepares nothing new.
     """
     from nwqlib._prepared_execution import submit_detached
 
@@ -283,7 +294,10 @@ def test_cancellation_reaches_every_job_and_sends_a_failed_request_again(tmp_pat
         run.cancel(reason="stop")
         assert [job for name, job in InjectedBackend.calls if name == "cancel"] == [*sent, first.locator.job_id]
         assert all(item.cancel_requested == "stop" for item in run.trace.submissions)
-        assert run.exposure["reserved"]["jobs"] == 2
+        assert run.exposure["reserved"] == dict(jobs=2, circuits=2, shots=14, provider_managed_sampling=0)
+        with pytest.raises(ValueError, match="cancellation"):
+            prepare_experiment(plan.resolve("counts"), run=run)
+        assert run.trace.preparations == 1
 
 
 def test_a_refused_request_and_a_failed_read_of_one_job_both_stay_observable(tmp_path):
@@ -423,37 +437,35 @@ def test_checkpoint_writes_only_changed_fields_and_restores_the_whole_state(tmp_
         assert restored.checkpoint_state == dict(history=history, step=1) and restored.checkpoint_sequence == 2
 
 
-@pytest.mark.parametrize("repeat_fails", (False, True))
-def test_repeated_submit_keeps_each_explicit_owner(tmp_path, monkeypatch, repeat_fails):
-    """A second submit launches new work without surrendering the first Run."""
-    from pathlib import Path
-    import nwqlib
-    from nwqlib._run_archive import load
+@pytest.mark.parametrize("first", ("completed", "failed", "pending"))
+def test_a_prepared_starts_its_run_once(tmp_path, first):
+    """A second submit of one Prepared refuses before any work and leaves the caller its original Run.
 
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
-    InjectedBackend.supports_synchronous = True
+    The first call's own error reaches the caller unchanged. Whether that call
+    completed, failed or left a job pending, the second call launches nothing,
+    and the original Run still collects its pending job.
+    """
+    import nwqlib
+
+    InjectedBackend.supports_synchronous = first != "pending"
+    InjectedBackend.fail = first == "failed"
     prepared = nwqlib.prepare(selected(), backend=InjectedBackend(), directory=tmp_path / "first")
-    with prepared.run as first:
-        assert nwqlib.submit(prepared) is first
-        assert first.result.counts == 7
-        InjectedBackend.fail = repeat_fails
-        if repeat_fails:
+    with prepared.run as run:
+        if first == "failed":
             with pytest.raises(RuntimeError, match="native read failed"):
                 nwqlib.submit(prepared)
-            second_path, = (tmp_path / ".nwqlib" / "runs").iterdir()
-            with load(second_path, backend=InjectedBackend(), method=CountsMethod) as recovered:
-                assert recovered.result is None
-                assert recovered.trace.submissions[0].locator.job_id == "original-job"
         else:
-            with nwqlib.submit(prepared) as second:
-                assert second is not first and second.run_id != first.run_id
-                assert second.result.counts == 7
-                with pytest.raises(BlockingIOError):
-                    load(second.directory, backend=InjectedBackend(), method=CountsMethod)
-        with pytest.raises(BlockingIOError):
-            load(first.directory, backend=InjectedBackend(), method=CountsMethod)
-        assert first.result.counts == 7
-        assert sum(call[0] == "launch" for call in InjectedBackend.calls) == 2
+            assert nwqlib.submit(prepared) is run
+        calls = list(InjectedBackend.calls)
+        with pytest.raises(RuntimeError, match=r"once.*prepared\.run\.wait\(\)"):
+            nwqlib.submit(prepared)
+        assert prepared.run is run and InjectedBackend.calls == calls and run.trace.jobs == 1
+        if first == "pending":
+            InjectedBackend.status = "completed"
+            assert run.wait(timeout=0).counts == 7
+    with pytest.raises(RuntimeError, match="load_run"):
+        nwqlib.submit(prepared)
+    assert sum(call[0] == "launch" for call in InjectedBackend.calls) == 1
 
 
 def test_method_can_publish_available_data_after_another_attempt_fails(tmp_path, monkeypatch):
@@ -527,3 +539,119 @@ def test_readout_refusal_names_selected_target_before_native_preparation(tmp_pat
         message = str(caught.value)
         assert 'selected-device' in message and "'counts'" in message and 'probabilities' in message
         assert not InjectedBackend.calls and run.trace.preparations == 0
+
+
+def test_a_trajectory_that_fails_its_checks_keeps_the_other_results_of_its_job_and_their_arrays(tmp_path):
+    """One job holds two Aer trajectories of the same two marginals, at boundary 1 and at the end.
+
+    The first read returns the second trajectory's end marginal tripled, so
+    that point exceeds the unit probability window after both of its arrays
+    were queued. The first trajectory's two points and their arrays are
+    saved, while no point or array of the second is. The second keeps its
+    reservation and position in the job, and the next read saves its two
+    points without launching anything.
+    """
+    from nwqlib.backends import AerBackend
+    from nwqlib.backends.connection import BackendRefresh
+    from nwqlib.backends.qiskit_aer import _submit_aer_execution
+    from nwqlib.core.planning import ObservationPoint, RuntimeOptions
+    from nwqlib._prepared_execution import refresh_submissions, submit_detached
+    from test_observation_schedule import three_call_plan, trajectory
+
+    launches, corrupt = [], [True]
+
+    class DetachedAer(AerBackend):
+        """Aer returning each circuit's own result from a later read of one job."""
+
+        def admit_batch(self, natives):
+            pass
+
+        def launch(self, natives, *, submission_id, run):
+            launches.append(submission_id)
+            return JobLocator(provider=self.kind, job_id="aer-batch")
+
+        def refresh(self, locator, natives, *, run):
+            results = []
+            for key, native in enumerate(natives):
+                output = _submit_aer_execution(native)
+                points = output.raw_output["trajectory"]
+                if key == 1 and corrupt[0]:
+                    points = {**points, "end": {"probabilities": 3 * points["end"]["probabilities"]}}
+                results.append((str(key), SimpleNamespace(raw_output={"trajectory": points},
+                    metadata={**output.metadata, "native_job_id": locator.job_id})))
+            return BackendRefresh(status="completed", results=tuple(results))
+
+    plan = three_call_plan(trajectory(ObservationPoint(id="early", position=1, kind="probabilities", qubits=(0, 1)),
+                                      ObservationPoint(id="end", kind="probabilities", qubits=(0, 1))))
+    with Run(plan, backend=DetachedAer(), directory=tmp_path / "batch", progress=False) as run:
+        handles = tuple(prepare_experiment(plan.resolve("trajectory"), run=run, runtime=RuntimeOptions(seed=seed))
+                        for seed in (7, 8))
+        good, bad = submit_detached(handles, run=run).items
+        with pytest.raises(ValueError, match="window"):
+            refresh_submissions(run=run)
+        saved = run.completed_observation(good.attempt)
+        assert [chunk.point for chunk in saved] == ["early", "end"]
+        with pytest.raises(ValueError, match="no completed observation"):
+            run.completed_observation(bad.attempt)
+        assert run.attempt_record(bad.attempt).status == "reserved"
+        (submission,) = run.trace.submissions
+        assert not submission.results_consumed and "window" in submission.refresh_failure
+        arrays = len(run.artifacts.snapshot())
+        assert arrays and all(handle.manifest.acquisition[1] == good.attempt for handle in run.artifacts.snapshot())
+        corrupt[0] = False
+        chunks = refresh_submissions(run=run)
+        assert [(chunk.attempt, chunk.point) for chunk in chunks] == [(bad.attempt, "early"), (bad.attempt, "end")]
+        assert len(run.artifacts.snapshot()) == 2 * arrays
+        assert run.trace.submissions[0].results_consumed and run.trace.submissions[0].refresh_failure is None
+        assert run.exposure["completed"]["circuits"] == 2 and launches == [submission.submission_id]
+
+
+def test_a_failed_write_stops_the_pass_before_the_next_job_is_contacted(tmp_path, monkeypatch):
+    """After a cancellation, the write of the first job's outcome fails.
+
+    The pass stops there: the second job gets neither its cancellation request
+    nor a read, because neither could be recorded in a run log that has
+    failed. The open Run then refuses further work, and the Run reopened from
+    its folder still holds the second job, which a refresh then reads.
+    """
+    from nwqlib._prepared_execution import refresh_submissions, submit_detached
+    from nwqlib._run_archive import load
+    from nwqlib._run_journal import LocalJournal
+
+    class Jobs(InjectedBackend):
+        def launch(self, natives, *, submission_id, run):
+            self.calls.append(("launch", submission_id))
+            return JobLocator(provider=self.kind, job_id="job-" + submission_id)
+
+        def refresh(self, locator, natives, *, run):
+            from nwqlib.backends.connection import BackendRefresh
+            self.calls.append(("refresh", locator.job_id))
+            counts = {"0": natives[0].observation.shots}
+            return BackendRefresh(status="completed", results=(
+                ("0", SimpleNamespace(raw_output={"counts": counts}, metadata={"native_job_id": locator.job_id})),))
+
+    commit, failures = LocalJournal.commit, [OSError("disk full")]
+
+    def failing(self, records=(), **kwargs):
+        if failures and any(kind == "event" for kind, _, _ in records):
+            raise failures.pop()
+        return commit(self, records, **kwargs)
+
+    plan, path = selected(), tmp_path / "storage"
+    run = Run(plan, backend=Jobs(), directory=path)
+    first, second = (submit_detached((prepare_experiment(plan.resolve("counts"), run=run),), run=run)
+                     for _ in range(2))
+    InjectedBackend.status = "completed"
+    monkeypatch.setattr(LocalJournal, "commit", failing)
+    with pytest.raises(OSError, match="disk full"):
+        run.cancel(reason="stop")
+    contacted = [(name, job) for name, job in InjectedBackend.calls if name in {"cancel", "refresh"}]
+    assert contacted == [("cancel", first.locator.job_id), ("refresh", first.locator.job_id)]
+    with pytest.raises(ValueError, match="storage failed"):
+        run.resume()
+    run.close()
+    with load(path, backend=Jobs(), method=CountsMethod) as restored:
+        assert restored.cancel_requested == "stop"
+        chunks = refresh_submissions(run=restored)
+        assert sorted(chunk.job for chunk in chunks) == sorted((first.locator.job_id, second.locator.job_id))
+        assert [name for name, _ in InjectedBackend.calls].count("launch") == 2

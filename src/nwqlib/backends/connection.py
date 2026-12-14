@@ -7,7 +7,10 @@ against the run's limits (docs/development/execution.md).
 
 An adapter is an immutable configuration Record with one of two call shapes.
 A synchronous adapter (Aer) implements ``target_for``, ``prepare``, ``submit``
-and ``restore_native_data``, and ``submit`` returns the SDK's result.
+and ``restore_native_data``, and ``submit`` returns the SDK's result. Aer
+also defines ``execution_options``: ``submit`` runs a circuit with the
+simulator memory of the Run that submits it, and the shared execution code
+checks a circuit prepared under another memory before its attempt.
 ``restore_native_data`` rebuilds the SDK object from a saved circuit when a
 prepared circuit of a reopened Run, or one released by
 ``Run.release_native``, is used again. A detached adapter, whose jobs continue
@@ -36,6 +39,22 @@ these relations, which the shared execution code relies on:
   contacted cannot have received the request, so a refusal known at that point
   must not wait for ``launch``, whose errors make the submission uncertain.
   A size known only from native translation stays in ``prepare``, after its charge.
+  An adapter whose limit on one counts request depends on the circuit's
+  qubits, as IonQ's response limit and IBM's explicit ``initial_layout`` do,
+  defines the optional ``admit_counts_request(width=..., shots=...)``, which
+  the shared execution code calls for a counts readout with the qubits of the
+  point's registers, also before the charge.
+- An adapter whose shots of one counts request must lie in a range that its
+  configuration fixes, such as a provider's per-program limit, IBM's
+  twirling split or IonQ's response limit on the circuits' known width, may
+  define ``counts_shot_range(run)``, which returns the
+  inclusive ``(lo, hi)`` or None, or raises ``ValueError`` when the
+  configuration admits no counts request, as IBM twirling without an integer
+  split does. A static Plan checks this range while
+  checking the target of each readout before preparation. Each setting of a pilot or main stage is
+  one request, and the shared stage execution checks a stage against the
+  range before it creates the stage's settings (``_prepared_execution._admit_stage_requests``).
+  ``target_for``, ``admit_preparation`` or ``prepare`` still checks each request.
 - The shared execution code saves the submission intent and the circuits and
   shots set aside for it (its exposure) before calling ``launch``. ``launch``
   sends one create request, labels it with a name, tag or spool path derived
@@ -53,7 +72,10 @@ these relations, which the shared execution code relies on:
   An optional ``can_reconcile`` hook may use existing submission metadata to
   determine whether automatic waiting can detect progress. A refusal raises
   with status uncertain and leaves later explicit retrieval possible. The hook
-  must not submit or run a scientific computation.
+  must not submit or run a scientific computation. Without the hook, a
+  ``reconcile`` that returns None leaves no job to wait on, so ``Run.wait``
+  without a timeout raises that error after the search, and ``Run.resume``
+  and a ``wait`` with a timeout search again (``Run._raise_unlocated``).
 - ``refresh`` reads the original job and never submits. When a later item
   fails, it returns the items already decoded together with that exception in
   ``BackendRefresh.error``, so the shared execution code saves them before
@@ -70,8 +92,7 @@ these relations, which the shared execution code relies on:
   that read of the job.
 - Each adapter translates measurement maps and bit order in one decoder
   (``_decode`` for IBM, IonQ and Nexus, ``_submit_aer_execution`` for Aer and
-  ``NWQSimBackend._result`` with the runner for NWQ-Sim and Slurm). IonQ's
-  native gate angles, in turns rather than radians, are fixed at preparation.
+  ``NWQSimBackend._result`` with the runner for NWQ-Sim and Slurm).
   Count keys are bit strings over
   the global classical bits with bit 0 rightmost. Probability keys follow the
   requested qubit tuple with its first qubit rightmost. An adapter may instead
@@ -92,8 +113,8 @@ these relations, which the shared execution code relies on:
   ``estimate_bytes(record, max_bytes=...)``, the JSON bound of the saved
   estimate without its provider metadata, which the Run reserves before
   submission.
-- ``qualification_notice`` states the scope of the evidence once per Run. Offline SDK
-  and transport checks do not qualify a live account, queue, device or site.
+- ``qualification_notice`` states the scope of the evidence once per Run. A simulator
+  check covers only the configuration tested.
 
 An adapter that binds parameterized circuits sets ``supports_template_pubs``,
 and ``template_readouts`` when it binds only some readout kinds (Aer binds
@@ -634,7 +655,7 @@ class AerBackend(Record):
         bound = replace(native, metadata={**native.metadata, "seed_simulator": runtime.seed}, values=tuple(values))
         return bound, dict(runtime=runtime, counts_sampling=CountsSampling(kind="fixed_seed", seed=runtime.seed))
 
-    def admit_simulation_memory(self, observation, *, width, memory_mb, run):
+    def admit_simulation_memory(self, observation, *, width, memory_mb, run, state_threads=None):
         """Check the memory of a statevector simulation of ``width`` qubits and its saved results against ``memory_mb``.
 
         This is the Aer check before the Aer circuit is built
@@ -646,7 +667,9 @@ class AerBackend(Record):
         own ``max_memory_mb`` bounds it. The trajectory memory check
         uses the same positive thread cap passed to Aer's
         ``max_parallel_threads`` (``_run_state_threads``). The cap is part of the
-        effective preparation configuration and is reapplied on restoration.
+        effective preparation configuration and is reapplied on restoration,
+        so a circuit already prepared is checked with the cap it recorded,
+        passed as ``state_threads``.
         Saved marginal workspace is counted for at most that many
         state-update threads under the CPU double-statevector execution
         configuration. Returns the bytes of the kept saves (saved states,
@@ -657,7 +680,7 @@ class AerBackend(Record):
             return 0
         from nwqlib.backends import qiskit_aer as aer
         return aer._admit_aer_saved_buffers(observation, width=width, memory_mb=memory_mb,
-                                            state_threads=_run_state_threads(run))
+                                            state_threads=state_threads or _run_state_threads(run))
 
     def native_target_version(self):
         """Version of the executing package, ``qiskit-aer``, recorded in the target and chunk sources of each preparation record."""
@@ -688,9 +711,29 @@ class AerBackend(Record):
             raise ValueError(f"an Aer trajectory requires a coherent body; {issue}")
 
     def submit(self, native, *, submission_id, run):
-        """Execute the prepared Aer circuit synchronously and return its raw output."""
+        """Execute the prepared Aer circuit synchronously with the simulator memory of ``run`` (``execution_options``), and return its raw output."""
         from nwqlib.backends.qiskit_aer import _submit_aer_execution
+        options = self.execution_options(native, run=run)
+        if options:
+            return _submit_aer_execution(native, run_options=options)
         return _submit_aer_execution(native)
+
+    def execution_options(self, native, *, run):
+        """Return ``{"max_memory_mb": m}`` when the simulator memory m of ``run`` differs from the one ``native`` was prepared with, else ``{}``.
+
+        A circuit runs with the Run's current simulator memory, passed to Aer
+        as ``max_memory_mb``, 0 for Aer's own default when the computer
+        reports no physical memory. The preparation metadata records the
+        memory that the circuit's simulator was built with. A circuit prepared
+        before the Run's limit changed, or before the Run was reopened on a
+        computer with another physical memory, keeps that simulator, and its
+        job takes the current memory instead, with its other options as
+        prepared. Before its attempt,
+        ``_prepared_execution._admit_execution_memory`` checks such a circuit
+        against this memory.
+        """
+        memory_mb = run.limits.simulator_memory() or 0
+        return {} if native.metadata["simulator_memory_mb"] == memory_mb else {"max_memory_mb": memory_mb}
 
     def restore_native_data(self, record, circuit, metadata, *, run, initial_state=None):
         """Restore the already built Aer circuit and the effective simulator options.

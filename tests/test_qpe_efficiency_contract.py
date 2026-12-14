@@ -34,6 +34,9 @@ def test_rwpe_estimate_counts_the_experiments_that_a_run_emits():
     problem = Eigenproblem(A=ingest_pauli((("XI", .7), ("ZX", .4), ("YZ", .3), ("ZZ", .2)), num_qubits=2))
     method = RWPE(initial_state=[1, 0, 0, 0], max_steps=14, ctrl_power="trotter_error_budgeted",
                   ctrl_power_budget=.01)
+    # Even the last power, (1 - 1/e)**(-13/2) / pi > 6, is independent of feedback.
+    with pytest.raises(ValueError, match="exceeds max_power=4"):
+        plan(problem, method=method.revise(max_power=4), seed=7)
     selected = plan(problem, method=method, seed=7)
     context = ResourceContext(basis="cx", batch_schedule="serial")
     folded = estimate(selected.construction, context=context)
@@ -50,7 +53,7 @@ def test_rwpe_estimate_counts_the_experiments_that_a_run_emits():
         assert (quantity.fact.value.numerator, quantity.interpretation) == (expected, "exact")
     for metric in ("t", "logical_depth", "arbitrary_rotations"):
         assert folded.quantity(metric).interpretation == "unavailable"
-    empty = plan(problem, method=method.revise(max_steps=0), seed=7)
+    empty = plan(problem, method=method.revise(max_steps=0, prior_std=.5, max_trotter_steps=1), seed=7)
     folded = estimate(empty.construction, context=context)
     assert [folded.quantity(metric).fact.value.numerator for metric in ("cx", "shots", "settings")] == [0, 0, 0]
     with Run(empty) as run:

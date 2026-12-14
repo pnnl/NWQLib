@@ -20,7 +20,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from scipy.linalg import expm
-from test_ibm_backend import logical_row_operator, runtime_api, template_row_outcome  # noqa: F401  (fixture)
 
 import nwqlib
 from nwqlib import LinearDynamics, plan, solve
@@ -775,78 +774,6 @@ def test_normalized_ratio_unresolved_under_cancellation(saved_phases):
     assert estimate.ratio_interval is None
     low, high = estimate.norm_interval
     assert low == 0. < high and estimate.norm_squared - estimate.radius_n <= 0
-
-
-def test_ibm_rows_keep_pub_identity_and_good_flag_scores(saved_phases, runtime_api, tmp_path,  # noqa: F811
-                                                         monkeypatch):
-    """Prepare first, then resume: each QSP row's saved template binding returns its own outcome and scores.
-
-    The synthetic service returns, in every shot of a binding row, an outcome hashed from that row's values,
-    so each chunk's histogram must be m copies of its own row's outcome. The good-flag scores are recomputed
-    here from those outcomes and the logical layout (bit 0 branch, bits 1..q system, q+1..q+F flags):
-    Z_N = r I_g s_a and Z_Q = h r I_g s_a s_P per shot, with r the row's magnitude times zeta_b**2.
-    Each bound ISA circuit equals its row's own lowered circuit without phase alignment, and each logical template
-    is compiled once over prepare and resume: the reopened Run reuses the template saved by prepare.
-    """
-    from qiskit.quantum_info import Operator
-    from nwqlib._run_archive import load as load_run
-    from nwqlib.backends import IBMRuntimeBackend
-    compiled, compile_isa = [], IBMRuntimeBackend.prepare
-    monkeypatch.setattr(IBMRuntimeBackend, "prepare", lambda self, circuit, **options: (
-        compiled.append(circuit.num_parameters), compile_isa(self, circuit, **options))[1])
-    selected = plan(MIXED, method=_signed(dict(repeats=2)), output=QuadraticForm(observable=OBSERVABLE), shots=32,
-                    seed=4)
-    rec = selected.reconstruction
-    rows, bank = rec.pair_rows, rec.pair_qsp
-    points = tuple(selected._static_points())
-    names = tuple(point.key for point in points)
-    templates = selected.method.row_templates(selected, points)
-    assert sum(len(template.rows) for template in templates) == len(names) == rows.clusters
-    connection = runtime_api.connection.revise(initial_layout=None)
-    api = runtime_api.api
-    directory = tmp_path / "sampled-qsp"
-    prepared = nwqlib.prepare(selected, backend=connection, directory=directory)
-    prepared.run.close()
-    assert len(compiled) == 1 and compiled[0] > 0
-    with load_run(directory, backend=connection) as run:
-        run.resume()
-        assert run.result is None and run.trace.jobs == 1 and len(runtime_api.requests) == 1
-        assert len(compiled) == len(templates) > 1 and all(compiled)
-        records = run.prepared_artifacts
-        assert len(records) == len(names)
-        for record in records:
-            bound = run._state["handles"][record.content_id].inspect_circuit()
-            bound.remove_final_measurements()
-            expected = logical_row_operator(selected, record.realization, bound.num_qubits)
-            assert np.max(np.abs(Operator.from_circuit(bound).data - expected)) <= 1e-10
-        api.status = "COMPLETED"
-        run.resume()
-        result = run.result
-        q, flags = 1, bank.flag_qubits
-        magnitude = rows.score_magnitudes() * bank.row_factors()
-        sums, good, outcomes = np.zeros(2), [], []
-        for chunk in run.observations.chunks:
-            record = run.prepared_artifact(chunk.prepared_id)
-            positions = {register.name: register.bits for register in record.classical_layout}
-            outcome = 0
-            for index, register in enumerate(record.native_classical_layout):
-                value = template_row_outcome(record.template.values, len(register.bits), index)
-                outcome |= sum(((value >> bit) & 1) << position
-                               for bit, position in enumerate(positions[register.name]))
-            histogram = chunk.histogram()
-            assert dict(zip(histogram.index_list(), histogram.weights.tolist())) == {outcome: 2}
-            row = next(int(item.value) for item in record.realization.bindings if item.parameter == "row")
-            label = rec.terms[int(rows.term.array[row])][0]
-            ok = (outcome >> (q + 1)) & ((1 << flags) - 1) == 0
-            good.append(ok)
-            outcomes.append(outcome)
-            s_a = 1 - 2 * (outcome & 1)
-            s_p = 1 - 2 * (bin(outcome & sum(1 << (1 + j) for j, axis in enumerate(reversed(label))
-                                             if axis != "I")).count("1") & 1)
-            sums += 2 * ok * magnitude[row] * s_a * np.array([float(rows.signed_range.array[row]) * s_p, 1.])
-        assert any(good) and not all(good), (flags, [bin(value) for value in outcomes])
-        assert result.pair_moments.sum_q == pytest.approx(sums[0], rel=1e-12, abs=1e-15)
-        assert result.pair_moments.sum_n == pytest.approx(sums[1], rel=1e-12, abs=1e-15)
 
 
 def test_bank_keeps_failure_causes_and_refuses_quadratic_member_arrays_before_allocation(monkeypatch):

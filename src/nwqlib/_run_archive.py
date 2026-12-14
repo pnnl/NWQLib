@@ -63,7 +63,7 @@ _JOURNAL_FILES = frozenset({"run.sqlite", "run.sqlite.lock", "run.sqlite-journal
 # (_save_noise). The other keys hold live objects that cannot be saved: IBM's
 # service, device and job handles and the local NWQ-Sim child processes. After
 # reopening, an adapter works from the saved locator instead.
-_TRANSIENT_BACKEND = {"aer_preparations", "noise_model", "service", "device", "jobs", "processes"}
+_TRANSIENT_BACKEND = {"aer_preparations", "noise_model", "service", "device", "container", "jobs", "processes"}
 
 
 class _CacheEntries(dict):
@@ -170,36 +170,6 @@ class _CacheDelta:
     references: tuple = ()
     method_dirty: bool = False
     frontier_dirty: bool = False
-
-
-def validate_provenance(plan, forecast, allocation):
-    """Check that a supplied forecast and allocation belong to the Plan, without evaluating or choosing them."""
-    if allocation is not None:
-        from nwqlib.backends.profiles import Allocation
-        if type(allocation) is not Allocation:
-            raise TypeError("allocation must be the supplied Allocation")
-    if forecast is not None:
-        from nwqlib.backends.assessment import PlanEstimate
-        if type(forecast) is not PlanEstimate:
-            raise TypeError("forecast must be the selected PlanEstimate")
-        forecast.validate_plan(plan)
-        if forecast.allocation != allocation:
-            raise ValueError("run allocation differs from its original forecast")
-
-
-def load_provenance(data):
-    """Rebuild the saved PlanEstimate and Allocation records, or None for each absent one.
-
-    Only record validation runs. No profile is evaluated again.
-    """
-    forecast, allocation = data["forecast"], data["allocation"]
-    if forecast is not None:
-        from nwqlib.backends.assessment import PlanEstimate
-        forecast = PlanEstimate.model_validate(forecast)
-    if allocation is not None:
-        from nwqlib.backends.profiles import Allocation
-        allocation = Allocation.model_validate(allocation)
-    return forecast, allocation
 
 
 def _frontier(run, files):
@@ -368,7 +338,17 @@ def _noise_model_data(model):
     save, and an analysis that needs one native context across settings, such
     as Expectation, would reject the Run (docs/run_archives.md).
     """
-    return {**model.to_dict(), "basis_gates": sorted(model.basis_gates)}
+    data = model.to_dict()
+    # Aer serializes the instructions on each branch. A channel can also
+    # have idle wires that occur in none of those instructions.
+    for saved in data["errors"]:
+        if saved["type"] == "qerror":
+            name, = saved["operations"]
+            qubits = saved.get("gate_qubits")
+            error = (model._default_quantum_errors[name] if qubits is None else
+                     model._local_quantum_errors[name][tuple(qubits[0])])
+            saved["num_qubits"] = error.num_qubits
+    return {**data, "basis_gates": sorted(model.basis_gates)}
 
 
 def _load_noise_model(data):
@@ -384,7 +364,7 @@ def _load_noise_model(data):
     from qiskit import QuantumCircuit
     from qiskit.circuit import Instruction
     from qiskit.circuit.library import PauliGate, UnitaryGate, get_standard_gate_name_mapping
-    from qiskit_aer.noise import NoiseModel, QuantumError, ReadoutError
+    from qiskit_aer.noise import NoiseModel, PauliLindbladError, QuantumError, ReadoutError
 
     standards = get_standard_gate_name_mapping()
     model = NoiseModel(basis_gates=data["basis_gates"])
@@ -393,8 +373,7 @@ def _load_noise_model(data):
         if kind == "qerror":
             circuits = []
             for branch in saved["instructions"]:
-                width = max((max(inst["qubits"], default=-1) for inst in branch), default=-1) + 1
-                circuit = QuantumCircuit(width)
+                circuit = QuantumCircuit(saved["num_qubits"])
                 for inst in branch:
                     name, params = inst["name"], inst.get("params", [])
                     if name == "kraus":
@@ -414,16 +393,20 @@ def _load_noise_model(data):
                     circuit.append(gate, inst["qubits"])
                 circuits.append(circuit)
             error = QuantumError(list(zip(circuits, saved["probabilities"], strict=True)))
+        elif kind == "plerror":
+            error = PauliLindbladError.from_dict(saved)
+        elif kind == "roerror":
+            error = ReadoutError(saved["probabilities"])
+        else:
+            raise ValueError(f"unsupported saved noise error type: {kind}")
+        if kind != "roerror":
             # Aer exposes the persisted identifier through a read-only property.
             error._id = saved.get("id") or error.id
             operations = (saved["operations"],)
             local, global_error = model.add_quantum_error, model.add_all_qubit_quantum_error
-        elif kind == "roerror":
-            error = ReadoutError(saved["probabilities"])
+        else:
             operations = ()
             local, global_error = model.add_readout_error, model.add_all_qubit_readout_error
-        else:
-            raise ValueError(f"unsupported saved noise error type: {kind}")
         if saved.get("gate_qubits") is None:
             global_error(error, *operations)
         else:
@@ -477,9 +460,7 @@ def _load_caches(run, rows, files):
                     state["backend_context"]["noise_model"] = model
         elif kind == "method":
             if data["method_context"] is not None:
-                reader = getattr(plan.method, "_load_live_run_context", None)
-                context = (reader(data["method_context"], files, run.observations) if callable(reader)
-                           else plan.method.load_run_context(data["method_context"], files))
+                context = plan.method.load_run_context(data["method_context"], files)
                 if isinstance(context, dict):
                     context = _CacheEntries(context, prefix=("method",), changes=state["cache_changes"])
                 state["method_context"] = context
@@ -811,7 +792,14 @@ def write_caches(run, records=(), *, deleted=(), **kwargs):
 
 
 def release_native(run):
-    """Release the native circuits of saved, fully collected handles, keeping the active frontier."""
+    """Release the native circuits of saved handles whose attempts are finished, keeping the active frontier.
+
+    An attempt is finished when it completed with its data saved and the
+    data, every point's for a trajectory, are collected or can no longer be.
+    After the Run's Result no data are collected, so an additional
+    measurement (``Run.measure_extra``) is finished once it completes, and
+    reading or analyzing it uses its saved data.
+    """
     from nwqlib._prepared_execution import _release_held
     state = run._state
     files = state.get("archive_files")
@@ -821,8 +809,8 @@ def release_native(run):
         chunk = state["by_attempt"].get(event.attempt)
         # A trajectory attempt is collected when all of its point chunks are.
         chunks = chunk if isinstance(chunk, tuple) else (chunk,)
-        if event.status != "completed" or chunk is None or any(item.acquisition_key not in state["chunks"]
-                                                               for item in chunks):
+        if event.status != "completed" or chunk is None or run.result is None and any(
+                item.acquisition_key not in state["chunks"] for item in chunks):
             active.add(event.prepared_id)
         else:
             completed.add(event.prepared_id)
@@ -861,12 +849,14 @@ def release_native(run):
 
 
 
-def result_record(result, run):
+def result_record(result, run, *, durable=True):
     """Return the saved row of a Run's Result.
 
-    The row holds the Result, the number of limit amendments its trace holds
-    and its saved-data byte count. The trace's amendments and limits must be
-    the first amendments of the Run and the limits they produce.
+    The Run keeps measuring after publication only on explicit request. Its
+    receipts, attempts, submissions and limit and container histories grow
+    in order. Save their lengths and the counters at publication. Only jobs
+    and attempts still awaiting an outcome can change within that prefix,
+    so these also need their status at publication.
     """
     trace = result.data.trace
     count = len(trace.limit_amendments)
@@ -876,7 +866,49 @@ def result_record(result, run):
     limits = history[count - 1].new if count else run._state["initial_limits"]
     if trace.limit_amendments != history[:count] or trace.limits != limits:
         raise ValueError("Result cap history is not a captured prefix of its Run")
-    return dict(result=result, limit_amendment_count=count, data_bytes=trace.data_bytes)
+    changes = len(trace.container_changes)
+    if trace.container_changes != run.container_changes[:changes]:
+        raise ValueError("Result container history is not a captured prefix of its Run")
+    fields = result
+    if durable:
+        from nwqlib.algorithms.authoring import checked_result_fields
+
+        fields = checked_result_fields(result, exclude_computed_fields=True)
+    return dict(result=fields, limit_amendment_count=count, container_change_count=changes,
+                receipts=len(result.data.receipts), events=len(trace.events), jobs=trace.jobs,
+                pending_events=[(i, e) for i, e in enumerate(trace.events) if e.status in {"reserved", "uncertain"}],
+                pending_jobs=[(i, job) for i, job in enumerate(trace.submissions) if not job.results_consumed],
+                preparations=trace.preparations, construction_work_reserved=trace.construction_work_reserved,
+                synthesis_work=trace.synthesis_work, data_bytes_reserved=trace.data_bytes_reserved,
+                data_bytes=trace.data_bytes, cancel_requested=trace.cancel_requested,
+                termination_reason=trace.termination_reason)
+
+
+def _published_data(run, saved):
+    """Restore the original Result's trace without the Run's later measurements and charges."""
+    from dataclasses import replace
+    from nwqlib.execution import ConsumptionEvent, ExecutionTrace, SubmissionRecord
+
+    data = run.data
+    trace = data.trace
+    fields = {name: getattr(trace, name) for name in ExecutionTrace.model_fields}
+    for name in ("preparations", "construction_work_reserved", "synthesis_work", "data_bytes_reserved",
+                 "data_bytes", "cancel_requested", "termination_reason"):
+        fields[name] = saved[name]
+    history = run.limit_amendments[:saved["limit_amendment_count"]]
+    receipts = data.receipts[:saved["receipts"]]
+    fields.update(limit_amendments=history, limits=history[-1].new if history else run._state["initial_limits"],
+                  container_changes=run.container_changes[:saved["container_change_count"]],
+                  local_prepared_ids=trace.local_prepared_ids[:len(receipts)],
+                  events=trace.events[:saved["events"]], submissions=trace.submissions[:saved["jobs"]])
+    for key, name, model in (("pending_events", "events", ConsumptionEvent),
+                             ("pending_jobs", "submissions", SubmissionRecord)):
+        if saved[key]:
+            records = list(fields[name])
+            for index, value in saved[key]:
+                records[index] = model.model_validate(value)
+            fields[name] = tuple(records)
+    return replace(data, trace=ExecutionTrace(**fields), receipts=receipts)
 
 
 def save(run, *, path):
@@ -965,12 +997,15 @@ def save(run, *, path):
                 try:
                     rows = [("header", "run", dict(format=RUN_FORMAT, run_id=run.run_id,
                         plan_id=run.plan.content_id,
-                        backend=None if run.backend is None else run.backend.model_dump(mode="json"), limits=state["initial_limits"],
-                        forecast=run.forecast, allocation=run.allocation)),
+                        backend=None if run.backend is None else run.backend.model_dump(mode="json"),
+                        limits=state["initial_limits"])),
                         ("limits", "current", run.limits),
                         ("rng", "current", run.rng.snapshot()), *caches,
                         ("control", "current", dict(cancel_requested=run.cancel_requested,
-                            termination_reason=state["termination_reason"]))]
+                            termination_reason=state["termination_reason"])),
+                        *((("batching", "current", state["batching"]),)
+                          if state["batching"]["max_circuits_per_job"] is not None or state["batching"]["window"]
+                          else ())]
                     for kind, values in (("prepared", state["prepared_artifacts"]),
                             ("preparation", state["preparation_charges"]), ("submission", state["submissions"]),
                             ("remote_preparation", state["remote_preparations"]), ("workflow_item", state["workflow_items"])):
@@ -978,6 +1013,7 @@ def save(run, *, path):
                     rows.extend(("event", event.attempt, event) for event in state["events"])
                     rows.extend(("chunk", chunk.content_id, chunk) for chunk in state["receipts"].values())
                     rows.extend(("limit_amendment", str(entry.sequence), entry) for entry in run.limit_amendments)
+                    rows.extend(("container_change", str(entry.sequence), entry) for entry in run.container_changes)
                     fields = state["checkpoint_fields"]
                     if fields is not None:
                         import json
@@ -1060,17 +1096,8 @@ def load(path, *, backend, method=None, progress=None):
         if results:
             cls = plan.method.result_type
             saved = results[0][1]
-            count = saved["limit_amendment_count"]
             result = cls.model_validate(saved["result"])
-            data = run.data
-            from dataclasses import replace
-            from nwqlib.execution import ExecutionTrace
-            fields = {name: getattr(data.trace, name) for name in ExecutionTrace.model_fields}
-            history = run.limit_amendments[:count]
-            fields.update(limit_amendments=history, data_bytes=saved["data_bytes"],
-                limits=history[-1].new if history else run._state["initial_limits"])
-            data = replace(data, trace=ExecutionTrace(**fields))
-            result = result._attach(plan, data)
+            result = result._attach(plan, _published_data(run, saved))._restored()
             run._state["result"] = result
         _bind_capacity(run, files)
         return run

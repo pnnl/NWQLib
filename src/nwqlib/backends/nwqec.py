@@ -206,8 +206,7 @@ def _static_body(circuit, *, max_operations, max_bytes):
         raise ValueError("compiler input exceeds max_operations")
     # The inspection inventory envelope: 64 bytes per operation plus 16 per
     # quantum or classical wire for the Python collections built below
-    # (docs/ENGINEERING_CONSTANTS.md, "Resource forecast and explicit
-    # inspection bounds").
+    # (docs/ENGINEERING_CONSTANTS.md, "Explicit inspection bounds").
     _check_bytes(
         64 * size + 16 * (circuit.num_qubits + circuit.num_clbits),
         max_bytes,

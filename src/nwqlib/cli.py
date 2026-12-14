@@ -56,34 +56,40 @@ def _trusted_factory(reference):
     return factory
 
 
-def _options_table(registration):
-    """Return the options of a registered Method as a table, built from its fields and docstrings.
+def _options_table(method, *, option=None, expand=True):
+    """Return a table of Method options from its fields and docstrings.
 
-    Each option has one line: its name, its default as Python source
-    (`required` when it has none), the names and option records it accepts,
-    and the first sentence of its docstring entry. Under an option that
-    takes option records, each record's own options follow, indented. No
-    Method is constructed.
+    The overview lists arguments, defaults and choices. Expanding adds
+    nested records and short descriptions. Selecting one argument shows
+    its full description. No Method is constructed.
     """
-    from nwqlib.algorithms.registry import _configured_type
-
-    method = _configured_type(registration)
-    rows = [("option", "default", "accepted names and records; description")]
-    _option_rows(method, "", rows)
+    rows = []
+    _option_rows(method, "", rows, option=option, expand=expand)
+    if option is not None and not rows:
+        raise ValueError(f"Unknown {method.__name__} option {option!r}. See {method.__name__}.options().")
+    if not expand:
+        rows.sort(key=lambda row: row[1] != "required")
+    rows.insert(0, ("option", "default", "accepted names and records" + ("; description" if expand else "")))
     widths = [max(len(row[column]) for row in rows) for column in (0, 1)]
-    source = registration.source
-    return "\n".join((f"{method.__name__} options ({source.name}@{source.version}):",
-                      *(f"{name:<{widths[0]}}  {default:<{widths[1]}}  {text}".rstrip()
-                        for name, default, text in rows)))
+    source = method.descriptor.source
+    lines = [f"{method.__name__} options ({source.name}@{source.version}):"]
+    for name, default, text in rows:
+        line = f"{name:<{widths[0]}}  {default:<{widths[1]}}  {text}".rstrip()
+        if option is not None:
+            from textwrap import fill
+
+            line = fill(line, width=96, subsequent_indent=" " * (sum(widths) + 4), break_long_words=False)
+        lines.append(line)
+    return "\n".join(lines)
 
 
-def _option_rows(record_type, indent, rows):
+def _option_rows(record_type, indent, rows, *, option=None, expand=True):
     """Append a ``(name, default, text)`` row per option of ``record_type``, and the options of its records."""
     from nwqlib.core.records import _ConstructorDisplay, _argument_text
 
-    descriptions = _field_descriptions(record_type)
+    descriptions = _field_descriptions(record_type, full=option is not None) if expand else {}
     for name, info in record_type.model_fields.items():
-        if name in ("schema_version", "parent_id", "kind"):
+        if name in ("schema_version", "parent_id", "kind") or (option is not None and option != name):
             continue
         if info.is_required():
             default = "required"
@@ -103,13 +109,15 @@ def _option_rows(record_type, indent, rows):
         accepted = ", ".join((*names, *(f"{record.__name__}(...)" for record in records)))
         rows.append((indent + name, default,
                      " ".join(filter(None, (accepted and f"Accepts {accepted}.", descriptions.get(name))))))
+        if not expand:
+            continue
         for record in records:
             rows.append((f"{indent}  {record.__name__}(...):", "", ""))
             _option_rows(record, indent + "    ", rows)
 
 
-def _field_descriptions(record_type):
-    """Return the first sentence of each field's entry under "Attributes:" in the docstrings of the type and its bases.
+def _field_descriptions(record_type, *, full=False):
+    """Return each field's entry under "Attributes:" in the docstrings of the type and its bases.
 
     Links and backquotes are removed. Most entries open with the default,
     which the table shows in its own column, so a first sentence that starts
@@ -132,6 +140,9 @@ def _field_descriptions(record_type):
                 entries[list(entries)[-1]].append(line.strip())
         for name, parts in entries.items():
             text = re.sub(r"\[([^\]]+)\]\[[^\]]*\]", r"\1", " ".join(parts)).replace("`", "")
+            if full:
+                found.setdefault(name, text.removesuffix(f" See {name} above."))
+                continue
             sentences = re.split(r"(?<=\.)\s+(?=[A-Z\"])", text)
             if re.fullmatch(r"(Default \S+|Required)\.", sentences[0]):
                 sentences = sentences[1:] or sentences
@@ -200,7 +211,9 @@ def main(argv=None):
                     "Declared scope only; discovery does not establish scientific or backend qualification."
                 )
         elif args.command == "options" and not args.json:
-            print(_options_table(_selected(args)))
+            from nwqlib.algorithms.registry import _configured_type
+
+            print(_options_table(_configured_type(_selected(args))))
         elif args.command in {"card", "options"}:
             from nwqlib.algorithms.registry import algorithm_card, options_schema
 

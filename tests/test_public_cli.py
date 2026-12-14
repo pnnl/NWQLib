@@ -29,12 +29,15 @@ def cli(*args, cwd=None):
     )
 
 
-def test_actual_external_check_method_cli_and_zero_acquisition_falsifier():
-    completed = cli("check-method", "_hadamard_method:case")
+@pytest.mark.parametrize(("factory", "method"), [("_hadamard_method:case", "example.hadamard_pauli_expectation"),
+                                                  ("_ghz_method:case", "ghz_counts")])
+def test_actual_external_check_method_cli_and_zero_acquisition_falsifier(factory, method):
+    """Both reference Methods save their Results through `FixedCircuitArchive`, which the check saves and reloads."""
+    completed = cli("check-method", factory)
     assert completed.returncode == 0, completed.stderr
     report = json.loads(completed.stdout)
     assert report["status"] == "CONFORMANT"
-    assert report["method"] == "example.hadamard_pauli_expectation"
+    assert report["method"] == method
 
 
 def test_author_checker_rejects_false_oracle_ineffective_falsifier_and_disabled_pair_check(
@@ -157,6 +160,11 @@ def test_options_and_card_match_each_registered_method_constructor(capsys):
     assert {"Trotter(...):", "SampledPairs(...):", "PTSC(...):"} <= words
     assert {*Trotter.model_fields, *SampledPairs.model_fields, *PTSC.model_fields} - words == {
         "schema_version", "parent_id", "kind"}
+    algorithms.ADAPT.options()
+    overview = capsys.readouterr().out.splitlines()
+    assert [line.split()[:2] for line in overview[2:4]] == [["initial_state", "required"], ["pool", "required"]]
+    algorithms.ADAPT.options("sampling")
+    assert "total_shots" in capsys.readouterr().out
 
 
 def test_third_party_listing_reads_entry_points_without_importing_the_extension(tmp_path):
