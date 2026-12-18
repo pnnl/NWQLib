@@ -1383,7 +1383,7 @@ def pauli_table(terms, *, num_qubits: int, max_bytes=None) -> PauliTerms:
             raise ResourceLimitError(f"raw Pauli input exceeds {byte_allowance(max_bytes)}: its first {index + 1} "
                                      f"terms at {per_term} bytes each need {(index + 1) * per_term} bytes")
         label, coefficient = item
-        if type(label) is not str or len(label) != num_qubits or any(c not in "IXYZ" for c in label):
+        if not isinstance(label, str) or len(label) != num_qubits or any(c not in "IXYZ" for c in label):
             raise ValueError("Pauli labels require exactly num_qubits I/X/Y/Z characters")
         if isinstance(coefficient, (bool, np.bool_)) or not isinstance(coefficient, Complex):
             raise TypeError("Pauli coefficients must be numerical scalars")

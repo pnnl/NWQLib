@@ -33,10 +33,10 @@ Probability = Annotated[Real, Field(ge=0, le=1)]
 # of attribution: a returned outcome, a spin partner of a returned outcome
 # only, a determinant that only the spin-string rule admits (a recovered
 # outcome or a product of halves), and the reference when nothing else
-# admits it.
-MEMBERSHIP = ("measured", "spin_partner", "spin_string_rule", "reference")
+# admits it. The unrestricted frontier marks external additions separately.
+MEMBERSHIP = ("measured", "spin_partner", "spin_string_rule", "reference", "hamiltonian_frontier")
 # Bits of `QSCIResult.origins`, independent and possibly several per determinant.
-ORIGINS = ("measured", "spin_partner", "recovered", "recombined", "reference")
+ORIGINS = ("measured", "spin_partner", "recovered", "recombined", "reference", "hamiltonian_frontier")
 REFERENCE_ORIGIN = 1 << ORIGINS.index("reference")
 
 
@@ -187,7 +187,7 @@ class QSCIReconstruction(Record):
     written string, and positive for a scalar-only H, whose analysis applies
     none. It is the declared work of the classical computation of the
     [Run](../../glossary.md#run) for supplied counts and excludes diagonal
-    evaluations, candidate construction, eigensolves and other CPU time.
+    evaluations, residue assembly, candidate construction, eigensolves and other CPU time.
 
     Attributes:
         num_modes: Number of modes q of `H`.
@@ -221,7 +221,7 @@ class QSCIReconstruction(Record):
         string_applications: Upper bound on the strings of H applied to
             determinants by the projections, by the passes that find the
             candidates coupled to the selected determinants and by the
-            measured-space operator. See `string_applications` above.
+            strings assembly of the measured-space operator. See `string_applications` above.
     """
 
     schema_version: Literal[3] = 3
@@ -297,6 +297,8 @@ class QSCIPools(Record):
         spin_partners: Determinants added as spin partners of measured ones.
         eligible: Number of candidate determinants, including the
             reference. For the spin-string rule it is `len(A) * len(B)`.
+            For the unrestricted frontier it counts the full electron sector,
+            before testing coupling to the core.
         alpha_strings: Size of A for the spin-string rule, else None.
         beta_strings: Size of B for the spin-string rule, else None.
     """
@@ -434,6 +436,8 @@ class MeasuredSpaceRecord(Record):
 
     Attributes:
         admitted: Number of explicit determinants in the measured space M.
+        assembly: Construction used for the off-diagonal Hamiltonian on M,
+            either `"strings"` or `"residue"`.
         directions: Dimension of the final search space.
         support: Nonzero entries of the final vector.
         rounds: Correction rounds performed.
@@ -442,26 +446,27 @@ class MeasuredSpaceRecord(Record):
             real diagonal and the original off-diagonal entries. Couplings
             to determinants outside the span are excluded. See `residual`
             above.
-        core_stop_reason: Stop of the nested core, `"caps_reached"` or
-            `"frontier_exhausted"`. Read the correction's own stop from
-            `result.enrichment.measured_stop_reason` with spin-string
+        core_stop_reason: Why the nested core stopped. See the nested solver
+            codes in `QSCIResult.stop_reason`. Read the correction's own stop from
+            `result.enrichment.measured_stop_reason` with either kind of
             enrichment, or from `result.stop_reason` otherwise.
         core_energy: Energy of the nested core, in the Problem's unit.
         core_dimension: Number of determinants of the nested core.
     """
 
     admitted: PositiveInt
+    assembly: Literal["strings", "residue"] = Field(default="strings", exclude_if=lambda value: value == "strings")
     directions: PositiveInt
     support: PositiveInt
     rounds: NonnegativeInt
     residual: Real
-    core_stop_reason: Literal["caps_reached", "frontier_exhausted"]
+    core_stop_reason: Literal["caps_reached", "schedule_completed", "frontier_exhausted"]
     core_energy: Real
     core_dimension: PositiveInt
 
 
 class FrontierEnrichment(Record):
-    """Classical Ritz correction from products of measured spin strings.
+    """Classical Ritz correction using determinants outside the measured space.
 
     Attributes:
         added: Number of determinants outside the measured space in the
@@ -528,7 +533,7 @@ class QSCIResult(Result):
     With `solver="measured_space"`, the answer can lie above the lowest
     eigenvalue of `H` restricted to all candidate determinants, because the
     correction need not solve that restriction. The nested core is kept
-    beside it. With spin-string enrichment, the default, the final Ritz
+    beside it. With either enrichment rule, the final Ritz
     solve has one direction for the corrected measured-space vector and one
     for each added determinant (`FrontierEnrichment.trial_dimension`), so
     the answer can also lie above the lowest eigenvalue of `H` restricted to
@@ -546,23 +551,25 @@ class QSCIResult(Result):
         stop_reason: Stop of the solver that produced `eigenvalue`. The
             codes depend on `solver`:
 
-            - For the nested solver, `"caps_reached"` when the last cap was
-              reached, or `"frontier_exhausted"` when no further determinant
-              coupled to the selected ones.
+            - For the nested solver, `"caps_reached"` means the dimension reached
+              the last cap. With `"schedule_completed"`, the last step added
+              determinants but the dimension fell short of the cap.
+              `"frontier_exhausted"` means no eligible outside determinant
+              had a nonzero residual for the current Ritz vector.
             - For `solver="measured_space"`, `"residual_below_cutoff"`,
               `"four_rounds"` or `"no_independent_direction"`. The nested
               core's stop is then `measured_space.core_stop_reason`.
               `"frontier_enriched"` means the final Ritz solve included
-              products outside the measured space.
+              determinants outside the measured space.
         string_applications: Strings of H that the analysis applied to
             determinants in its projections, in the passes that find the
             candidates coupled to the selected determinants and in the
-            measured-space operator, one per string and determinant. The
+            strings assembly of the measured-space operator, one per string and determinant. The
             Plan's `reconstruction.string_applications` bounds it. Diagonal
-            evaluations, eigensolves and sparse products are other work.
+            evaluations, residue assembly, eigensolves and sparse products are other work.
         measured_space: The `MeasuredSpaceRecord` of
             `solver="measured_space"`, else None.
-        enrichment: A `FrontierEnrichment` when spin-string candidates
+        enrichment: A `FrontierEnrichment` when spin-string or unrestricted frontier candidates
             accompany the measured-space solver. Default None.
     """
 
@@ -573,7 +580,7 @@ class QSCIResult(Result):
     settings: tuple[SettingCounts, ...]
     spin_partners: SpinPartnerCheck
     recovery: RecoveryRecord | None = None
-    stop_reason: Literal["caps_reached", "frontier_exhausted", "residual_below_cutoff", "four_rounds",
+    stop_reason: Literal["caps_reached", "schedule_completed", "frontier_exhausted", "residual_below_cutoff", "four_rounds",
                          "no_independent_direction", "frontier_enriched"]
     string_applications: NonnegativeInt
     measured_space: MeasuredSpaceRecord | None = None
@@ -618,17 +625,17 @@ class QSCIResult(Result):
 
     @property
     def membership(self):
-        """One reason per determinant, as an int8 index into `("measured", "spin_partner", "spin_string_rule", "reference")`.
+        """One reason per determinant, as an int8 index into `MEMBERSHIP`.
 
         The reason is the first that applies, in this order:
 
-        1. a returned outcome with the requested electron numbers
-        2. a spin partner of one
-        3. a determinant that only the spin-string rule makes a candidate (a
-           recovered outcome or a product of halves)
-        4. the reference
+        - `0` for a returned outcome with the requested electron numbers
+        - `1` for a spin partner of such an outcome
+        - `3` for the reference
+        - `2` for a recovered outcome or a product of halves admitted by the spin-string rule
+        - `4` for an external determinant selected by the unrestricted frontier
 
-        `origins` keeps every reason.
+        `origins` gives the recorded bit flags, including 32 for the unrestricted frontier.
         """
         return self._arrays.membership
 
@@ -644,6 +651,7 @@ class QSCIResult(Result):
           `SpinStrings(halves="recovered")` that was not itself returned
         - 8, a product of kept alpha and beta halves with no other reason
         - 16, the reference determinant
+        - 32, an external determinant selected by the unrestricted frontier
 
         Several bits can be set, for example 17 for a returned reference. A
         reanalysis of the same counts adds no returned outcome.
@@ -654,10 +662,12 @@ class QSCIResult(Result):
     def origin_counts(self):
         """Number of determinants carrying each bit of `origins`, by name.
 
-        A determinant can count under several names.
+        A determinant can count under several names. The unrestricted frontier
+        also reports `hamiltonian_frontier`.
         """
         origins = self.origins
-        return {name: int(np.count_nonzero(origins & (1 << bit))) for bit, name in enumerate(ORIGINS)}
+        names = ORIGINS if self.plan.method.candidates == "unrestricted_frontier" else ORIGINS[:-1]
+        return {name: int(np.count_nonzero(origins & (1 << bit))) for bit, name in enumerate(names)}
 
     @property
     def returned_counts(self):
@@ -719,7 +729,8 @@ class QSCIResult(Result):
                          f"{_count(self.measured_space.rounds, 'round')}, residual "
                          f"{self._scalar_text(self.measured_space.residual)}, {stop.replace('_', ' ')}")
         if self.enrichment is not None:
-            lines.append(f"Spin-string enrichment from measured energy {self._scalar_text(self.enrichment.measured_energy)}"
+            rule = "Unrestricted frontier" if self.plan.method.candidates == "unrestricted_frontier" else "Spin-string"
+            lines.append(f"{rule} enrichment from measured energy {self._scalar_text(self.enrichment.measured_energy)}"
                          f" with {_count(self.enrichment.added, 'additional determinant')} "
                          f"(trial dimension {self.enrichment.trial_dimension}), "
                          f"residual {self._scalar_text(self.enrichment.residual)} on the expanded basis")
@@ -735,12 +746,14 @@ class QSCIResult(Result):
         """
         from nwqlib.core.planning import Plan
         self._validate_common_plan(plan, Plan)
+        if self.measured_space is not None and self.measured_space.assembly != plan.method.assembly:
+            raise ValueError("QSCI measured-space assembly differs from the Method")
         if tuple(step.cap for step in self.curve) != tuple(plan.method.caps):
             raise ValueError("QSCI curve differs from the Method's caps")
         nested = self.eigenvalue if self.measured_space is None else self.measured_space.core_energy
         if nested != self.curve[-1].energy:
             raise ValueError("QSCI energy differs from its last nested step")
-        hybrid = plan.method.solver == "measured_space" and plan.method._candidate_rule == "spin_strings"
+        hybrid = plan.method.solver == "measured_space" and plan.method._candidate_rule != "measured"
         if hybrid != (self.enrichment is not None):
             raise ValueError("QSCI enrichment record differs from the Plan's candidate and solver choices")
         if hybrid and (self.measured_space is None

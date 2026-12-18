@@ -135,7 +135,9 @@ class QSCI(Method):
         candidates: Default `"spin_strings"`, the products of eligible alpha
             and beta strings. Pass `SpinStrings(...)` to choose the half-string
             rule or `"measured"` to use only measured determinants, the
-            reference and any verified spin partners.
+            reference and any verified spin partners. With the measured-space
+            solver, `"unrestricted_frontier"` also considers coupled external
+            determinants whose spin strings were never observed.
         spin_partners: Default `"if_verified"`. Also take as a candidate the
             determinant with alpha and beta orbitals exchanged of each
             measured one, when the basis is restricted, `n_alpha == n_beta`
@@ -152,11 +154,17 @@ class QSCI(Method):
             it.
         solver: Default `"measured_space"`, which corrects the core vector over measured
             determinants, verified partners and the reference in at most
-            four rounds. With spin-string candidates, a final Ritz solve
-            combines that vector with at most `caps[-1]` coupled products
-            outside the measured space. Both choices require a final cap
-            of at most 512 and a known value of one hartree in the Problem's unit.
+            four rounds. With spin strings or the unrestricted frontier,
+            a final Ritz solve combines that vector with at most `caps[-1]`
+            coupled external determinants. Measured-space analysis requires
+            a known value of one hartree in the Problem's unit.
             Use `"nested"` for the projected energy at the last cap.
+        assembly: Construction of the off-diagonal measured-space Hamiltonian.
+            The default `"strings"` applies the ladder strings to each determinant.
+            Choose `"residue"` to group determinants by removing one or two
+            occupied modes. This requires at most 64 modes and creation-first
+            one- and two-body terms, with an optional scalar. The nested solver
+            skips this step. See [Measured-space assembly](../../algorithms/qsci.md#measured-space-assembly).
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the workspaces checked for the Hamiltonian action,
             projection, adaptive configuration interaction (ACI) selection
@@ -197,10 +205,11 @@ class QSCI(Method):
     optimize_orbitals: StrictBool | None = None
     combine_guided: StrictBool | None = None
     max_guided_shots: PositiveInt | None = None
-    candidates: Annotated[Literal["measured"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
+    candidates: Annotated[Literal["measured", "unrestricted_frontier"] | SpinStrings, BeforeValidator(_candidates)] = SpinStrings()
     spin_partners: Literal["if_verified", "on", "off"] = "if_verified"
     caps: tuple[_Cap, ...] = (32, 64, 128, 256, 512)
     solver: Literal["nested", "measured_space"] = "measured_space"
+    assembly: Literal["strings", "residue"] = Field(default="strings", exclude_if=lambda value: value == "strings")
     max_bytes: PositiveInt | None = None
     hartree_in_unit: Annotated[Real, Field(gt=0)] | None = None
     result_type: ClassVar[type] = QSCIResult
@@ -225,14 +234,13 @@ class QSCI(Method):
             raise ValueError("max_guided_shots applies only when combining automatic QSCI measurements")
         if not self.caps or any(b <= a for a, b in zip(self.caps, self.caps[1:])):
             raise ValueError("caps must be a nonempty strictly increasing sequence of positive integers")
-        if self.solver == "measured_space" and self.caps[-1] > 512:
-            raise ValueError('solver="measured_space" requires a last cap of at most 512. '
-                             'For a larger nested core, use solver="nested".')
+        if self.candidates == "unrestricted_frontier" and self.solver != "measured_space":
+            raise ValueError('candidates="unrestricted_frontier" requires solver="measured_space" for the final Ritz solve')
         return self
 
     @property
     def _candidate_rule(self):
-        return "measured" if self.candidates == "measured" else "spin_strings"
+        return "spin_strings" if isinstance(self.candidates, SpinStrings) else self.candidates
 
     @classmethod
     def from_preparations(cls, preparations, *, reference, **options: Any):
@@ -321,13 +329,18 @@ class QSCI(Method):
         from nwqlib.algorithms._eigen_support import eigen_error_model
 
         if type(problem) is not ActiveSpaceProblem or type(output) is not Eigenvalue:
-            raise ApplicabilityError("QSCI requires ActiveSpaceProblem and Eigenvalue")
+            raise ApplicabilityError("QSCI requires ActiveSpaceProblem and Eigenvalue. For a Pauli Eigenproblem, "
+                                     "use nwqlib.algorithms.qsci.pauli_qsci with computational-basis counts.")
         m = len(problem.alpha_modes)
         if len(problem.beta_modes) != m:
             raise ApplicabilityError(f"QSCI pairs alpha orbital k with beta orbital k in its determinant labels and "
                                      f"needs as many alpha as beta modes; this Problem has {m} alpha and "
                                      f"{len(problem.beta_modes)} beta modes")
         q = 2 * m
+        correction = self.solver == "measured_space"
+        if correction and self.assembly == "residue" and q > 64:
+            raise ApplicabilityError('assembly="residue" accepts at most 64 modes. Use assembly="strings" '
+                                     'for this Hamiltonian.')
         reference = _reference_label(problem, self.reference)
         hartree = _hartree(problem, self.hartree_in_unit)
         self._check_premises(problem, hartree)
@@ -353,11 +366,13 @@ class QSCI(Method):
                                      "method.analyze_counts(problem, acquisition=...)")
         elif shots is not None:
             raise ValueError("supplied counts carry their own shots; classical QSCI takes shots=None")
+        elif acquisition.orbital_basis != problem.orbital_basis:
+            raise ValueError(f"the counts were measured in orbital basis {acquisition.orbital_basis!r}, the Problem "
+                             f"is written in {problem.orbital_basis!r}")
         sector = comb(m, problem.n_alpha) * comb(m, problem.n_beta)
         distinct = len(acquisition) if acquisition is not None else sum(repetitions)
         eligible = _eligible_bound(self, problem, sector, distinct)
-        correction = self.solver == "measured_space"
-        hybrid = correction and self._candidate_rule == "spin_strings"
+        hybrid = correction and self._candidate_rule != "measured"
         core_bound = eligible
         if hybrid:
             core_bound = min(sector, (1 if self.spin_partners == "off" else 2) * distinct + 1)
@@ -368,6 +383,11 @@ class QSCI(Method):
         built = action_bytes(terms)
         check_memory(built, self.max_bytes, "the QSCI action of H")
         check_memory(reference_projection_bytes(terms), self.max_bytes, "the QSCI projection of the reference")
+        if correction and self.assembly == "residue":
+            from .kernels import _integral_form
+            if not _integral_form(terms):
+                raise ApplicabilityError('assembly="residue" requires normal-ordered one- and two-body '
+                                         'terms. Use assembly="strings" for this Hamiltonian.')
         canonical = admitted = None
         if acquisition is not None and correction:
             from .acquisition import canonical_counts
@@ -387,8 +407,8 @@ class QSCI(Method):
         workspace = max(built, stage_bytes(terms, dimension=largest, eligible=core_bound,
                                             populations=(problem.n_alpha, problem.n_beta),
                                             measured_space=correction, measured_labels=admitted,
-                                            max_bytes=self.max_bytes))
-        work = _string_applications(self.caps, core_bound, strings, correction)
+                                            max_bytes=self.max_bytes, assembly=self.assembly))
+        work = _string_applications(self.caps, core_bound, strings, correction and self.assembly == "strings")
         if hybrid:
             from .kernels import _complex, _integral_form, enrichment_bytes
             added = min(self.caps[-1], eligible - 1)
@@ -419,9 +439,9 @@ class QSCI(Method):
         labels = tuple(f"energy_{cap}" for cap in self.caps) + ("energy", "dimension")
         law = ResourceLaw(metric="classical_work", basis="selected_logical", value=work, interpretation="upper_bound",
                           evidence=Evidence(kind="proved_relation", source=METHOD), assumptions=(
-                              "unit: one string of H applied to one determinant in a projection, frontier or "
-                              "measured-space connection pass; diagonal evaluations, candidate construction, "
-                              "dense eigensolves, sparse products and other CPU time are not counted",))
+                              "One unit applies one string of H to one determinant in a projection, frontier or "
+                              "measured-space connection pass. Residue assembly, diagonal evaluations, candidate "
+                              "construction, dense eigensolves, sparse products and other CPU time are not counted.",))
         construction, experiments = host_construction(
             METHOD, (problem.H.reference, acquisition.reference), labels, work=work,
             description="QSCI selection and projected diagonalization of supplied occupation counts",
@@ -450,8 +470,9 @@ class QSCI(Method):
                 raise ApplicabilityError(f'spin_partners="on" cannot be honored: {record["reason"]}.{hint} Use '
                                          '"if_verified" or "off"')
         if self.solver == "measured_space" and hartree is None:
-            raise ApplicabilityError('solver="measured_space" stops at a residual of 1e-4 hartree; give '
-                                     'hartree_in_unit or a Problem unit of hartree, or choose solver="nested" for nested selection')
+            raise ApplicabilityError('solver="measured_space" uses a residual cutoff of 1e-4 hartree. '
+                                     'Set QSCI(hartree_in_unit=...) to the value of one hartree in the '
+                                     'energy unit of the Hamiltonian.')
         if self._candidate_rule == "spin_strings" and self.candidates.prior is not None:
             alpha, beta = self.candidates.prior
             if len(alpha) != len(problem.alpha_modes) or len(beta) != len(problem.beta_modes):
@@ -492,15 +513,13 @@ class QSCI(Method):
             ApplicabilityError, ResourceLimitError: As for `plan`.
         """
         from nwqlib.core.planning import RandomStreams
+        from nwqlib.problems.records import Eigenvalue
         from nwqlib.scientist import solve
         from .acquisition import OccupationCounts
 
         if not isinstance(acquisition, OccupationCounts):
             raise TypeError("acquisition must be OccupationCounts")
-        if acquisition.orbital_basis != problem.orbital_basis:
-            raise ValueError(f"the counts were measured in orbital basis {acquisition.orbital_basis!r}, the Problem "
-                             f"is written in {problem.orbital_basis!r}")
-        output = problem.default_output() if output is None else output
+        output = Eigenvalue() if output is None else output
         streams = RandomStreams(seed)
         selected = self.plan(problem, output=output, execution="classical", shots=None, rng=streams,
                              acquisition=acquisition)
@@ -616,9 +635,12 @@ def _eligible_bound(method, problem, sector, distinct):
     `spin_partners="off"`. Spin-string candidates are products of alpha and
     beta strings; each spin keeps at most one half per distinct outcome and
     the reference half, `d + 1`, and joining the two sets for spin partners
-    at most doubles that. E never exceeds the sector.
+    at most doubles that. The unrestricted frontier admits the full sector
+    before the coupling test. E never exceeds the sector.
     """
     partners = 1 if method.spin_partners == "off" else 2
+    if method._candidate_rule == "unrestricted_frontier":
+        return sector
     if method._candidate_rule == "measured":
         return min(sector, partners * distinct + 1)
     m = len(problem.alpha_modes)
@@ -634,9 +656,9 @@ def _string_applications(caps, eligible, strings, measured_space):
     applies K strings to the reference; at a cap above one, the frontier
     pass applies them to at most u_(i-1) determinants and the projection
     to at most u_i. A cap of one adds nothing, and an exhausted frontier
-    only removes passes. The measured-space correction applies them once
+    only removes passes. The strings assembly applies them once
     to each of its at most E admitted determinants. Diagonal evaluations,
-    candidate construction, eigensolves and sparse products are other work.
+    residue assembly, candidate construction, eigensolves and sparse products are other work.
     """
     sizes = [1] + [min(cap, eligible) for cap in caps]
     sources = 1 + sum(sizes[i] + sizes[i + 1] for i, cap in enumerate(caps) if cap > 1)
@@ -949,17 +971,17 @@ def reduce(plan, acquisition, *, canonical=None):
                                 beta_modes=problem.beta_modes, max_bytes=method.max_bytes)
         plan._native["action"] = action
     rule = method._candidate_rule
-    options = {} if rule == "measured" else dict(
+    options = dict(
         half_source=method.candidates.halves,
         prior=None if method.candidates.prior is None else tuple(np.asarray(p, dtype=np.float64)
                                                                 for p in method.candidates.prior),
-        recovery_seed=method.candidates.seed)
+        recovery_seed=method.candidates.seed) if rule == "spin_strings" else {}
     r = reduce_counts(
         action, canonical.labels, canonical.weights, n_alpha=problem.n_alpha, n_beta=problem.n_beta,
         reference=rec.reference, candidates=rule, spin_partners=method.spin_partners,
         spin_orbitals=problem.spin_orbitals, exchange_skew=problem._exchange_skew, caps=method.caps,
         solver=method.solver, hartree=rec.hartree, exact_hermitian=problem._hermitian_skew == 0,
-        max_bytes=method.max_bytes, **options)
+        max_bytes=method.max_bytes, assembly=method.assembly, **options)
     words = (rec.num_modes + 63) // 64
 
     def phased(labels, vector):
@@ -988,7 +1010,7 @@ def reduce(plan, acquisition, *, canonical=None):
     if r.measured_space is not None:
         space = r.measured_space
         fields["measured_space"] = dict(
-            admitted=len(r.admitted), directions=int(space["directions"]), support=int(space["support"]),
+            admitted=len(r.admitted), assembly=space["assembly"], directions=int(space["directions"]), support=int(space["support"]),
             rounds=int(space["rounds"]), residual=float(space["residual"]), core_stop_reason=r.core_stop_reason,
             core_energy=float(r.core_energy), core_dimension=len(r.core_selected))
         core = (_ints_to_words(_as_ints(r.core_selected), words), phased(r.core_selected, r.core_coefficients))

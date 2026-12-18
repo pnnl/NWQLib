@@ -1,6 +1,15 @@
 # Release notes
 
-## v1.0.6 (unreleased)
+## v1.0.6.post1
+
+- QSCI now accepts a final cap above 512 with [`solver="measured_space"`](algorithms/qsci.md#frontier-enrichment). The default remains 512. To reopen a Result with a larger measured-space cap, use a version that supports that cap.
+- QSCI can [extend the measured state](algorithms/qsci.md#frontier-enrichment) with coupled determinants outside the observed spin strings. Set `candidates="unrestricted_frontier"` to use this rule. The default still uses products of spin strings.
+- For [measured-space assembly](algorithms/qsci.md#measured-space-assembly), `assembly="residue"` groups determinants by shared occupations. The default is `"strings"`.
+- For [nested selection](algorithms/qsci.md#selection), scripts that check `stop_reason` or `core_stop_reason` should handle `"schedule_completed"`. It means the final round added determinants but left the dimension below the last cap. In v1.0.6 this case gave `"caps_reached"`.
+- `ingest_pauli` and `pauli_table` accept NumPy string labels directly from arrays.
+- [`pauli_qsci`](algorithms/qsci.md#pauli-hamiltonian) computes a projected energy from a Pauli Hamiltonian and computational-basis bitstrings. With counts, it includes the entire sampled subspace up to the last cap (512 by default) and uses nested ACI for larger samples.
+
+## v1.0.6
 
 To upgrade from v1.0.5, v1.0.5.post2 or v1.0.5.post3:
 
@@ -163,7 +172,7 @@ The refusal of a Result without its Plan or data names the Results to reanalyze 
 - Saved Plans, Runs and Results use `qsci/5` for QSCI and `lchs/13` for LCHS. Open earlier QSCI formats (`qsci/2`, `qsci/3` and `qsci/4`) and `lchs/12` with the build that wrote them. For QSCI, measured bitstrings, counts, the measured-basis Hamiltonian and the bit-to-orbital mapping can also be supplied to the [current analysis](algorithms/qsci.md#analyze-counts-measured-elsewhere). LCHS reports the required archive version before loading its nested product-formula settings.
 - Both signed transport entry points require a finite positive `error_budget` when given and an integer `degree` when specified. Omit the budget in `signed_transport_bound` to compute the enclosure without a pass/fail decision.
 
-## v1.0.5.post1 (unreleased)
+## v1.0.5.post1
 
 In v1.0.5, `select_trotter_step_count` and the product-formula routes of LCHS supported orders 1 and 2. Both now also use the fourth-order and higher even-order recursive Suzuki formulas on Pauli Hamiltonians. Pass the desired `order` and an operator-norm error budget, then use the returned selection with `build_trotter_evolution_circuit`, or set `order` on `Trotter` or `TrotterErrorBudgeted` in LCHS. The [Trotterization guide](api/subroutines/trotterization.md) explains how the bound is chosen.
 

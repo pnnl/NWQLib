@@ -2,11 +2,24 @@
 
 <a id="quantum-selected-configuration-interaction"></a>QSCI (quantum-selected configuration interaction) estimates the lowest energy of a fermionic Hamiltonian $H$ with fixed numbers of alpha and beta electrons. To compute the energy from molecular integrals, supply an `ActiveSpaceProblem`, a paired reference determinant and a total shot budget. You can also supply your own preparations or analyze existing occupation counts.
 
-QSCI uses occupation measurements to select a determinant basis for a classical energy calculation ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). NWQLib selects a core by the two-state energy gain of adaptive configuration interaction (ACI) ([Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5). By default it corrects the state over the measured determinant space and then tests additional products of alpha and beta occupation strings. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares both candidate rules with exact diagonalization.
+QSCI uses occupation measurements to select a determinant basis for a classical energy calculation ([Kanno et al. (2023)](https://arxiv.org/abs/2302.11320v1), Sec. II.B). NWQLib selects a core by the two-state energy gain of adaptive configuration interaction (ACI) ([Schriber and Evangelista (2016)](https://arxiv.org/abs/1603.08063v1), Eqs. 4–5). By default it corrects the state over the measured determinant space and then tests additional products of alpha and beta occupation strings. The notebook [`examples/qsci_active_space_intro.ipynb`](https://github.com/pnnl/NWQLib/blob/main/examples/qsci_active_space_intro.ipynb) applies QSCI to a six-site Hubbard chain on the Aer simulator and compares the measured and spin-string rules with exact diagonalization.
 
 For an exactly Hermitian $H$, the energy is a variational upper bound on the lowest eigenvalue of $H$ in the requested electron sector, in exact arithmetic, for the determinants that were selected. The nested eigensolver reads the lower triangle of the projected matrix, in the order of the determinant labels. For a [Problem](../glossary.md#problem) accepted with a positive `hermitian_tol` ([Write the Problem](#write-the-problem)), the bound therefore holds for the Hermitian operator that this triangle defines. The [measured-space correction](#measured-space-correction) uses the Hermitian part of its restriction to the search space it builds.
 
 The counts decide which determinants are selected, so the shots give no confidence interval for the ground energy. QSCI does not bound the correlation energy that the selected determinants miss.
+
+## Choose how to go from counts to energy {#analysis-paths}
+
+Use `solver` and `candidates` to compare four analyses of the same occupation counts. The measured set $M$ contains the reference and the measured determinants in the requested electron sector. When the spin-partner check passes and the option is enabled, the set also includes the determinants obtained by exchanging the two spins.
+
+| Path and `QSCI` options | From counts to energy |
+| --- | --- |
+| ① Nested ACI · `solver="nested"` | Starting from the reference, select determinants and perform a Ritz solve at each cap. Return the last energy. Choose `candidates="measured"` to draw the core from measured determinants and their verified partners, or `"spin_strings"` to allow products of spin strings. |
+| ② Measured-only Davidson · `solver="measured_space", candidates="measured"` | Select a core in the measured set $M$, which includes the reference and any verified spin partners. Correct the core state over $M$ with Davidson and return its energy. |
+| ③ Davidson + spin-product frontier (default) · `solver="measured_space", candidates="spin_strings"` | Perform the correction in ②. For the final Ritz solve, rank coupled determinants outside $M$ whose alpha and beta strings both belong to the chosen half-sets. |
+| ④ Davidson + unrestricted frontier · `solver="measured_space", candidates="unrestricted_frontier"` | Perform the same correction. Rank every determinant outside $M$ in the requested electron sector with nonzero coupling to the core state, then perform the same final Ritz solve. |
+
+For existing counts, call [`method.analyze_counts(measurement_problem, acquisition=counts)`](#frontier-enrichment) with the Hamiltonian in the measurement orbitals. The [trial spaces](#measured-space-correction) below show which coefficients are varied at each level.
 
 ## Ground energy from a Hamiltonian {#guided-ground-state}
 
@@ -54,7 +67,7 @@ By default, QSCI adds the allocations of identical gate sequences and requests o
 
 Combining independent shots from the same distribution preserves the distribution of the pooled counts. Each setting has its own seed, so the actual simulator samples can change with the grouping. On a device, conditions can change between submissions. Set `max_guided_shots` to cap the combined requests. For each gate sequence, QSCI fills requests up to that limit and uses one more for any remainder. For example, 384 and 128 shots with a limit of 128 give four requests of 128 shots each. A split allocation contributes to two entries of `settings`. The limit must fit the largest original allocation so that combining never increases the number of settings. Set `combine_guided=False` instead when you need an independent measurement of each original allocation. `QSCI.from_preparations` always measures each entry separately.
 
-The measured determinants in the requested electron sector, their spin partners when the Hamiltonian passes the [exchange check](#candidate-rules-and-spin-partners), and the reference enter the [measured-space correction](#measured-space-correction). The core has at most 512 determinants. The corrected state can have support on every determinant in the measured space.
+The measured determinants in the requested electron sector, their spin partners when the Hamiltonian passes the [exchange check](#candidate-rules-and-spin-partners), and the reference enter the [measured-space correction](#measured-space-correction). The last entry in `caps` limits the core to 512 determinants by default. The corrected state can have support on every determinant in the measured space.
 
 By default, QSCI uses the Hamiltonian to select up to 512 additional determinants from the spin strings allowed by the [candidate rule](#candidate-rules-and-spin-partners). A [final Ritz solve](#frontier-enrichment) combines them with the corrected state. Its energy is `result.eigenvalue`, and the energy before this step is `result.enrichment.measured_energy`. Pass `candidates="measured"` to stop after the measured-space correction.
 
@@ -139,8 +152,9 @@ It first corrects the state over the measured determinants 5 and 10. They do not
 | 4 | An outcome corrected by configuration recovery |
 | 8 | A product of measured halves with no other reason |
 | 16 | The reference |
+| 32 | An external determinant selected by the unrestricted frontier |
 
-Flags 2 and 4 mark only determinants that were not measured themselves. Label 5 was measured and is the reference, $1+16=17$, and labels 6 and 9 are products of halves. `membership` keeps one reason per determinant, the first that applies in the order `("measured", "spin_partner", "spin_string_rule", "reference")`, as an index into that tuple.
+Flags 2 and 4 mark only determinants that were not measured themselves. Label 5 was measured and is the reference, $1+16=17$, and labels 6 and 9 are products of halves. `membership` gives one reason per determinant as an index into `("measured", "spin_partner", "spin_string_rule", "reference", "hamiltonian_frontier")`. Index 4 marks a determinant added outside $M$ by path ④.
 
 The comparison holds the counts fixed, so it shows what each rule does with the same data. It says nothing about which rule a given preparation favors.
 
@@ -201,6 +215,35 @@ Planning checked the Hamiltonian action and the reference projection. Further wo
 `h2_problem.orbital_basis` names the formula, basis, active space and an identifier computed from the exact bits of the geometry, the atomic-orbital order and the molecular-orbital coefficients, which together fix the orbitals. Another geometry therefore gets another name, and `analyze_counts` refuses counts measured at another geometry. A new build of the same geometry can also get another name, because the eigensolver can return another rotation of degenerate orbitals, and another version of PySCF, NumPy or LAPACK, another solver or another computer can change the last bits of the coefficients. To reanalyze counts, pass the measurement Problem saved with them, `plan.reconstruction.measurement_problem` of the saved Result or Run, instead of a Problem built again. This holds after moving to another computer or updating software, and for counts measured in orbitals that QSCI optimized, whose name in that Problem comes from the bits of the applied rotation.
 
 The same data gives `data.eigenproblem()` and `data.reference_state()` for [ADAPT, Lanczos and QFD](gcim.md#chemistry-inputs-and-reference-energies). The two Problems differ in their operators and their targets. `eigenproblem()` holds the Jordan–Wigner Pauli Hamiltonian, from which coefficient cutoffs can remove small terms that $H$ keeps, and its lowest eigenvalue is taken over all electron numbers. QSCI targets the lowest energy of $H$ with `n_alpha` alpha and `n_beta` beta electrons. For one operator the sector minimum lies at or above the minimum over all electron numbers, but the two operators can differ, so these two values need not be ordered. For an exactly Hermitian $H$ in exact arithmetic, a QSCI energy is an upper bound on the sector minimum of $H$ and equals it only when the trial space of the final solve contains a ground state of the sector. With the default enrichment that space can be smaller than the span of the returned determinants, as the [two-site example](#measure-a-state-and-select-determinants) shows.
+
+## Analyze bitstrings for a Pauli Hamiltonian {#pauli-hamiltonian}
+
+For a spin Hamiltonian supplied as a sum of Pauli words, a computational-basis bit labels a spin and its value can change under the Hamiltonian. Pass computational-basis counts to `pauli_qsci` to include observed configurations of every Hamming weight. The rightmost character of a Pauli word or a bitstring in a counts mapping corresponds to qubit 0. For `OccupationCounts`, the rightmost bit is classical bit 0, and `stratum.modes[k]` identifies the qubit measured into classical bit `k`.
+
+```python
+from nwqlib import Eigenproblem
+from nwqlib.algorithms.qsci import pauli_qsci
+from nwqlib.operators import ingest_pauli
+
+h = ingest_pauli([("ZI", 0.3), ("XX", 0.5)], num_qubits=2)
+spin_problem = Eigenproblem(A=h)
+spin_result = pauli_qsci(spin_problem, reference=0, counts={"00": 60, "11": 40})
+print(round(spin_result.energy, 6))  # -0.583095
+```
+
+The reference and the measured bitstrings span the two states $|00\rangle$ and $|11\rangle$. The diagonal energies are $0.3$ and $-0.3$, and $XX$ couples the states with amplitude $0.5$. The lower eigenvalue is $-\sqrt{0.3^2+0.5^2}$.
+
+With `counts`, [`pauli_qsci`](../api/algorithms/qsci.md#nwqlib.algorithms.qsci.pauli.pauli_qsci) forms the sampled subspace from all bitstrings with positive counts, the reference and any `initial` configurations. Each distinct bitstring contributes one basis state. If the dimension fits the last cap (512 by default), a single diagonalization includes them all. For example, $ZZ$ gives energies $+1$ and $-1$ on $|00\rangle$ and $|01\rangle$. Even though $ZZ$ does not couple the two states, observing both gives energy $-1$ with reference `"00"`.
+
+If the dimension exceeds the last cap, nested ACI starts from the reference and `initial` configurations and ranks measured configurations with nonzero residual by their [two-state energy gain](#selection). This can leave out disconnected states, so adding a bitstring that takes the sample over the cap can raise the reported energy. Pass `caps=None` to include the entire sample at any size. With finite caps and no `counts`, ACI can add any connected configuration.
+
+Print `spin_result` to see the energy in the Hamiltonian's unit, the solver and the dimension. With counts, `observed_used=1/512` means that the basis contains one of 512 distinct observed bitstrings. An unobserved reference or initial configuration contributes to the dimension only. Read the sorted basis indices from `spin_result.states` and their coefficients from `spin_result.vector`.
+
+A single solve gives `stop_reason="sampled_subspace"` and one row in `spin_result.curve`. For more than two configurations, a diagonal Hamiltonian needs only a scan for the smallest diagonal entry. A coupled sparse projection uses an iterative solve. Subtracting the largest diagonal entry makes the lowest eigenvalue negative because the lower eigenvalue of any coupled pair lies below its larger diagonal entry. The solver then divides by a power of two that puts the largest absolute real or imaginary component in $[1,2)$. Both operations preserve the eigenvectors. Rescaling keeps the convergence test useful even for small values in joules. The Rayleigh quotient and residual use the original projected Hamiltonian in the input unit.
+
+Nested ACI gives one row per cap and uses dense matrices whose storage grows quadratically with the selected dimension. Pauli words that flip the same bits contribute to the same matrix element. For three or more contributions the solver uses `math.fsum` on each component to reduce cancellation error before testing for a zero coupling.
+
+If the initial projection is diagonal and several starting configurations share the minimum energy, any normalized combination of them is a lowest Ritz vector. A particular combination can have zero coupling to a bitstring $x$ even when each configuration couples to it. For the first selection, `pauli_qsci` therefore uses the largest coupling magnitude over those combinations. For the set $D$ of tied configurations, this is $\sqrt{\sum_{j\in D}|H_{xj}|^2}$ by the Cauchy–Schwarz inequality. If the basis stays unchanged, the result gives the normalized equal superposition on $D$. After the first expansion, selection uses the current Ritz vector.
 
 ## Write the Problem {#write-the-problem}
 
@@ -355,13 +398,15 @@ Let $S$ be the selected determinants and $c$ the normalized lowest eigenvector o
 g_x=\frac{\sqrt{\Delta_x^2+4\lvert r_x\rvert^2}-\Delta_x}{2},
 ```
 
-computed in a form without cancellation for $\Delta_x\ge0$. Candidates with $r_x=0$ are dropped. Each step adds the candidates of largest $g_x$, ties broken by the smaller label, until the next cap, diagonalizes again and records the energy. When no candidate couples to the selected determinants, the remaining caps keep the dimension and energy reached, and no uncoupled determinant is added to fill them.
+computed in a form without cancellation for $\Delta_x\ge0$. Candidates with $r_x=0$ are dropped. Each cap allows one round of additions. The solver takes the largest gains that fit, breaking ties by smaller label, then diagonalizes again and records the energy.
+
+The nested solver reports `caps_reached` if the dimension reaches the final cap. It reports `schedule_completed` if the last round added determinants but left room under that cap. Another round can then find new candidates. If every eligible outside residual vanishes, the solver reports `frontier_exhausted` and repeats the dimension and energy for the remaining caps. This test concerns the current Ritz vector and does not establish that the selected space contains the ground state.
 
 A uniform shift of $H$ shifts $E$ and every $H_{xx}$ alike, so the selection does not change. Each $g_x$ is the gain of one candidate alone, and the gains of a step do not add up to its energy change.
 
 ### Candidate rules and spin partners
 
-With `solver="nested"`, `candidates` sets which determinants the nested selection can add to the reference. With the default `solver="measured_space"`, the core and its first correction always use the measured rule. Choosing spin strings for this solver also requests one [enrichment step](#frontier-enrichment) outside the measured space.
+With `solver="nested"`, `candidates` sets which determinants the nested selection can add to the reference. With `solver="measured_space"`, the core and its first correction always use the measured rule. Paths ③ and ④ then [extend the corrected state](#frontier-enrichment) outside the measured space.
 
 | Option | Candidates |
 | --- | --- |
@@ -369,6 +414,7 @@ With `solver="nested"`, `candidates` sets which determinants the nested selectio
 | `SpinStrings(halves="individual")`, or `"spin_strings"`, the default | Every product of an alpha half with `n_alpha` electrons and a beta half with `n_beta` electrons from any measured outcome, including outcomes whose other half has the wrong number |
 | `SpinStrings(halves="joint")` | Products of the halves of outcomes in which both halves have the right numbers |
 | `SpinStrings(halves="recovered", prior=(alpha, beta), seed=...)` | Products of the halves after one pass of configuration recovery has corrected the electron number of each wrong half |
+| `"unrestricted_frontier"` (path ④) | All determinants in the requested electron sector are eligible. Only external determinants with nonzero coupling to the core state enter the final ranking. |
 
 The spin-string rule adds the reference halves to the respective alpha and beta sets. When spin partners are included, both sets become their union. The solver tests a proposed determinant by looking up each half in its set. `result.pools.eligible` counts all such products by multiplying the two set sizes. With `candidates="measured"` it counts the distinct measured candidates, including the reference and any added partners.
 
@@ -384,7 +430,15 @@ Partners change only which determinants are candidates. The energy comes from th
 
 ### Measured-space correction
 
-`solver="measured_space"` continues from the vector of the last cap, at most 512 determinants, within the set $M$ of all candidates of the `"measured"` rule. Let $v$ be the current vector and $E$ its energy. For exactly Hermitian $H$, each round computes the residual $r=(P_MHP_M-E)v$ on every candidate, where $P_M$ projects onto $M$. The residual is orthogonal to the earlier search directions, but after the first round it need not vanish on the determinants where $v$ is nonzero. Each entry becomes an update
+Let $C$ be the final nested ACI core. In paths ②–④, $C$ lies in $M$. The paths differ in the space used for the returned energy.
+
+| Level | Where is the final energy computed? |
+| --- | --- |
+| ① | Diagonalize $H$ on the span of the individual determinants in $C$. |
+| ② | Starting from the core state, Davidson builds search directions supported on $M$. Return the energy of the corrected state $\psi_M$ in that search space. |
+| ③ and ④ | Use $\psi_M$ as **one** basis vector and add individual determinants outside $M$ for a final Ritz solve. Path ③ restricts the ranking by spin-string membership. Path ④ uses the same ranking over the unrestricted frontier. |
+
+`solver="measured_space"` starts from the final core vector and searches within the set $M$ of all candidates of the `"measured"` rule. Let $v$ be the current vector and $E$ its energy. For exactly Hermitian $H$, each round computes the residual $r=(P_MHP_M-E)v$ on every candidate, where $P_M$ projects onto $M$. The residual is orthogonal to the earlier search directions, but after the first round it need not vanish on the determinants where $v$ is nonzero. Each entry becomes an update
 
 ```math
 u_x=\frac{-2r_x}{\Delta_x+\operatorname{sgn}(\Delta_x)\sqrt{\Delta_x^2+4\lvert r_x\rvert^2}},\qquad \Delta_x=H_{xx}-E,\quad \operatorname{sgn}(0)=1,
@@ -412,7 +466,17 @@ With `candidates="measured"`, the [Result](../glossary.md#result) holds the corr
 - `result.measured_space.core_energy`, `core_dimension` and `core_stop_reason` hold the energy, dimension and stop of the nested core.
 - `result.measured_space` also gives the rounds and the residual of the correction.
 
-### Enrich the corrected state with spin strings {#frontier-enrichment}
+### Measured-space assembly {#measured-space-assembly}
+
+`assembly` chooses how `solver="measured_space"` constructs the off-diagonal entries of $P_M H P_M$. Both choices use the same determinants $M$, diagonal, Davidson updates and frontier rule. They give the same matrix in exact arithmetic. Summing terms in a different order can change floating-point results.
+
+The optional `assembly="residue"` accepts up to 64 modes and a Hamiltonian written as a sum of scalar, one-body and two-body terms with the creation operators first. Removing the differing occupied orbital from each parent determinant of a single substitution gives the same bitstring, called a residue. For a double substitution, removing both differing orbitals gives a shared residue. QSCI sorts the residues, finds pairs of parents that share one, and evaluates each distinct single or double substitution using the Slater–Condon rules. Davidson reuses the resulting sparse matrix in each round. [Tubman et al., Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
+
+The default `assembly="strings"` also works for wider labels and other supported ladder-string orderings. QSCI applies the Hamiltonian strings to each determinant in $M$, keeps targets in $M$, and sums the contributions to each matrix element. This can also be faster for sparse Hamiltonians. For example, a Hubbard Hamiltonian with local hopping connects only a few of the single and double substitutions that share residues in a large measured space. String assembly visits only the hoppings and on-site terms present in the Hamiltonian. The [two-site Hubbard model](#measure-a-state-and-select-determinants) writes the on-site interaction as a product of number operators and uses this option.
+
+Read the choice from `plan.method.assembly` and, after correction, from `result.measured_space.assembly`. The nested solver stops at the core and skips measured-space assembly.
+
+### Enrich the corrected state with external determinants {#frontier-enrichment}
 
 The default `solver="measured_space", candidates="spin_strings"` extends the normalized measured-space state $|\psi_M\rangle$ at energy $E_M$. For an existing measurement, pass `result.acquisition` and the Hamiltonian in its measurement orbitals to `analyze_counts` to obtain both energies.
 
@@ -423,7 +487,11 @@ print(enriched.enrichment.measured_energy, enriched.eigenvalue)
 print(enriched.enrichment.added, enriched.enrichment.residual)
 ```
 
-The starting set $M$ contains the jointly valid measured determinants, their verified spin partners when requested, and the reference. Let $C\subseteq M$ be the nested core, with coefficients $c_j$ and core energy $E_C$. For each determinant $t$ outside $M$ coupled to $C$, first require that its alpha and beta strings belong to the chosen half-sets. Rank the surviving nonzero couplings by the [two-state gain](#selection) with $r_t=\sum_{j\in C}H_{tj}c_j$ and $\Delta_t=H_{tt}-E_C$. Take the largest gains up to the last requested cap, at most 512, breaking ties by increasing determinant label. Call the resulting set $T$. A cut can select one member of a spin-exchanged pair. Each added determinant has zero joint measurement count.
+To raise the core limit with the same counts, pass `caps=(32, 64, 128, 256, 512, 1024)` to `QSCI` in this example. The last cap allows up to 1024 determinants in the core and up to 1024 external determinants in the final Ritz solve. Read the actual sizes from `enriched.measured_space.core_dimension` and `enriched.enrichment.added`. Each dense matrix requires [memory](#cost-accuracy-and-limits) proportional to the square of its dimension.
+
+For fewer [selection steps](#selection) with the same limits, use `caps=(128, 1024)`. The first step selects only determinants coupled to the reference. The second step ranks the remaining coupled determinants by their two-state energy gain relative to the updated core state. With `caps=(1024,)`, only the first step runs, so the core can fall short of 1024 even when more determinants are available in the measured space. Changing the schedule can change both the corrected state and the ranking of external determinants, so the final energy need not decrease.
+
+Let $c_j$ and $E_C$ be the coefficients and energy of the nested core. Both paths consider determinants $t$ outside $M$ with nonzero coupling $r_t=\sum_{j\in C}H_{tj}c_j$. The default spin-product rule requires both spin strings of $t$ to belong to the chosen half-sets. With `candidates="unrestricted_frontier"`, a determinant in the electron sector can enter even when a spin string never appeared in the counts. This can increase the work and memory needed to rank candidates. Both paths rank by the [two-state gain](#selection) with $\Delta_t=H_{tt}-E_C$. Take the largest gains up to the last requested cap, breaking ties by increasing determinant label. Call the resulting set $T$. A cut can select one member of a spin-exchanged pair. Each added determinant has zero joint measurement count.
 
 The final trial space is spanned by $|\psi_M\rangle$ and one independent direction $|t\rangle$ for each $t\in T$. The cross couplings $h_t=\langle t|H|\psi_M\rangle$ use the entire measured-space vector. The matrix $H_{TT}$ includes couplings between different added determinants. For Hermitian $H$ the projected matrix in this orthonormal basis is
 
@@ -476,7 +544,7 @@ Each distinct outcome is corrected with one draw and keeps all of its counts. Co
 | `returned_counts` | For each determinant, how often it was measured |
 | `string_applications` | Strings of $H$ that the analysis applied to determinants ([Cost, accuracy and limits](#cost-accuracy-and-limits)) |
 | `measured_space` | The correction on the measured set, otherwise `None` |
-| `enrichment` | For spin strings with `solver="measured_space"`, the measured energy and stop reason, number of added determinants, and final residual on their union with the measured set. Otherwise `None` |
+| `enrichment` | For paths ③ and ④, the measured energy and stop reason, number of added determinants, and final residual on their union with the measured set. Otherwise `None` |
 | `core_determinants` | The determinants of the nested core of `solver="measured_space"`, otherwise `None` |
 | `core_coefficients` | The coefficients of the nested core of `solver="measured_space"`, otherwise `None` |
 | `acquisition` | The analyzed counts as `OccupationCounts`, with each setting's bit map and record of origin |
@@ -487,7 +555,7 @@ For both the final vector and its nested core, determinant labels give occupatio
 
 ### Memory checks and forecast
 
-The analysis applies the ladder strings of the Hamiltonian directly to determinants. It checks spin-string membership from the two half-sets. Planning the classical analysis requires no sector matrix. Constructing Hamiltonian-guided preparations also computes the reference couplings and, when optimizing orbitals, rotates the integral tensors.
+Nested selection and frontier enrichment apply the ladder strings of the Hamiltonian directly to determinants. QSCI checks spin-string membership from the two half-sets. Planning the classical analysis requires no sector matrix. Constructing Hamiltonian-guided preparations also computes the reference couplings and, when optimizing orbitals, rotates the integral tensors.
 
 Before any shot, planning checks the two allocations that every analysis makes against `max_bytes`, which defaults to the physical memory of the computer. These allocations are the action of $H$ on determinants and the projection of the reference determinant. Planning refuses the Plan if either exceeds `max_bytes`. The counts decide how many candidates and determinants the analysis reaches, so the Plan records in `plan.reconstruction` a forecast of the largest sizes the counts allow:
 
@@ -502,9 +570,11 @@ The analysis checks the Hamiltonian, projection, ACI selection and measured-spac
 
 For a one- and two-body Hamiltonian in integral form, a core determinant can reach at most $d$ other determinants in the spin sector, where $d$ counts the allowed single and double substitutions. A core of size $c$ can therefore nominate at most $cd$ distinct determinants in the enrichment search. Several Hamiltonian terms can contribute to the same target. [Slater–Condon rules, Eqs. 3–4](https://arxiv.org/pdf/1311.6244v1#page=1)
 
-With supplied counts, the measured set includes the distinct outcomes of the requested sector, the reference and any verified spin partners. Let $N$ be the electron number and $E_1,E_2$ the numbers of unordered pairs in this set differing by one and two substitutions. A directed single substitution receives at most one one-body term and $N-1$ occupied-spectator terms. A double receives at most one canonical two-body term. The sparse matrix construction therefore stores at most $2(NE_1+E_2)$ off-diagonal contributions before summing terms for the same matrix element.
+With supplied counts, the measured set includes the distinct outcomes of the requested sector, the reference and any verified spin partners. Let $N$ be the electron number and $E_1,E_2$ the numbers of unordered pairs in this set differing by one and two substitutions. A directed single substitution receives at most one one-body term and $N-1$ occupied-spectator terms. A double receives at most one canonical two-body term. The strings construction therefore stores at most $2(NE_1+E_2)$ off-diagonal contributions before summing terms for the same matrix element.
 
-To count these contributions, delete one or two occupied bits from each determinant. Among the resulting bitstrings, count pairs with equal values, once for each unordered pair of occurrences. One deletion gives $A=E_1$. Two deletions give $B=(N-1)E_1+E_2$, because a singly substituted pair has $N-1$ shared occupied orbitals that can supply the second deletion. This gives the bound $2(A+B)$. Counting uses $|M|[N+\binom{N}{2}]$ bitstrings for a measured set $M$. Planning counts residues on labels of up to 64 bits when the estimated sorting work fits one pass over the Hamiltonian strings and the temporary arrays fit within both one connection tile and the workspace for measured-space vectors. An explicit `max_bytes` also limits these temporary arrays. Outside these conditions the Plan uses the sector connectivity bound. The memory forecast covers the workspaces checked during reduction. [Tubman et al., residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
+Residue assembly sums the spectator terms before storing a single substitution, so it stores at most $2(E_1+E_2)$ directed entries. Its workspace also includes the sorted residue arrays, the integral tables and a block of determinant pairs.
+
+To bound the contributions, delete one or two occupied bits from each determinant. Among the resulting bitstrings, count pairs with equal values, once for each unordered pair of occurrences. One deletion gives $A=E_1$. Two deletions give $B=(N-1)E_1+E_2$, because a singly substituted pair has $N-1$ shared occupied orbitals that can supply the second deletion. The strings construction can store up to $2(A+B)$ contributions. Subtracting the $(N-1)A$ repeated matches gives at most $2[A+B-(N-1)A]$ distinct directed entries for residue assembly. Counting uses $|M|[N+\binom{N}{2}]$ bitstrings for a measured set $M$. Planning counts residues on labels of up to 64 bits when the estimated sorting work fits one pass over the Hamiltonian strings and the temporary arrays fit within both one connection tile and the workspace for measured-space vectors. An explicit `max_bytes` also limits these temporary arrays. Outside these conditions the Plan uses the sector connectivity bound. The memory forecast covers the workspaces checked during reduction. [Tubman et al., residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8)
 
 The measured two-site example allows for all four determinants of the sector, and its analysis reached one:
 
@@ -521,7 +591,7 @@ print(result.dimension, result.string_applications)
 
 ### String applications
 
-One string application is one written string of $H$, such as $a_p^\dagger a_q$, applied to one determinant in a projection, in a pass that finds the candidates coupled to the selected determinants or in the operator of `solver="measured_space"`.
+One string application is one written string of $H$, such as $a_p^\dagger a_q$, applied to one determinant in a projection, in a pass that finds the candidates coupled to the selected determinants or in measured-space assembly with `assembly="strings"`.
 
 Let $B$ be the upper bound on the set from which the nested core is drawn. For `solver="measured_space"` this is the bound on the measured set, including the reference and possible spin partners. For `solver="nested"` it is `eligible_bound` for the selected candidate rule. With $K$ written strings, $u_0=1$ and $u_i=\min(\mathrm{cap}_i,B)$, the bound for the core is
 
@@ -529,7 +599,7 @@ Let $B$ be the upper bound on the set from which the nested core is drawn. For `
 K\,[1+\sum_{\mathrm{cap}_i>1}(u_{i-1}+u_i)]
 ```
 
-The correction on the measured set adds at most $BK$. For enrichment, the residual search applies $H$ to the reached core of size $|C|$. Two passes over $|T|$ added determinants form the projected problem and the final residual. A Hamiltonian with nonzero coefficient skew needs one more pass over $T$ for the adjoint orientation. The counted additional work is therefore $K(|C|+2|T|)$ for exactly Hermitian integrals, or $K(|C|+3|T|)$ for nonzero skew, using the number of strings in the action for the executed count. `workspace_bytes` includes the search over coupled determinants and the contracted trial. The product bound counts possible occupations, while the measured correction stores connections among the explicit measured determinants.
+Building the measured-space operator adds at most $BK$ string applications with `assembly="strings"`. With `assembly="residue"` the contribution to this count is zero. Residue sorting and matrix-element evaluation still take CPU time. For enrichment, the residual search applies $H$ to the reached core of size $|C|$. Two passes over $|T|$ added determinants form the projected problem and the final residual. A Hamiltonian with nonzero coefficient skew needs one more pass over $T$ for the adjoint orientation. The counted additional work is therefore $K(|C|+2|T|)$ for exactly Hermitian integrals, or $K(|C|+3|T|)$ for nonzero skew, using the number of strings in the action for the executed count. `workspace_bytes` includes the search over coupled determinants and the contracted trial. The product bound counts possible occupations, while the measured correction stores connections among the explicit measured determinants.
 
 For the measured two-site example, $K=6$ and $B=4$, so the bound is $6\times10=60$. Determinant 10 does not couple to the reference, so the analysis applied the six strings to the reference only, once to project it and once to search for coupled candidates.
 
@@ -642,6 +712,7 @@ This single run shows that the hardware workflow ran on this device. It is not a
 | Determinant labels, ladder signs and the native phase of the coefficients | NWQLib | `algorithms/qsci/kernels.py` module docstring, `native_phase`, `FermionAction` |
 | Spin-string products, spin partners and the unit conversion of their tolerances | Products of spin strings in [Robledo-Moreno et al. (2024)](https://arxiv.org/html/2405.05068v3#Sx3.E11), Eq. (11). NWQLib defines the half-set choices and exchange test | `algorithms/qsci/selection.py` module docstring, `reduce_counts` |
 | Configuration recovery of wrong halves | [Robledo-Moreno et al. (2024)](https://arxiv.org/abs/2405.05068v3), Eq. (18), for the weights. NWQLib for the filling of one spin, the breakpoint for emptying and the draw without replacement, which uses Theorem 1 of [Kool et al. (2019)](https://arxiv.org/abs/1903.06059v2) | `algorithms/qsci/recovery.py` module docstring, `recover` |
+| Measured-space off-diagonal matrix | [Residue arrays, Algorithm 5](https://arxiv.org/pdf/1807.00821#page=8) and Slater–Condon rules | `algorithms/qsci/residue.py` `offdiagonal`, or `kernels.py` `_offdiagonal` for ladder strings |
 | Correction over all measured candidates | NWQLib, derivation in the docstring | `algorithms/qsci/kernels.py` `measured_space` |
 | Enrichment outside the measured set | NWQLib, [projected matrix and variational bound](#frontier-enrichment) | `algorithms/qsci/kernels.py` `enrich_frontier` |
 | Relaxed reference orbitals and virtual density from first-order doubles | NWQLib, [orbital construction](#guided-ground-state) | `algorithms/qsci/orbitals.py` `_optimized_rotation`, `_virtual_density`, `prepare_orbitals` |

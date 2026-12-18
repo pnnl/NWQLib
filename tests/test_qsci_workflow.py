@@ -70,7 +70,10 @@ def test_problem_normal_orders_its_strings_and_refuses_non_hermitian_or_spin_cha
                                  unit="Hartree")
     counts = occupation_counts([CountStratum(setting="s", modes=(0, 1))], [{"11": 3, "01": 1}],
                                orbital_basis="one site")
-    result = QSCI(reference=(0, 1), caps=(1,)).analyze_counts(problem, acquisition=counts)
+    method = QSCI(reference=(0, 1), caps=(1,))
+    with pytest.raises(ApplicabilityError, match='assembly="strings"'):
+        method.revise(assembly="residue").analyze_counts(problem, acquisition=counts)
+    result = method.analyze_counts(problem, acquisition=counts)
     assert result.eigenvalue == c + e and result.determinants == [3]  # exact binary arithmetic
     assert (result.pools.returned_shots, result.pools.sector_shots) == (4, 3)
 
@@ -310,6 +313,59 @@ def test_spin_string_enrichment_matches_contracted_complex_matrix_and_reopens(sk
     np.testing.assert_array_equal(reopened.coefficients, result.coefficients)
 
 
+def test_unrestricted_frontier_adds_unseen_spin_strings_from_the_same_core(tmp_path):
+    problem = _hubbard()
+    circuit = QuantumCircuit(4)
+    circuit.x([0, 2])
+    method = QSCI.from_preparations((circuit,), reference=(0, 2), caps=(2,), candidates="unrestricted_frontier")
+    live = solve(problem, method=method, shots=4, seed=11)
+    counts = live.acquisition
+    product = method.revise(candidates="spin_strings").analyze_counts(problem, acquisition=counts)
+    assert product.determinants == [5] and product.eigenvalue == U
+    assert live.measured_space == product.measured_space and live.enrichment.measured_energy == U
+    # From |a0 b0>, one hop reaches |a1 b0> or |a0 b1>. Their symmetric combination couples by sqrt(2)*T.
+    expected = (U - np.hypot(U, 2 * np.sqrt(2) * T)) / 2
+    assert live.eigenvalue == pytest.approx(expected, abs=1e-12, rel=0)
+    assert live.determinants == [5, 6, 9] and live.membership.tolist() == [0, 4, 4]
+    assert live.origins.tolist() == [17, 32, 32] and live.origin_counts["hamiltonian_frontier"] == 2
+    assert live.pools.eligible == 4 and live.pools.alpha_strings is live.pools.beta_strings is None
+    assert live.returned_counts.tolist() == [4, 0, 0]
+    assert live.string_applications <= live.plan.reconstruction.string_applications
+    archived = load_result(live.save(tmp_path / "unrestricted"))
+    assert archived.analyze().eigenvalue == live.eigenvalue and archived.origin_counts == live.origin_counts
+    with pytest.raises(ValueError, match="requires.*measured_space"):
+        method.revise(solver="nested")
+
+
+def test_measured_space_uses_the_requested_cap_for_both_core_and_frontier():
+    # Each double excitation couples only to the reference, with amplitude -1 Ha.
+    # For k such determinants their normalized sum couples with amplitude -sqrt(k)
+    # and all orthogonal combinations have zero energy.
+    m = 24
+    rows = []
+    reference = 1 | (1 << m)
+    counts = {reference: 1}
+    for a in range(1, m):
+        for b in range(m + 1, 2 * m):
+            rows.append((-1.0, ((a, 1), (b, 1), (m, 0), (0, 0))))
+            rows.append((-1.0, ((0, 1), (m, 1), (b, 0), (a, 0))))
+            counts[(1 << a) | (1 << b)] = 1
+    problem = ActiveSpaceProblem(H=ingest_fermion(rows, num_modes=2 * m), alpha_modes=tuple(range(m)),
+                                 beta_modes=tuple(range(m, 2 * m)), n_alpha=1, n_beta=1,
+                                 spin_orbitals="restricted", orbital_basis="pairs", unit="Hartree")
+    setting = CountStratum(setting="pairs", modes=tuple(range(2 * m)))
+    method = QSCI(reference=(0, m), caps=(520,), assembly="residue", candidates="unrestricted_frontier")
+    for histogram, core, added in [({reference: 1}, 1, 520), (counts, 520, 0)]:
+        acquisition = occupation_counts([setting], [histogram], orbital_basis=problem.orbital_basis)
+        result = method.analyze_counts(problem, acquisition=acquisition)
+        assert (result.measured_space.core_dimension, result.enrichment.added) == (core, added)
+        assert result.plan.reconstruction.max_dimension >= max(core, added + 1)
+        # Dense eigensolve roundoff scales with the dimension and the spectral norm.
+        k = added or len(counts) - 1
+        tol = (k + 1) * np.finfo(float).eps * np.sqrt(k)
+        assert result.eigenvalue == pytest.approx(-np.sqrt(k), rel=0, abs=tol)
+
+
 def test_recovered_frontier_preserves_measured_solution_when_all_products_were_measured():
     problem, counts = _hubbard(), _counts()
     rule = SpinStrings(halves="recovered", prior=((.5, .5), (.5, .5)), seed=1)
@@ -338,6 +394,29 @@ def test_guided_default_enriches_the_same_counts_as_the_measured_option():
     assert before.enrichment is None and before.eigenvalue == U
     assert after.eigenvalue == pytest.approx(expected, abs=1e-12, rel=0)
     assert after.enrichment.added == 2 and after.enrichment.measured_energy == before.eigenvalue
+
+
+def test_one_hubbard_hop_can_leave_the_last_cap_unfilled(tmp_path):
+    # A single hop reaches just the two split-site states. A second hop
+    # reaches the other doubly occupied site and completes the four-state sector.
+    method = QSCI(reference=(0, 2), solver="nested", candidates="spin_strings", caps=(4,))
+    one = method.analyze_counts(_hubbard(), acquisition=_counts())
+    assert (one.dimension, one.stop_reason) == (3, "schedule_completed")
+    two = method.revise(caps=(3, 4)).analyze_counts(_hubbard(), acquisition=_counts())
+    assert (two.dimension, two.stop_reason) == (4, "caps_reached")
+    assert two.eigenvalue == pytest.approx(EXACT, rel=0, abs=1e-12)
+    reopened = load_result(one.save(tmp_path / "one"))
+    assert reopened.analyze().stop_reason == one.stop_reason
+
+
+def test_unrestricted_frontier_requires_an_energy_conversion():
+    method = QSCI(reference=(0, 2), candidates="unrestricted_frontier")
+    problem = _hubbard(unit="custom energy", scale=27.)
+    with pytest.raises(ApplicabilityError, match="hartree_in_unit") as error:
+        method.analyze_counts(problem, acquisition=_counts())
+    assert 'solver="nested"' not in str(error.value)
+    result = method.revise(hartree_in_unit=27.).analyze_counts(problem, acquisition=_counts())
+    assert result.eigenvalue / 27. == pytest.approx(EXACT, rel=0, abs=1e-12)
 
 
 def test_measured_space_reports_the_corrected_vector_and_keeps_the_core_apart():
@@ -380,10 +459,23 @@ def test_labels_wider_than_one_word_keep_their_high_bit(tmp_path):
     low, high = (1 << 0) | (1 << 36), (1 << 0) | (1 << 71)
     counts = occupation_counts([CountStratum(setting="s", modes=tuple(range(72)))], [{low: 5, high: 2}],
                                orbital_basis="wide")
-    result = QSCI(reference=(0, 36), caps=(1, 2), spin_partners="off").analyze_counts(problem, acquisition=counts)
+    method = QSCI(reference=(0, 36), caps=(1, 2), spin_partners="off")
+    with pytest.raises(ApplicabilityError, match='assembly="strings"'):
+        method.revise(assembly="residue").analyze_counts(problem, acquisition=counts)
+    result = method.analyze_counts(problem, acquisition=counts)
     assert result.determinants == [low, high] and result.determinant_words.shape == (2, 2)
     assert result.eigenvalue == pytest.approx((d - np.sqrt(d * d + 4 * t * t)) / 2, abs=1e-14)
     assert load_result(result.save(tmp_path / "wide")).determinants == [low, high]
+
+
+def test_residue_assembly_reopens_with_the_same_counts_and_energy(tmp_path):
+    method = QSCI(reference=(0, 2), caps=(1,), candidates="unrestricted_frontier", assembly="residue")
+    counts = _counts()
+    result = method.analyze_counts(_hubbard(), acquisition=counts)
+    restored = load_result(result.save(tmp_path / "residue"))
+    assert restored.plan.method.assembly == restored.measured_space.assembly == "residue"
+    assert restored.acquisition.reference == counts.reference
+    assert restored.analyze().eigenvalue == pytest.approx(EXACT, abs=1e-12, rel=0)
 
 
 def test_spin_partners_and_the_measured_space_stop_follow_the_value_of_one_hartree():
@@ -721,13 +813,15 @@ def test_the_cap_ceiling_is_a_forecast_and_the_work_bound_counts_every_string_ap
 
     # Two-site model, K = 6 strings, all four determinants returned. Caps (1, 2, 4) apply the strings to
     # the reference (1), then at cap 2 to the frontier sources (1) and the projection (2), at cap 4 to
-    # 2 and 4: 10 sources, 60 applications. The measured-space correction with core cap 1 projects the
-    # reference once and builds its operator over the 4 admitted determinants: 5 sources, 30. Counting the
-    # strings applied in every connection pass of these two reductions gives the same 60 and 30.
+    # 2 and 4: 10 sources, 60 applications. With core cap 1, residue assembly counts only the six
+    # strings of the reference projection. Strings assembly adds 4 * 6 applications on the measured set.
     measured = QSCI(reference=(0, 2), candidates="measured")
     nested = measured.revise(caps=(1, 2, 4), solver="nested").analyze_counts(_hubbard(), acquisition=_counts())
-    space = measured.revise(caps=(1,)).analyze_counts(_hubbard(), acquisition=_counts())
-    for result, applications in ((nested, 60), (space, 30)):
+    space = measured.revise(caps=(1,), assembly="residue").analyze_counts(_hubbard(), acquisition=_counts())
+    strings = measured.revise(caps=(1,)).analyze_counts(_hubbard(), acquisition=_counts())
+    assert space.measured_space.assembly == space.plan.method.assembly == "residue"
+    assert strings.measured_space.assembly == strings.plan.method.assembly == "strings"
+    for result, applications in ((nested, 60), (space, 6), (strings, 30)):
         (kernel,) = result.plan.construction.kernels
         (law,) = kernel.resource_laws
         assert kernel.invocation_work == law.value == applications and law.interpretation == "upper_bound"

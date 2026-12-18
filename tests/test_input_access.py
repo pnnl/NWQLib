@@ -12,6 +12,16 @@ from nwqlib.operators import (
 from nwqlib.problems.inputs import StateInput, ingest_occupation, ingest_product, state_input
 
 
+def test_pauli_labels_from_numpy_strings():
+    labels = np.array(["XX", "YZ"])
+    operator = ingest_pauli(zip(labels, [2, 3]), num_qubits=2)
+    # XX flips both bits and YZ sends |00> to i|10>.
+    np.testing.assert_array_equal(operator.matvec(np.array([1., 0., 0., 0.])), [0, 0, 3j, 2])
+    for invalid in (np.str_("XIY"), np.str_("XQ"), b"XX"):
+        with pytest.raises(ValueError, match="Pauli labels"):
+            ingest_pauli([(invalid, 1)], num_qubits=2)
+
+
 def test_dense_pauli_transform_independent_trace_and_safe_average():
     from nwqlib.operators._pauli import _half_sum, pauli_coefficients
     matrices = dict(I=np.eye(2), X=np.array([[0, 1], [1, 0]]),

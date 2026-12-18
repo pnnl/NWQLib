@@ -325,8 +325,8 @@ def _residue_pairs(residues):
     return pairs
 
 
-def _measured_entries(labels, populations, num_modes, width, allowance, ceiling):
-    """Bound stored raw contributions among known sector labels, using the residue counts in the QSCI guide."""
+def _measured_entries(labels, populations, num_modes, width, allowance, ceiling, *, distinct=False):
+    """Bound directed raw contributions or distinct connections among known sector labels."""
     n = len(labels)
     na, nb = populations
     electrons = na + nb
@@ -357,7 +357,11 @@ def _measured_entries(labels, populations, num_modes, width, allowance, ceiling)
         for index, (i, j) in enumerate(pairs):
             residues[index] = labels ^ occupied[i] ^ occupied[j]
         two_deletions += _residue_pairs(residues[:count])
-    return min(ceiling, 2 * (one_deletion + two_deletions))
+    # A single substitution has one one-hole match and N-1 two-hole matches.
+    pairs = one_deletion + two_deletions
+    if distinct:
+        pairs -= (electrons - 1) * one_deletion
+    return min(ceiling, 2 * pairs)
 
 
 def _projection_bytes(r, itemsize, width, num_modes):
@@ -409,6 +413,15 @@ def _ranking_bytes(targets, itemsize, num_modes):
     return (_label_bytes(num_modes) + itemsize + 65) * targets
 
 
+def _connection_bytes(n, entries, itemsize, width, num_modes):
+    """Tile, two copies of the int64 indices and values, and CSR assembly.
+
+    The sparse conversion adds two int32 coordinates, one int32 index and
+    another value, giving 2 (16 + itemsize) + 12 + itemsize bytes per entry.
+    """
+    return (44 + 3 * itemsize) * entries + _pass_bytes(min(TILE, n), width, num_modes)
+
+
 def _measured_space_bytes(n, entries, itemsize, width, num_modes, diagonal=0):
     """Bytes checked by the measured-space correction on n labels with ``entries`` stored off-diagonal contributions.
 
@@ -416,18 +429,15 @@ def _measured_space_bytes(n, entries, itemsize, width, num_modes, diagonal=0):
     directions, five work vectors and one product, ``45 itemsize``, and the
     label, the float64 diagonal, the int64 ranks, three float64 work vectors,
     one temporary and three masks, ``e + 51``. Then the larger of the
-    ``diagonal`` workspace (`_diagonal_bytes`) and what the connections hold
-    after it: per stored contribution an int64 target, an int64 source and a
-    value, their concatenated copy, and the sparse matrix's int32
-    coordinates, index and value at assembly, ``2 (16 + itemsize) + 12 +
-    itemsize``, plus one connection pass.
+    ``diagonal`` workspace (`_diagonal_bytes`) and the connections assembled
+    after it (`_connection_bytes`).
     """
     return ((45 * itemsize + 51 + _label_bytes(num_modes)) * n
-            + max(diagonal, (44 + 3 * itemsize) * entries + _pass_bytes(min(TILE, n), width, num_modes)))
+            + max(diagonal, _connection_bytes(n, entries, itemsize, width, num_modes)))
 
 
 def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_space=False, measured_labels=None,
-                max_bytes=None):
+                max_bytes=None, assembly="strings"):
     """Bound the largest workspace checked by nested selection and measured-space correction.
 
     ``dimension`` is the largest projected dimension the reduction can reach
@@ -470,8 +480,22 @@ def stage_bytes(table, *, dimension, eligible=None, populations=None, measured_s
                             _measured_space_bytes(eligible, 0, itemsize, 0, num_modes))
             if max_bytes is not None:
                 allowance = min(max_bytes, allowance)
-            entries = _measured_entries(measured_labels, populations, num_modes, width, allowance, entries)
-        figures.append(_measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal))
+            entries = _measured_entries(measured_labels, populations, num_modes, width, allowance, entries,
+                                        distinct=assembly == "residue")
+        if assembly == "residue":
+            from . import residue
+            neighbors = sum(_excitation_counts(num_modes // 2, *populations))
+            entries = min(entries, eligible * min(eligible - 1, neighbors))
+            figures.append(_measured_space_bytes(eligible, 0, itemsize, 0, num_modes, diagonal))
+            electrons = sum(populations)
+            offsets = np.asarray(table.offsets)
+            two_body = electrons >= 2 and any(np.any(np.diff(offsets[i:i + SLAB + 1]) == 4)
+                                               for i in range(0, width, SLAB))
+            figures.append(residue.workspace(eligible, num_modes, electrons, itemsize, entries, width, two_body))
+        elif assembly == "strings":
+            figures.append(_measured_space_bytes(eligible, entries, itemsize, width, num_modes, diagonal))
+        else:
+            raise ValueError('assembly must be "residue" or "strings"')
     return max(figures)
 
 
@@ -494,16 +518,22 @@ def two_state_gain(delta, magnitude):
     return gain
 
 
-def lowest(matrix):
+def lowest(matrix, *, diagonal_minima=None):
     """Return the lowest eigenpair of a projected matrix and its numerical diagnostics.
 
     ``scipy.linalg.eigh`` reads the lower triangle, ``matrix[target, source]``
     with target at or after source. The diagnostics use the full matrix, so an
     asymmetric projection shows up in the residual instead of being hidden by
-    the solver. The eigenvector keeps the phase the solver returns.
+    the solver. When the initial projection is diagonal, ``diagonal_minima``
+    can mark its lowest entries to report their normalized equal superposition.
     """
-    energy, vector = scipy.linalg.eigh(matrix, subset_by_index=[0, 0])
-    energy, c = float(energy[0]), vector[:, 0]
+    if diagonal_minima is None:
+        energy, vector = scipy.linalg.eigh(matrix, subset_by_index=[0, 0])
+        energy, c = float(energy[0]), vector[:, 0]
+    else:
+        energy = float(matrix.diagonal().real.min())
+        c = diagonal_minima.astype(matrix.dtype)
+        c /= np.linalg.norm(c)
     diagnostics = {
         "hermiticity_error": float(np.max(np.abs(matrix - matrix.conj().T))),
         "normalization_error": abs(float(np.linalg.norm(c)) - 1.0),
@@ -547,6 +577,8 @@ class FermionAction:
     strings; any other input applies its written strings directly. Both
     representations store only the represented terms.
     """
+
+    coalesced_connections = False
 
     def __init__(self, *, num_modes, constant, dtype, groups, integral_form, diagonal_h=None,
                  interaction=None, diagonal_groups=None):
@@ -911,13 +943,16 @@ class ProductAdmission:
 
 @dataclass(frozen=True)
 class NestedResult:
-    """Outcome of nested ACI on a cap schedule.
+    """Outcome of nested ACI or a single projection on the sampled subspace.
 
     ``states`` are the final labels ascending, ``vector`` the Ritz vector in
-    that order, ``energy`` its eigenvalue, ``curve`` one row per requested cap,
-    ``steps`` one record per projection, ``stop_reason`` either
-    ``"caps_reached"`` or ``"frontier_exhausted"``, and
-    ``string_applications`` the determinant-source x ladder-string
+    that order, ``energy`` its eigenvalue, ``curve`` one row per ACI cap or
+    a single row at the dimension of the sampled subspace,
+    ``steps`` the selection records and ``stop_reason`` the final selection
+    condition (``"caps_reached"``, ``"schedule_completed"``, ``"frontier_exhausted"``
+    or ``"sampled_subspace"``). With Pauli counts, ``observed`` counts distinct
+    positive-count labels and ``observed_used`` counts those in ``states``.
+    ``string_applications`` counts basis configurations times operator-string
     applications performed: every projection of R determinants and every
     residual pass over R determinants applies each of the K strings to each
     source, ``R K``.
@@ -931,6 +966,22 @@ class NestedResult:
     steps: list
     stop_reason: str
     string_applications: int
+    observed: int | None = None
+    observed_used: int | None = None
+
+    @property
+    def solver(self):
+        return "sampled_subspace" if self.stop_reason == "sampled_subspace" else "nested"
+
+    def __repr__(self):
+        sample = hint = ""
+        if self.observed is not None:
+            sample = f", observed_used={self.observed_used}/{self.observed}"
+            if self.observed_used < self.observed:
+                hint = " Use caps=None to include all observed bitstrings."
+        return (f"NestedResult(energy={self.energy!r}, dimension={len(self.states)}{sample}, "
+                f"solver={self.solver!r}, residual_norm={self.diagnostics['residual_norm']:.3g}, "
+                f"stop_reason={self.stop_reason!r}){hint}")
 
 
 def projected_matrix(action, states, max_bytes=None):
@@ -959,7 +1010,7 @@ def _project(action, states, max_bytes):
     return energy, vector, diagnostics, generated
 
 
-def _residuals(action, states, vector, admit, max_bytes):
+def _residuals(action, states, vector, admit, max_bytes, *, tied=None):
     """Return admitted outside labels with nonzero ``r_x = sum_j H_xj c_j`` and their residuals.
 
     The connections are generated a second time after the eigensolve and
@@ -968,19 +1019,25 @@ def _residuals(action, states, vector, admit, max_bytes):
     application. Each residual still receives its contributions in
     connection order starting from zero. A tile's new labels are disjoint
     from the held ones, so their sum is the grown size, checked before the
-    accumulator grows.
+    accumulator grows. For tied minimum-energy basis states in a diagonal
+    initial projection, use the norm of their couplings to each target
+    (`nested_aci`). This needs one summed entry per source and target.
     """
     keys = states[:0].copy()
-    acc = np.zeros(0, dtype=np.result_type(action.dtype, vector.dtype))
+    acc = np.zeros(0, dtype=np.result_type(action.dtype, vector.dtype) if tied is None else float)
+    accumulate = np.add if tied is None else np.hypot
     kept = 0
     for start in range(0, len(states), TILE):
         row, x, v = action.connections(states[start:start + TILE])
         ok = ~_positions(states, x)[1]
         if admit is not None:
             ok &= admit(x)
+        if tied is not None:
+            ok &= tied[row + start]
         if not np.any(ok):
             continue
-        x, weights = x[ok], vector[row[ok] + start] * v[ok]
+        x = x[ok]
+        weights = vector[row[ok] + start] * v[ok] if tied is None else np.abs(v[ok])
         kept += len(x)
         new = _distinct_sorted(np.sort(x[~_positions(keys, x)[1]]))
         if len(new):
@@ -991,12 +1048,19 @@ def _residuals(action, states, vector, admit, max_bytes):
             grown = np.zeros(len(merged), dtype=acc.dtype)
             grown[np.searchsorted(merged, keys)] = acc
             keys, acc = merged, grown
-        np.add.at(acc, np.searchsorted(keys, x), weights)
+        accumulate.at(acc, np.searchsorted(keys, x), weights)
     nonzero = acc != 0
     return keys[nonzero], acc[nonzero], kept
 
 
-def nested_aci(action, reference, caps, *, admit=None, max_bytes=None):
+def _validated_caps(caps):
+    caps = [integer(c, "cap", 1) for c in caps]
+    if not caps or any(b <= a for a, b in zip(caps, caps[1:])):
+        raise ValueError("caps must be a nonempty strictly increasing sequence of positive integers")
+    return caps
+
+
+def nested_aci(action, reference, caps, *, admit=None, max_bytes=None, initial=None):
     """Grow a determinant space from the reference by ACI ranking on a nested cap schedule.
 
     At each requested cap the lowest Ritz pair (E, c) of the current set S is
@@ -1013,18 +1077,38 @@ def nested_aci(action, reference, caps, *, admit=None, max_bytes=None):
     reports the reference energy ``H_ff``. Each curve row holds the cap,
     the actual R, the energy, the solver diagnostics and whether the
     frontier was exhausted before that cap.
+
+    If supplied, `initial` adds entire basis configurations to the reference
+    for the first projection. Admission applies only to subsequent additions.
+    For a diagonal initial Pauli projection let D contain all seeds of
+    minimum energy E. For each x the largest coupling over normalized
+    vectors on D is the norm of H[x,D] by Cauchy-Schwarz. That direction
+    and x give the two-state gain, while the orthogonal directions on D
+    stay at E. This ranking needs only the existing pass over connections.
     """
-    caps = [integer(c, "cap", 1) for c in caps]
-    if not caps or any(b <= a for a, b in zip(caps, caps[1:])):
-        raise ValueError("caps must be a nonempty strictly increasing sequence of positive integers")
+    caps = _validated_caps(caps)
     states = label_array([reference], action.num_modes)
+    if initial is not None:
+        seeds = [integer(x, "initial label", 0) for x in initial]
+        if any(x.bit_length() > action.num_modes for x in seeds):
+            raise ValueError("an initial label exceeds the number of modes")
+        states = np.union1d(states, label_array(seeds, action.num_modes))
+        if len(states) > caps[0]:
+            raise ValueError("the starting configurations exceed the first cap")
     curve, steps = [], []
     exhausted = False
-    energy, vector, diagnostics, generated = _project(action, states, max_bytes)
+    matrix, generated = projected_matrix(action, states, max_bytes)
+    tied = None
+    if (len(states) > 1 and action.coalesced_connections
+            and np.count_nonzero(matrix) == np.count_nonzero(matrix.diagonal())):
+        tied = matrix.diagonal().real == matrix.diagonal().real.min()
+    energy, vector, diagnostics = lowest(matrix, diagonal_minima=tied)
+    del matrix
     applications = len(states) * action.num_strings
     for index, cap in enumerate(caps):
         if cap > len(states) and not exhausted:
-            x, r, kept = _residuals(action, states, vector, admit, max_bytes)
+            x, r, kept = _residuals(action, states, vector, admit, max_bytes, tied=tied)
+            tied = None
             applications += len(states) * action.num_strings
             steps.append({"source_R": len(states), "next_requested_R": cap, "generated_term_contributions": generated,
                           "stored_external_terms": kept, "external_labels_scored": len(x)})
@@ -1040,12 +1124,12 @@ def nested_aci(action, reference, caps, *, admit=None, max_bytes=None):
         curve.append({"requested": cap, "R": len(states), "energy": energy, **diagnostics, "exhausted": exhausted})
     steps.append({"source_R": len(states), "next_requested_R": None, "generated_term_contributions": generated,
                   "stored_external_terms": 0, "external_labels_scored": 0})
+    stop = "caps_reached" if len(states) == caps[-1] else "schedule_completed"
     return NestedResult(states=states, vector=vector, energy=energy, diagnostics=diagnostics, curve=curve,
-                        steps=steps, stop_reason="frontier_exhausted" if exhausted else "caps_reached",
-                        string_applications=applications)
+                        steps=steps, stop_reason="frontier_exhausted" if exhausted else stop, string_applications=applications)
 
 
-def _offdiagonal(action, labels, itemsize, max_bytes):
+def _offdiagonal(action, labels, itemsize, max_bytes, *, workspace=_measured_space_bytes):
     """Return the off-diagonal connections between sorted labels as a CSR matrix ``[target, source]``.
 
     Each tile's kept contributions are counted and checked, with the
@@ -1060,15 +1144,16 @@ def _offdiagonal(action, labels, itemsize, max_bytes):
         source = row + start
         keep = inside & (target != source)
         entries += int(np.count_nonzero(keep))
-        check_memory(_measured_space_bytes(n, entries, itemsize, action.largest_group, action.num_modes,
-                                           action._diagonal_workspace(n)), max_bytes, "QSCI measured-space connections")
+        check_memory(workspace(n, entries, itemsize, action.largest_group, action.num_modes,
+                               action._diagonal_workspace(n)), max_bytes, "QSCI measured-space connections")
         rows.append(target[keep])
         cols.append(source[keep])
         values.append(v[keep])
     return scipy.sparse.csr_array((np.concatenate(values), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
 
 
-def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None, keep_residual=False):
+def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol, max_bytes=None, keep_residual=False,
+                   assembly="strings"):
     """Lower the energy within an explicit admitted set M by block Davidson steps from a nested core.
 
     ``core`` is the `NestedResult` on M. Its Ritz vector, embedded in M with
@@ -1103,8 +1188,8 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
     sorted ``admitted`` labels, ``residual``, ``directions``, ``support``
     (nonzero entries of the vector), ``rounds`` (block updates),
     ``stop_reason``, per-round ``history``, ``matrix_actions`` and
-    ``offdiagonal_entries`` and ``string_applications`` (``|M| K`` of the one
-    connection pass over M). With ``keep_residual=True``, the result also
+    ``offdiagonal_entries``, the realized ``assembly`` and ``string_applications``
+    (one pass over M for strings, zero for residues). With ``keep_residual=True``, the result also
     includes the final residual vector for a subsequent Ritz calculation.
     """
     labels = np.unique(admitted)
@@ -1114,12 +1199,19 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
         raise ValueError("the core determinants must belong to the admitted set")
     dtype = np.result_type(action.dtype, core.vector.dtype)
     itemsize = np.dtype(dtype).itemsize
-    check_memory(_measured_space_bytes(n, 0, itemsize, action.largest_group, action.num_modes,
+    width = action.largest_group if assembly == "strings" else 0
+    check_memory(_measured_space_bytes(n, 0, itemsize, width, action.num_modes,
                                        action._diagonal_workspace(n)), max_bytes, "QSCI measured-space vectors")
     sigma = core.energy
     diagonal = action.diagonal(labels)
     ranks = popcount(labels ^ label_array([reference], action.num_modes)[0]) // 2
-    offdiagonal = _offdiagonal(action, labels, itemsize, max_bytes)
+    if assembly == "residue":
+        from . import residue
+        offdiagonal = residue.offdiagonal(action, labels, int(reference).bit_count(), itemsize, max_bytes)
+    elif assembly == "strings":
+        offdiagonal = _offdiagonal(action, labels, itemsize, max_bytes)
+    else:
+        raise ValueError('assembly must be "residue" or "strings"')
     actions = 0
 
     def apply(vector):
@@ -1180,7 +1272,7 @@ def measured_space(action, admitted, core, reference, *, residual_tol, skew_tol,
             "labels": labels, "energy": energy, "vector": vector, "residual": norm, "directions": k,
             "support": int(np.count_nonzero(vector)), "rounds": history[-1]["block_updates"], "stop_reason": stop,
             "history": history, "matrix_actions": actions, "offdiagonal_entries": int(offdiagonal.nnz),
-            "string_applications": n * action.num_strings,
+            "assembly": assembly, "string_applications": n * action.num_strings if assembly == "strings" else 0,
             "core_energy": sigma, "core_R": len(core.states)}
 
 
@@ -1228,7 +1320,7 @@ def enrich_frontier(action, measured, core, correction, admit, cap, max_bytes, s
     """Take a Ritz step in the span of the measured state and at most cap additional determinants.
 
     M is the sorted measured set, C its nested core, and ψ the corrected
-    state on M. Rank outside labels admitted by the product rule by their
+    state on M. Rank outside labels admitted by the candidate rule by their
     two-state gain against the core Ritz pair. T consists of the highest
     ranked labels, breaking ties by ascending label. Contract H against ψ
     on all of M when building the small matrix on (ψ, T).
