@@ -38,7 +38,7 @@ class QLSVerification(Record):
     `Certificate.with_verification` with the same options. The receipt also
     keeps the companion values, such as raw discrepancies and error budgets.
     The
-    [QLS guide](../../algorithms/qls.md#explicit-verification-and-evidence)
+    [QLS guide](../../algorithms/qls_guide.md#explicit-verification-and-evidence)
     shows a complete check.
 
     All comparisons share one solve of the original `A/alpha` with the

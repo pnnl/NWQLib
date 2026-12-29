@@ -569,6 +569,8 @@ def submit(prepared):
             f"submitted. prepared.run.wait() or prepared.run.resume() continues it while it is open{reopen}. "
             "A new Run from nwqlib.prepare(plan) starts its seed draws where this Run started, so a sampler that "
             "takes the seed, such as Aer's, can repeat this Run's random draws")
+    # A backend can accept work before the first pass raises. Mark the
+    # Run started now so recovery uses its attempts, even on that path.
     run._state["started"] = True
     return run.resume()
 
@@ -588,11 +590,14 @@ def solve(
 ):
     """Solve a Problem with a Method and return its Result.
 
-    `solve` plans the computation (when given a Problem), prepares and runs
-    the circuits or the classical model, waits for completion and returns
-    the Method's Result. It does not run a reference check of the answer.
-    Use `plan`, `prepare` and `submit` to control each step, or to save a
-    run and continue it after an interruption.
+    Given a Problem, `solve` first plans the computation. Each call starts
+    a new Run, even for an existing Plan. It applies `limits`, runs the
+    circuits or classical model, waits for the Result and closes the Run.
+    It does not run a reference check of the answer.
+
+    Use `prepare(plan, directory=..., limits=...)` and `submit` to choose
+    the Run folder or inspect circuits before measurement. To continue
+    existing work, reopen that folder with `load_run`.
 
     If preparing or running fails, the Run is closed and the error names its
     saved folder, if any. [`load_run`][nwqlib.scientist.load_run] reopens
@@ -907,8 +912,11 @@ def load_result(path, *, method=None):
 
     The loaded Result has the same fields as the saved one, and
     `Result.analyze` can recompute it from the saved data with other
-    settings, without new measurements. Loading plans nothing, runs nothing
-    and computes no reference.
+    [settings](../saved_evidence.md#settings-that-analyze-accepts)
+    without new measurements. To change only a tolerance, use
+    `result.assess(...)`. To continue pending jobs, open the Run folder
+    with `load_run`. Loading a Result does no planning or execution and
+    computes no reference.
 
     Loading checks the saved records, the content hash of the Plan and the
     header of every saved array. It reads the array values only when they
@@ -956,9 +964,11 @@ def load_run(path, *, backend=None, method=None, progress=None):
     pending jobs. Loading plans nothing, contacts no backend and runs
     nothing.
 
-    `run.resume()` or `run.wait()` then continues the same work, and a
-    completed Run returns its saved Result. The Run takes an exclusive lock
-    on the folder until it is closed. The [Continue an interrupted
+    To retrieve existing jobs without advancing the Method, use
+    `refresh_submissions(run=run)` from `nwqlib.execution`. To continue
+    the Method, use `run.resume()` or `run.wait()`. Both can submit the
+    remaining settings. For a completed Run, `run.wait()` returns the
+    original Result. The Run holds an exclusive lock until you close it. The [Continue an interrupted
     run](../run_archives.md) guide describes saving and reopening.
 
     Args:

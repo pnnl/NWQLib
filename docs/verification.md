@@ -18,7 +18,7 @@
 | Quantum Hamiltonian descent (QHD) | `QHDVerification` | `grid_minimum` and the infidelity of each selected fidelity comparison ([grid minimum](#qhd-grid-minimum)) |
 | QHD, one-hot encoding | `NumberSectorOptions` | The observed number-sector leakage ([number sector](#measured-number-sector-leakage)) |
 
-A Method without checks, such as `ExpectationMethod`, raises `ValueError` from `result.verify`. The method guides describe each check: [LCHS](algorithms/lchs.md#explicit-checks-and-saved-results), [QLS](algorithms/qls.md#explicit-verification-and-evidence), [QPE](algorithms/qpe.md), [QHD](algorithms/qhd.md#explicit-verification) and [GCiM](algorithms/gcim.md).
+A Method without checks, such as `ExpectationMethod`, raises `ValueError` from `result.verify`. The method guides describe each check: [LCHS](algorithms/lchs_guide.md#explicit-checks-and-saved-results), [QLS](algorithms/qls_guide.md#explicit-verification-and-evidence), [QPE](algorithms/qpe.md), [QHD](algorithms/qhd_guide.md#explicit-verification) and [GCiM](algorithms/gcim.md).
 
 ## Compare a result with a classical reference {#compare-with-a-classical-reference}
 
@@ -56,7 +56,7 @@ Both printed lines are the absolute L2 distance between the LCHS solution and th
 
 A reference discrepancy is empirical numerical evidence for this input, not a complete proven error bound. [Record check verdicts](#evidence-and-receipts) turns `facts` into a PASS or FAIL for each check.
 
-When a Lanczos energy differs from its reference, the checks in [If the energy looks wrong](algorithms/lanczos.md#if-the-energy-looks-wrong) separate sampling error, circuit error and the limits of the trial space.
+When a Lanczos energy differs from its reference, the checks in [If the energy looks wrong](algorithms/lanczos_guide.md#if-the-energy-looks-wrong) separate sampling error, circuit error and the limits of the trial space.
 
 ## Check against a tolerance {#check-against-a-tolerance}
 
@@ -375,7 +375,7 @@ The check reports observed Hamming-weight leakage, not a chemistry interpretatio
 
 ## QHD grid minimum {#qhd-grid-minimum}
 
-The `grid_minimum` comparison evaluates the objective on the finite grid, including its constant term. Request it with `result.verify(checks=QHDVerification(comparisons=("grid_minimum",)))`. The QHD candidate is the observed valid grid point with positive weight and the least evaluated objective. The returned gap is the gap of the QHD candidate to the least of the freshly evaluated binary64 values of the objective on the grid. It is a diagnostic of that evaluated grid and does not by itself bound the gap for the exact mathematical objective. The verification record also reports `most_probable_gap`, the same gap for the most probable point, which the augmented-Lagrangian layer and box refinement use by default ([QHD guide](algorithms/qhd.md#explicit-verification)).
+The `grid_minimum` comparison evaluates the objective on the finite grid, including its constant term. Request it with `result.verify(checks=QHDVerification(comparisons=("grid_minimum",)))`. The QHD candidate is the observed valid grid point with positive weight and the least evaluated objective. The returned gap is the gap of the QHD candidate to the least of the freshly evaluated binary64 values of the objective on the grid. It is a diagnostic of that evaluated grid and does not by itself bound the gap for the exact mathematical objective. The verification record also reports `most_probable_gap`, the same gap for the most probable point, which the augmented-Lagrangian layer and box refinement use by default ([QHD guide](algorithms/qhd_guide.md#explicit-verification)).
 
 The comparison can also report `minimum_success_mass`, the observed weight of grid points whose evaluated objective differs from the evaluated minimum by at most `minimum_tolerance`. With zero tolerance, this counts ties in the evaluated values. `minimum_success_mass` is computed from a saved state (`keep_state=True`), exact probabilities from the backend or counts. A classical Result without a saved state reports it as unavailable.
 

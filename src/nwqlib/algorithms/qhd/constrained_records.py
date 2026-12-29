@@ -76,12 +76,10 @@ PositiveReal = Annotated[Real, Field(gt=0)]
 # under 1e-9, since the tolerances enter only the stopping test
 # (``constrained.solve_augmented_lagrangian``), and a direct Schrodinger run
 # under 1e-6, on the same day in the same environment, stopped after the
-# same 11 rounds with the same violation. The guide's example
-# (docs/algorithms/qhd.md,
-# "Constrained problems") is this run. With equality constraints there is
-# no default, because the residual that a finite grid can reach depends on
-# the grid and the constraint (docs/algorithms/qhd.md, "Constrained
-# problems"). Registered in docs/ENGINEERING_CONSTANTS.md. Revisit if a
+# same 11 rounds with the same violation. The example in
+# docs/algorithms/qhd_constrained.md uses this run. Equality constraints
+# have no default tolerance because the smallest reachable residual
+# depends on both the grid and the constraint. Registered in docs/ENGINEERING_CONSTANTS.md. Revisit if a
 # problem class with the ``most_probable`` point rule stops at different
 # points under 1e-9 and 1e-6.
 DEFAULT_INEQUALITY_FEASIBILITY_TOLERANCE = 1e-9
@@ -239,7 +237,7 @@ class AugmentedLagrangian(Record):
 
         The round compares points by its inner objective, which is L_k under the PHR
         policy and L(x, s) with an inequality representation. A physical level solves
-        this objective, and a [search-model](../../algorithms/qhd.md#terms) level solves
+        this objective, and a [search-model](../../algorithms/qhd_guide.md#terms) level solves
         its positive normalization. The point rules act in the inner coordinates.
         Refinement compares recorded relative values of the inner objective across
         levels and takes the earlier level on a tie.
@@ -280,7 +278,7 @@ class AugmentedLagrangian(Record):
 
         Evidence on the solution quality of `"auto"` under quantum execution covers only
         the `n = 3`, `K = 4` cases of the comparison of the three forms in the
-        [QHD guide](../../algorithms/qhd.md#slack-variables-for-inequality-constraints),
+        [QHD guide](../../algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints),
         with one affine inequality, `KineticGroundState`, joint-mode readout, no
         refinement and exact noiseless readout under that comparison's fixed schedule and
         outer settings. Classical execution uses a restricted state that grows by a
@@ -815,7 +813,7 @@ class ALEvaluation(Record):
     probability are that level's. f, h and g are evaluated at its reported point in the
     original coordinates.
 
-    For the [search model](../../algorithms/qhd.md#terms) that point is `a + D u`
+    For the [search model](../../algorithms/qhd_guide.md#terms) that point is `a + D u`
     rounded once to binary64, while the level's objective is evaluated at the exact
     image `a + D u`. The two can therefore differ by the rounding of the point
     (`RefinementLevel.point`).

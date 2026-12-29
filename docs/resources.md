@@ -57,14 +57,14 @@ t                  None  unavailable
 ```
 
 - **Qubits.** The circuit uses 4 logical qubits, 1 for the solution and 3 ancillas. The count is conditional because it is the peak width when the 1000 shots run one after another. [Read the labels](#meaning-of-each-quantity) explains how to state that schedule.
-- **CX gates.** The estimate is 39 CX gates per circuit times 1000 shots. Gate counts are totals over the whole workload, so a plan with `shots=1` reports 39. The value is an estimate because part of it comes from a synthesis model, the per-query CX model of the encoding of A ([QLS guide](algorithms/qls.md#actual-construction-and-resource-meaning)). It counts gates before cancellation and hardware routing.
+- **CX gates.** The estimate is 39 CX gates per circuit times 1000 shots. Gate counts are totals over the whole workload, so a plan with `shots=1` reports 39. The value is an estimate because part of it comes from a synthesis model, the per-query CX model of the encoding of A ([QLS guide](algorithms/qls_resources.md#actual-construction-and-resource-meaning)). It counts gates before cancellation and hardware routing.
 - **Shots.** Exactly the 1000 requested shots.
 - **T gates.** Unavailable, because no block of this circuit has a T-count rule. Compiling a small circuit to Clifford+T gives its T count ([Estimate fault-tolerant resources](fault-tolerant-resources.md)).
 - **Depth.** `logical_depth` is also unavailable for this plan. The depth of the built circuit comes from [inspecting a prepared circuit](#explicit-native-inspection).
 
-Replace `A`, `b`, the observable and `shots` with your own. The [QLS guide](algorithms/qls.md#plan-and-estimate-beyond-simulation) plans and estimates a structured system with `2**40` unknowns in the same way.
+Replace `A`, `b`, the observable and `shots` with your own. The [QLS guide](algorithms/qls_resources.md#plan-and-estimate-beyond-simulation) plans and estimates a structured system with `2**40` unknowns in the same way.
 
-`estimate` combines the costs declared by the planned construction. A cost rule (`ResourceLaw`) states a count for a specified resource context. `estimate` builds no circuit, transpiles nothing, calls no backend and does not choose another construction. A logical estimate is therefore distinct from an inventory of a prepared circuit ([Inspect a prepared circuit](#explicit-native-inspection)), from execution and from provider billing. LCHS also lists the same costs block by block ([LCHS guide](algorithms/lchs.md#resource-inspection)).
+`estimate` combines the costs declared by the planned construction. A cost rule (`ResourceLaw`) states a count for a specified resource context. `estimate` builds no circuit, transpiles nothing, calls no backend and does not choose another construction. A logical estimate is therefore distinct from an inventory of a prepared circuit ([Inspect a prepared circuit](#explicit-native-inspection)), from execution and from provider billing. LCHS also lists the same costs block by block ([LCHS guide](algorithms/lchs_guide.md#resource-inspection)).
 
 ### From a Plan to a CPU or GPU run {#estimate-simulator-cost}
 
@@ -155,11 +155,11 @@ Labels arise in these common cases:
 
 ### Plans of query templates
 
-The experiments of an ADAPT-GCiM Plan, of a `FixedGCIM` or QFD Plan with `sampling=PencilSampling(...)` and of a Lanczos Plan with `sampling=SensitivitySampling(...)` are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim.md#pilot-and-main-shot-allocation) and [SensitivitySampling](algorithms/lanczos.md#allocate-shots-by-sensitivity) choose their main-stage shots from their pilot, so the experiments alone are not the workload of a Run.
+The experiments of an ADAPT-GCiM Plan, of a `FixedGCIM` or QFD Plan with `sampling=PencilSampling(...)` and of a Lanczos Plan with `sampling=SensitivitySampling(...)` are query templates. ADAPT chooses the number of queries and their generators and angles from earlier outcomes, while [PencilSampling](algorithms/gcim_measurements.md#pilot-and-main-shot-allocation) and [SensitivitySampling](algorithms/lanczos_guide.md#allocate-shots-by-sensitivity) choose their main-stage shots from their pilot, so the experiments alone are not the workload of a Run.
 
 For a Plan of query templates, `nwqlib.estimate(plan)` reports a count as zero only when no query can contribute to it. The reason from `plan.method.query_catalog_reason()` explains why totals that depend on the queries are unavailable. The exception is the setting declarations and repetitions of a measurement batch at the root of the planned construction, which keep their values. Width and memory peaks describe the templates at their declared parameter values. The [requested shots of the Plan](#requested-shots-of-a-plan), which the estimate keeps beside these counts, give what the Method fixes before the run, such as the budget and measurement visits of a pilot and a main stage.
 
-[ADAPT queries](algorithms/gcim.md#adapt-queries) shows how to estimate one query from its preparation record. A setting of a pilot and a main stage can be counted before anything is prepared, by binding its stage and shots with `plan.resolve` ([Allocate shots by sensitivity](algorithms/lanczos.md#allocate-shots-by-sensitivity)).
+[ADAPT queries](algorithms/gcim_guide.md#adapt-queries) shows how to estimate one query from its preparation record. A setting of a pilot and a main stage can be counted before anything is prepared, by binding its stage and shots with `plan.resolve` ([Allocate shots by sensitivity](algorithms/lanczos_guide.md#allocate-shots-by-sensitivity)).
 
 When several counts or the conditions share a reason, `print(workload)` prints it once, at the end, as `Reason 1: ...`, and each count that it explains reads `unknown (reason 1)`.
 
@@ -266,7 +266,7 @@ The estimate reports these readout counts:
 
 **`settings`.** A terminal batch's own repetitions do not multiply this count, while outer repetitions and `Repeat` do. A visited setting with zero repetitions counts one visit and no readout work. An outer batch with zero repetitions visits nothing.
 
-For example, a [sampled LCHS](algorithms/lchs.md#sampled-branch-pairs) Plan with 40,000 branch pairs and `repeats=2` declares one experiment with a range of 40,000 rows. Each row supplies its own parameter values, so the estimate counts 40,000 settings and 80,000 shots.
+For example, a [sampled LCHS](algorithms/lchs_evolution.md#sampled-branch-pairs) Plan with 40,000 branch pairs and `repeats=2` declares one experiment with a range of 40,000 rows. Each row supplies its own parameter values, so the estimate counts 40,000 settings and 80,000 shots.
 
 **`unique_settings`.** Repeated references add nothing. Two different circuit definitions count twice even if they are equivalent.
 
@@ -369,7 +369,7 @@ Nonempty `transpile_options` compiles one separate copy and counts that. The ori
 <a id="fold-a-selected-construction"></a>
 <a id="composition-stored-structure-and-lifetimes"></a>
 
-[Resource estimate bookkeeping](development/execution.md#resource-estimate-bookkeeping) describes how the estimator matches declared costs to a block and its resource context, how it combines sequences, parallel steps, repetitions and register lifetimes, how it sets aside readout bytes and how it limits its own work.
+[Resource estimate bookkeeping](development/resource_estimates.md#resource-estimate-bookkeeping) describes how the estimator matches declared costs to a block and its resource context, how it combines sequences, parallel steps, repetitions and register lifetimes, how it sets aside readout bytes and how it limits its own work.
 
 ## Source map
 

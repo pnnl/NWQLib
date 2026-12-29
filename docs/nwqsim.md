@@ -68,7 +68,7 @@ The runner accepts Qiskit-convention U and CX gates. Preparation translates the 
 
 Counts use NWQ-Sim's own sampling, while exact CPU readouts read the simulated state directly. Unsupported dynamic operations are not simulated by rerunning the circuit per shot. The per-gate print-only `PURITY_CHECK` diagnostic is disabled.
 
-The byte limits on input, output and arrays of known size (`max_input_bytes`, `max_output_bytes` and `max_buffer_bytes`) do not bound the whole process memory or additional SDK workspace. The file formats of the runner are described in [Backend adapter contract](development/execution.md#backend-adapter-contract).
+The byte limits on input, output and arrays of known size (`max_input_bytes`, `max_output_bytes` and `max_buffer_bytes`) do not bound the whole process memory or additional SDK workspace. The file formats of the runner are described in [Backend adapter contract](development/backend_adapters.md#backend-adapter-contract).
 
 ### Exact readouts and roundoff
 

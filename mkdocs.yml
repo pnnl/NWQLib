@@ -44,6 +44,7 @@ markdown_extensions:
       block_syntax: [dollar]
 
 extra_javascript:
+  - javascripts/section-links.js
   - javascripts/mathjax.js
   - https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js
 
@@ -104,15 +105,47 @@ nav:
           - Describe a circuit as a Program: ir.md
           - Compose blocks: blocks.md
   - Algorithm guides:
-      - Finite Pauli expectation: algorithms/expectation.md
-      - Chebyshev Lanczos: algorithms/lanczos.md
-      - LCHS: algorithms/lchs.md
-      - QPE: algorithms/qpe.md
-      - QLS: algorithms/qls.md
-      - GCiM: algorithms/gcim.md
-      - QFD: algorithms/qfd.md
-      - QSCI: algorithms/qsci.md
-      - QHD: algorithms/qhd.md
+      - Pauli expectation:
+          - Pauli expectations and quadratic forms: algorithms/expectation.md
+          - Pauli measurements and inference: algorithms/expectation_guide.md
+      - Chebyshev Lanczos:
+          - Lanczos from one state: algorithms/lanczos.md
+          - Lanczos moments and verification: algorithms/lanczos_guide.md
+      - LCHS:
+          - LCHS for a linear ODE: algorithms/lchs.md
+          - LCHS inputs, outputs and verification: algorithms/lchs_guide.md
+          - LCHS selection and accuracy: algorithms/lchs_accuracy.md
+          - LCHS evolution and sampled branch pairs: algorithms/lchs_evolution.md
+          - LCHS work and memory limits: algorithms/lchs_limits.md
+      - QPE:
+          - QPE for energy or phase: algorithms/qpe.md
+          - QPE estimators and verification: algorithms/qpe_guide.md
+          - QPE work and memory limits: algorithms/qpe_limits.md
+      - QLS:
+          - QLS for a linear system: algorithms/qls.md
+          - QLS encodings, solvers and errors: algorithms/qls_guide.md
+          - QLS circuit costs and planning limits: algorithms/qls_resources.md
+      - GCiM:
+          - GCiM with fixed or adaptive bases: algorithms/gcim.md
+          - GCiM diagnostics and chemistry: algorithms/gcim_guide.md
+          - GCiM matrix elements and shot allocation: algorithms/gcim_measurements.md
+          - ADAPT-GCiM basis growth and verification: algorithms/gcim_adapt.md
+      - QFD:
+          - QFD with time-evolved states: algorithms/qfd.md
+          - QFD measurements and diagnostics: algorithms/qfd_guide.md
+      - QSCI:
+          - QSCI from measured occupations: algorithms/qsci.md
+          - QSCI preparations, counts and reanalysis: algorithms/qsci_guide.md
+          - QSCI determinant selection and energy correction: algorithms/qsci_selection.md
+          - QSCI for a Pauli Hamiltonian: algorithms/qsci_pauli.md
+      - QHD:
+          - QHD on a box: algorithms/qhd.md
+          - QHD readout and verification: algorithms/qhd_guide.md
+          - QHD grids, time evolution and encoding: algorithms/qhd_model.md
+          - QHD with equality and inequality constraints: algorithms/qhd_constrained.md
+          - QHD box refinement: algorithms/qhd_refinement.md
+          - QHD fault-tolerant resources: algorithms/qhd_resources.md
+          - QHD numerical guarantees and planning limits: algorithms/qhd_limits.md
   - Backends:
       - Choose a backend: backends.md
       - Local Aer: aer.md
@@ -173,7 +206,11 @@ nav:
       - Input cost controls: development/input_contracts.md
       - Program checks: development/program_checks.md
       - Exact dense synthesis: development/dense_synthesis.md
-      - Execution and storage: development/execution.md
+      - Execution and storage:
+          - Preparation, submission and recovery: development/execution.md
+          - Resource estimation from a circuit description: development/resource_estimates.md
+          - Saved Runs, Results and reports: development/archives.md
+          - Backend adapter contract: development/backend_adapters.md
       - Result reporting: development/reports.md
       - Error evidence internals: error_evidence.md
       - Engineering constants: ENGINEERING_CONSTANTS.md

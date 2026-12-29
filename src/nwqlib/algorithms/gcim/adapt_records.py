@@ -570,7 +570,7 @@ class BoundedCandidate(Record):
 
     `eta_resolution`. The second term bounds the change of `eta` beyond
     first order when the norm conditions in the
-    [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth) hold, and its
+    [GCiM guide](../../algorithms/gcim_adapt.md#bounded-ritz-growth) hold, and its
     inputs here are variance proxies. It is a conditional empirical
     resolution, not a confidence bound.
 

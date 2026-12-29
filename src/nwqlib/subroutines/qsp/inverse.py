@@ -13,7 +13,7 @@ so that a perfectly conditioned A still gives a domain with ``a < 1``
 otherwise the supplied ``kappa``, which must cover that value. With
 ``kappa="auto"``, the analytic periodic encoding passes
 ``alpha / min(sigma_min, encoded gap)``, rounded outward (see
-[Compact periodic stencil](../../algorithms/qls.md#compact-periodic-stencil)
+[Compact periodic stencil](../../algorithms/qls_guide.md#compact-periodic-stencil)
 in the QLS guide). Every ``kappa`` below is that domain parameter.
 
 The criterion is a relative residual. For each eigenvalue (Hermitian

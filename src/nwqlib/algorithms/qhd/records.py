@@ -160,7 +160,7 @@ class QHDBlock(Record):
     the circuit applies. Grid point i of variable j is qubit ``j K + i``, for
     K grid points per variable. A number projector on s qubits is the
     product ``prod n`` of their number operators ``n = (I - Z)/2``, one for
-    each variable of its [support table](../../algorithms/qhd.md#terms).
+    each variable of its [support table](../../algorithms/qhd_guide.md#terms).
 
     Attributes:
         kind: ``"kinetic"`` for the hopping on one link of a variable's
@@ -705,7 +705,7 @@ class QHDAnalysis(Result):
 
     `print(result)` shows both points, the mode status and the valid probability. The
     fields below are read-only. The fields of [`Result`][nwqlib.core.analysis.Result]
-    are present too. The guide's [readout](../../algorithms/qhd.md#readout) section
+    are present too. The guide's [readout](../../algorithms/qhd_guide.md#readout) section
     explains both points and the tie window.
 
     The candidate minimizes the evaluated binary64 objective among valid points with
@@ -1348,7 +1348,7 @@ class QHDVerification(Record):
     Replaying the original classical evolution checks consistency, not independent
     accuracy. The `VerificationReceipt` names what produced the result and the
     reference it compares. The guide's
-    [explicit verification](../../algorithms/qhd.md#explicit-verification) section
+    [explicit verification](../../algorithms/qhd_guide.md#explicit-verification) section
     describes what each comparison checks and what it does not establish. The default
     tolerances are untuned, and the
     [engineering constants](../../ENGINEERING_CONSTANTS.md#explicit-workflow-and-reference-controls)

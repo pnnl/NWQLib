@@ -5,7 +5,7 @@ The Method evolves the time-dependent Hamiltonian of Leng et al., arXiv:2303.014
 schedule's kinetic and potential weights a and b (``schedules``), K the kinetic operator on a finite grid
 of the box and V the diagonal of objective values. Leng et al.'s Algorithm 1, p. 44, is the reference
 workflow. It meshes the box, prepares an initial state, applies one product-formula step per time step
-and measures the position. The QHD guide, ``docs/algorithms/qhd.md``, section "Source map", names the
+and measures the position. The QHD guide, ``docs/algorithms/qhd_guide.md``, section "Source map", names the
 paper, version and equation behind each step, or marks the step as standard or NWQLib's own.
 
 NWQLib departs from Algorithm 1 in these choices, each stated with its reason where the code makes it.
@@ -2836,8 +2836,9 @@ class QHD(Method):
     The attributes and notes below say where a setting departs from Algorithm 1 of Leng
     et al. (2023). Its step 6 measures one grid point, while QHD reports the best
     observed and the most probable point of the observed outcomes. The
-    [QHD guide](../../algorithms/qhd.md) explains the grids, schedules, initial states
-    and readout, and its [source map](../../algorithms/qhd.md#source-map) gives the
+    [grid model](../../algorithms/qhd_model.md) explains the grids, schedules and
+    initial states. See [readout](../../algorithms/qhd_guide.md#readout) for the two point
+    rules. The [source map](../../algorithms/qhd_guide.md#source-map) gives the
     paper location of each step or marks it as standard or NWQLib's own.
 
     `max_work` and `max_bytes` limit the [work units](../../glossary.md#work-units) and
@@ -2942,7 +2943,7 @@ class QHD(Method):
             units, the scalar and array operations that planning counts. A work unit is
             not a measured CPU operation or a time. A rejection names the stage and the
             value of `max_work` or `max_bytes` to set
-            ([cost](../../algorithms/qhd.md#cost-and-existing-evidence)). See
+            ([cost](../../algorithms/qhd_guide.md#cost-and-existing-evidence)). See
             `max_work` above.
 
     Encodings:
@@ -2978,7 +2979,7 @@ class QHD(Method):
         the first Magnus term. Eq. (E.3) and Algorithm 1 of Leng et al. (2023) take the
         left endpoint, which leaves the product first order in the step even with
         symmetric placement, so no left-endpoint rule is offered
-        ([Split-step classical evaluation](../../algorithms/qhd.md#split-step-classical-flavor)).
+        ([Split-step classical evaluation](../../algorithms/qhd_model.md#split-step-classical-flavor)).
 
         `trotter_order=1` uses the potential-then-kinetic ordering of Algorithm 1 of
         Leng et al. (2023). Order 2 uses the symmetric composition of Strang (1968),
@@ -3140,7 +3141,7 @@ class QHD(Method):
     # whose weight relative to the potential, a(t)/b(t), is largest at t = 0
     # and decays afterwards. On a Dirichlet grid it has no excited kinetic
     # component, whose phase would depend on the step count
-    # (docs/algorithms/qhd.md, "Initial states and preparation"). Under the
+    # (docs/algorithms/qhd_model.md, "Initial states and preparation"). Under the
     # quadratic schedule both terms are present at t = 0, so it is not an
     # eigenstate of H(0) and gives no adiabatic guarantee. On the periodic
     # grid it equals the uniform state (initial_state.KineticGroundState).

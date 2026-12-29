@@ -254,7 +254,7 @@ class LCHSFixedShotPrecision(Record):
             where the alternative is `lchs` (the kernel sum), `filter` or
             `product`. Under `lchs_kernel="auto"` it ends with `on grid` and
             the label of its kernel and quadrature pair, from the
-            [list of pairs](../../algorithms/lchs.md#automatic-kernel-and-grid).
+            [list of pairs](../../algorithms/lchs_accuracy.md#automatic-kernel-and-grid).
         smallest_row: The route with the smallest recovery factor among the
             routes that this planning pass accepted and compared, in the same
             form. See `smallest_row` above.

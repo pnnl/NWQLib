@@ -132,9 +132,9 @@ The derivations below have their own pages, beside the methods that use them.
 | [LCHS node encodings and joint generators](algorithms/lchs_derivations.md#node-encodings) | The node, label and completion mappings, the error relations of a joint or single-operator construction, and the constant-source preparation with its signed compensation |
 | [Analytic Low–Somma preparation](algorithms/lchs_derivations.md#analytic-preparation) | The finite Chebyshev tail and aliasing relations and the probability, direction, dilution and amplification relations, apart from the current numerical components, which leave the total preparation error unknown |
 | [Apel–Berntson kernel and its radius](algorithms/lchs_derivations.md#apel-berntson) | The source theorems, the supplied-radius adaptation and its premises, and the stationary equations of the two heuristic objectives |
-| [Lanczos scalar roundoff](algorithms/lanczos.md#scalar-readout-error-of-one-moment) | The conditional scalar moment allowance beside the comparison that uses it, separate from state, restoration and sampling error |
+| [Lanczos scalar roundoff](algorithms/lanczos_guide.md#scalar-readout-error-of-one-moment) | The conditional scalar moment allowance beside the comparison that uses it, separate from state, restoration and sampling error |
 | [Canonical QSP phase synthesis](algorithms/qsp_phase_derivation.md) | The canonical inverse nonlinear Fourier transform for real Chebyshev and complex Laurent targets, with its sufficient rules and numerical residual |
-| [QSCI selection and preparations](algorithms/qsci.md#selection) | The variational bound of the projected energy, the two-state gain that ranks candidates, the measured-space correction and the determinant amplitudes prepared by excitation groups, with the code of each step in the [QSCI source map](algorithms/qsci.md#sources-and-code-map) |
+| [QSCI selection and preparations](algorithms/qsci_selection.md#selection) | The variational bound of the projected energy, the two-state gain that ranks candidates, the measured-space correction and the determinant amplitudes prepared by excitation groups, with the code of each step in the [QSCI source map](algorithms/qsci_guide.md#sources-and-code-map) |
 
 [Section 13](#13-implementation-and-evidence-index) gives the code and the repository checks for each result, and [Section 14](#14-open-mathematical-problems) lists open problems.
 
@@ -570,7 +570,7 @@ For the phases, take a unit $b$ and $y=(A/\alpha)^{-1}b$. If $|\kappa\sigma P(\s
 
 for the recovered vector $\tilde y$.
 
-NWQLib's `residual_check_value` and phase residual stand in for $e_P$ and $\delta_P$ without an arithmetic enclosure, so a comparison that uses them is nominal ([Error components](algorithms/qls.md#error-budget)). The phase residual exists only after the first circuit preparation of a [Run](glossary.md#run) computes the phases. Before that, a Plan states the relation with $\delta_P$ replaced by the phase target $\tau$, on the condition that the synthesis meets $\tau$ ([Phase synthesis in a Run](algorithms/qls.md#phase-synthesis-in-a-run)).
+NWQLib's `residual_check_value` and phase residual stand in for $e_P$ and $\delta_P$ without an arithmetic enclosure, so a comparison that uses them is nominal ([Error components](algorithms/qls_guide.md#error-budget)). The phase residual exists only after the first circuit preparation of a [Run](glossary.md#run) computes the phases. Before that, a Plan states the relation with $\delta_P$ replaced by the phase target $\tau$, on the condition that the synthesis meets $\tau$ ([Phase synthesis in a Run](algorithms/qls_guide.md#phase-synthesis-in-a-run)).
 
 For large $\kappa$, Proposition 23 gives degree about $\kappa\log(2/\epsilon_{\rm inv})$, within the form $O(\kappa\log(\kappa/\epsilon))$ of [Childs et al. (2017)](https://arxiv.org/abs/1511.02306v2), Lemmas 17–19, Eqs. (74), (77), (88).
 
@@ -748,7 +748,7 @@ If the pre-amplification block differs from $aV$ by at most $e_B$, where $V$ is 
 r_{\rm OAA}=3e_B(1+4a^2)+12ae_B^2+4e_B^3\le6e_B+6e_B^2+4e_B^3.
 ```
 
-For the shared LCHS construction, NWQLib evaluates the sharper recovered relation $\Phi_a(d)$ given under [Shared-route phase target](algorithms/lchs.md#shared-route-phase-target) (`qsp_evolution_error_terms`). It adds the child-encoding contribution once after recovery. The general perturbation bound above remains valid.
+For the shared LCHS construction, NWQLib evaluates the sharper recovered relation $\Phi_a(d)$ given under [Shared-route phase target](algorithms/lchs_evolution.md#shared-route-phase-target) (`qsp_evolution_error_terms`). It adds the child-encoding contribution once after recovery. The general perturbation bound above remains valid.
 
 **Proof.** For $r>\tau$, Kapteyn's inequality gives $|J_r(\tau)|\le e^{-\psi}$ and Watson's gives $|J_r(\tau)|\le e^{-\psi}/\sqrt{2\pi\Delta}$. Since $\psi'(r)=\operatorname{acosh}(r/\tau)$ increases with $r$, $\psi(r+jh)\ge\psi(r)+jh\theta$, and the Watson prefactor decreases with $r$, so summing either geometric majorant gives the first bound.
 
@@ -852,7 +852,7 @@ This is an exact affine-table factorization. It applies to a rotation position s
 
 **Origin: Derived in NWQLib. Evidence: proved from norm inequalities.**
 
-Suppose all required stage bounds have been converted into one physical vector error $\|x-y\|\le\delta$. A fixed-step run does not supply all of them. Its [Pauli pruning](algorithms/lchs.md#pauli-pruning) value, propagated with the elapsed time of each application, is one component of this $\delta$ and leaves the total unknown. Put $r=\|y\|$ and $w\ge\|O\|$. Then
+Suppose all required stage bounds have been converted into one physical vector error $\|x-y\|\le\delta$. A fixed-step run does not supply all of them. Its [Pauli pruning](algorithms/lchs_limits.md#pauli-pruning) value, propagated with the elapsed time of each application, is one component of this $\delta$ and leaves the total unknown. Put $r=\|y\|$ and $w\ge\|O\|$. Then
 
 ```math
 \bigl|\|x\|^2-\|y\|^2\bigr|\le\delta(2r+\delta),\qquad |x^\dagger Ox-y^\dagger Oy|\le w\delta(2r+\delta).
@@ -1059,7 +1059,7 @@ For diffusion-only rings at $q=1,2$, the ideal product error is zero and automat
 
 Quantum Hamiltonian descent (QHD) evolves a finite-grid state under $H(t)=a(t)T+b(t)V$, where $T$ is a kinetic operator and $V$ is a tabulated objective. A time-evolution approximation, a probability readout, and an optimization statement are distinct mathematical objects. The following results connect these objects only where their premises justify it.
 
-Several QHD words below have the narrow senses given in [QHD terms](algorithms/qhd.md#terms): support table, layer, running phase total, error sources, kept state, tie window and point rule.
+Several QHD words below have the narrow senses given in [QHD terms](algorithms/qhd_guide.md#terms): support table, layer, running phase total, error sources, kept state, tie window and point rule.
 
 For the range-checked arithmetic in QHD planning, put $\nu_{\rm fp}=2^{-1022}$, $\lambda=2^{-1074}$, and let $\Omega$ be the largest finite binary64 number. A nonzero multiplicative result must have exact magnitude in $[\nu_{\rm fp},\Omega]$, reading its binary64 operands as exact reals. A rounded result equal to $\nu_{\rm fp}$ or $\Omega$ needs an exact boundary check. A zero is accepted as exact only when its operands or the mathematical construction establish it. Under round-to-nearest arithmetic these conditions justify the relative-error model, and power-of-two scalings that pass these checks are exact. Finite addition and subtraction may produce exact subnormal intermediate values under gradual underflow. Positive error terms are evaluated exactly or outward, so a positive term below $\lambda$ is reported as $\lambda$.
 

@@ -586,7 +586,7 @@ def test_one_reference_method_name_requests_that_method_and_unknown_names_are_re
 
     panel = build_gcim_chemistry_problem("H 0 0 0; H 0 0 0.74", reference_methods="MP2").reference_panel
     assert panel["mp2"]["status"] == "computed" and panel["ccsd"]["status"] == "not_requested"
-    # The value PySCF 2.14 gave in the chemistry example of docs/algorithms/gcim.md,
+    # The value PySCF 2.14 gave in the chemistry example of docs/algorithms/gcim_guide.md,
     # within the iterative-solver tolerance class used above.
     assert panel["e_mp2"] == pytest.approx(-1.12989738099, rel=0.0, abs=1.0e-8)
     attempts, rhf = [], scf.RHF

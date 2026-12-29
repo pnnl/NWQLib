@@ -12,7 +12,7 @@ Every object on this page imports from `nwqlib.algorithms.gcim`, except `PairEst
 
 `FixedGCIM` solves the discretized Hill-Wheeler problem of [Zheng et al. (2023)](https://arxiv.org/abs/2212.09205v1), Eq. (13). `ADAPT` follows [Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3).
 
-The guide to [GCiM](../../algorithms/gcim.md), the generator-coordinate-inspired method, explains the matrix elements, their error bounds and the adaptive screening rule. Its [source and code map](../../algorithms/gcim.md#source-and-code-map) gives the paper location of each step.
+The guide to [GCiM](../../algorithms/gcim.md), the generator-coordinate-inspired method, explains the matrix elements, their error bounds and the adaptive screening rule. Its [source and code map](../../algorithms/gcim_guide.md#source-and-code-map) gives the paper location of each step.
 
 ## Solve in a fixed basis
 

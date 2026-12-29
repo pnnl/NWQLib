@@ -269,7 +269,7 @@ class BinaryEstimate(Record):
 
     `ExpectationStatistics.populations` holds one per measured label or
     setting, as the [Expectation
-    guide](../../algorithms/expectation.md) describes. The fields below are
+    guide](../../algorithms/expectation_guide.md) describes. The fields below are
     read-only.
 
     Attributes:

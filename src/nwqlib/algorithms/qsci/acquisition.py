@@ -356,20 +356,23 @@ def run_counts(run):
     rule. The counts and their per-setting provenance (run, attempt, job,
     PUB (primitive unified bloc) position, preparation record, target and
     requested shots) are those that `QSCIResult.acquisition` returns. Pass
-    them to `QSCI.analyze_counts`, which measures nothing. For example,
-    after a failed `submit`:
+    them to `QSCI.analyze_counts`, which measures nothing. If all settings
+    returned counts and the analysis exceeded its memory limit, reopen
+    the Run with its matching backend and choose a new limit in bytes.
 
-        run = nwqlib.load_run(directory)
-        counts = run_counts(run)
-        result = method.revise(max_bytes=None).analyze_counts(run.plan.reconstruction.measurement_problem, acquisition=counts)
+        with nwqlib.load_run(directory, backend=backend) as run:
+            counts = run_counts(run)
+            measured = run.plan.reconstruction.measurement_problem
+            method = run.plan.method.revise(max_bytes=budget_in_bytes)
+        result = method.analyze_counts(measured, acquisition=counts)
 
     Args:
         run (Run): An open Run of a quantum QSCI Plan, for example from
             `nwqlib.load_run`.
 
     Returns:
-        counts (OccupationCounts): One setting per measured preparation, in
-            Plan order.
+        counts (OccupationCounts): One counts table per setting in Plan
+            order. A guided setting can combine several allocations.
 
     Raises:
         TypeError: If `run` is not a Run of a QSCI Plan.

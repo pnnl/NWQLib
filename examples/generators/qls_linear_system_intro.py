@@ -195,7 +195,7 @@ show_card(result, reference, check, predicted, seconds, peak_bytes)
 # - **Input.** The input is a square invertible NumPy array with real or complex entries, a Qiskit `SparsePauliOp` with a supplied `QLS(kappa=K)` bound on the encoded inverse gap, or a periodic stencil. Planning refuses a SciPy CSR matrix with an `ApplicabilityError`. For a small matrix, `.toarray()` converts it ([Supply inputs](../docs/inputs.md)).
 # - **Output.** `result.x` is the physical solution, that is, the solution in the problem's own scale and units. It is available from exact readout, in which the simulator computes the amplitudes without shot sampling, subject to numerical rounding. Finite-shot runs return one requested quantity instead (Go deeper B).
 # - **Size.** A dimension that is not a power of two is padded and uses a dense block encoding, which costs many more CX gates. `plan` reports the qubits before anything runs.
-# - **Conditioning.** With automatic dense spectral selection, the encoded inverse-gap parameter is $\kappa_{\rm be}=\alpha/\sigma_{\min}(A)$ for block normalization $\alpha$. The polynomial domain parameter $\kappa$ covers this ratio and has a floor of 1.01 ([QLS guide](../docs/algorithms/qls.md)).
+# - **Conditioning.** With automatic dense spectral selection, the encoded inverse-gap parameter is $\kappa_{\rm be}=\alpha/\sigma_{\min}(A)$ for block normalization $\alpha$. The polynomial domain parameter $\kappa$ covers this ratio and has a floor of 1.01 ([QLS guide](../docs/algorithms/qls_guide.md)).
 #
 #   The parameter $\kappa$ is at least the condition number of $A$, and Go deeper A compares the two. For large $\kappa$ the degree is about $\kappa\ln(2/\epsilon)$ for the requested accuracy $\epsilon$, and the CX count and the run time grow with the degree.
 #
@@ -362,7 +362,7 @@ show_table([
 # %% [markdown]
 # The allowance and its two parts, the polynomial's check value and the phase term, are numerical values without an arithmetic enclosure, so a ratio above one would say only that the measured error exceeds them. It would not show that the polynomial missed $\epsilon$, and the total error of $x$ stays unknown either way.
 #
-# To compare the measured error with a number of your choice, pass `relative_tolerance` to `QLSVerification` ([error components](../docs/algorithms/qls.md#error-budget)).
+# To compare the measured error with a number of your choice, pass `relative_tolerance` to `QLSVerification` ([error components](../docs/algorithms/qls_guide.md#error-budget)).
 #
 # With the default parameters, the error map in the result card has one sign and resembles the smoothest temperature mode of the plate. That mode belongs to the smallest eigenvalue, at the edge of the interval the polynomial must cover, where the polynomial's error is largest.
 #

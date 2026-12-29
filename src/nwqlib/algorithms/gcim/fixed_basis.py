@@ -436,7 +436,7 @@ class PencilSampling(_ConstructorDisplay, Record):
     because a setting with few shots can form an entry of S and the lowest
     Ritz value depends nonlinearly on S. At the same total shots the
     allocation can lower the median error and raise the large errors, as
-    the [GCiM guide](../../algorithms/gcim.md#pilot-and-main-shot-allocation)
+    the [GCiM guide](../../algorithms/gcim_measurements.md#pilot-and-main-shot-allocation)
     measures.
 
     **Fallback to the uniform split.** Every setting gets the uniform split
@@ -457,7 +457,7 @@ class PencilSampling(_ConstructorDisplay, Record):
     `shot_allocation`
     ([`ShotAllocation`][nwqlib.algorithms.gcim.fixed_basis.ShotAllocation])
     records the decision, and the
-    [GCiM guide](../../algorithms/gcim.md#pilot-and-main-shot-allocation)
+    [GCiM guide](../../algorithms/gcim_measurements.md#pilot-and-main-shot-allocation)
     describes the two stages.
 
     **Planning checks.** For `FixedGCIM` and `QFD`, planning rejects a
@@ -3418,8 +3418,9 @@ class FixedGCIM(Method):
 
     `overlap_cutoff` can be changed after the run with
     `result.analyze(overlap_cutoff=...)`, which reuses the same matrix
-    elements. The [GCiM guide](../../algorithms/gcim.md) describes the matrix
-    elements, their error bounds and the solve.
+    elements. See [matrix elements](../../algorithms/gcim_measurements.md)
+    for the measurements and [the projected solve](../../algorithms/gcim_guide.md#inspect-numerical-diagnostics-and-error-bounds)
+    for the energy and its error bounds.
 
     The projected problem is the discretized Hill-Wheeler problem of
     Zheng et al. (2023), Eq. (13), with matrix elements Eqs. (14)-(15). The

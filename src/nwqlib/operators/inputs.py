@@ -1051,7 +1051,7 @@ def ingest_cartesian(dissipative=None, hamiltonian=None, *, dissipative_lower_bo
     the shift and the error bounds that depend on it are conditional on your
     statement.
 
-    The [LCHS guide](../algorithms/lchs.md#declared-lower-bound) gives the
+    The [LCHS guide](../algorithms/lchs_guide.md#declared-lower-bound) gives the
     effect of `ell_u` on shots, which routes gain from it and what a wrong
     value does.
     The value enters the content identifier, because it decides the shift

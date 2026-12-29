@@ -52,7 +52,7 @@ class GCIMChemistryProblemData:
     The sign rule fixes signs only. Degenerate orbitals can still be
     returned in another rotation of their subspace, and binary64 rounding
     can still decide between generators whose gradients tie in exact
-    arithmetic ([GCiM guide](../../algorithms/gcim.md#adaptive-generator-coordinates)).
+    arithmetic ([GCiM guide](../../algorithms/gcim_adapt.md#adaptive-generator-coordinates)).
 
     Requested reference calculations give application context and do not
     certify the solver.
@@ -586,7 +586,7 @@ def chemistry_reference_diagnostic(
 
     It runs no calculation. The values give application context, not a
     bound on the error of E or an identification of the ground state. The
-    [GCiM guide](../../algorithms/gcim.md#chemistry-inputs-and-reference-energies)
+    [GCiM guide](../../algorithms/gcim_guide.md#chemistry-inputs-and-reference-energies)
     prints the report section of such a diagnostic.
 
     Args:

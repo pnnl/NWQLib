@@ -262,7 +262,7 @@ class QuadraticSchedule(_ConstructorDisplay, Record):
     condition after Eq. (1) of Leng et al. (2023). `gamma = 0` gives the
     time-independent model `a = b = 1`. A decaying ratio does not by itself establish
     convergence on a finite grid or in a finite time. The guide's
-    [schedules](../../algorithms/qhd.md#schedules-and-coefficient-rule) section compares
+    [schedules](../../algorithms/qhd_model.md#schedules-and-coefficient-rule) section compares
     the three schedules.
 
     The methods give the point values, interval integrals and derivative bounds that
@@ -453,7 +453,7 @@ class CubicSchedule(_ConstructorDisplay, Record):
     however, runs the shifted form
     ([`ShiftedCubicSchedule`][nwqlib.algorithms.qhd.schedules.ShiftedCubicSchedule])
     under that name, and with `s = 1` only that form reproduces the Rz counts of their
-    Table II ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)).
+    Table II ([circuit synthesis](../../algorithms/qhd_model.md#circuit-synthesis)).
 
     **Damping and gradient factor.** For the classical Hamiltonian
     `a |p|**2/2 + b f(x)`, Hamilton's equations `x' = a p` and `p' = -b grad f` give
@@ -630,7 +630,7 @@ class ShiftedCubicSchedule(_ConstructorDisplay, Record):
 
     Liu et al. (2026) run this form under the name QHD-C in their code, and with
     `s = 1` only this form reproduces the Rz counts of their Table II
-    ([circuit synthesis](../../algorithms/qhd.md#circuit-synthesis)).
+    ([circuit synthesis](../../algorithms/qhd_model.md#circuit-synthesis)).
 
     The methods give the point values, interval integrals and derivative bounds that
     planning and

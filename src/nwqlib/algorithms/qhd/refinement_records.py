@@ -87,7 +87,7 @@ class BoxRefinement(Record):
     The defaults are listed as "Box refinement defaults", "Box refinement scaling and
     potential_gain" and "Box refinement stall split" in the
     [engineering constants](../../ENGINEERING_CONSTANTS.md#safety-factors-and-workflow-defaults),
-    and the guide's [box refinement](../../algorithms/qhd.md#box-refinement) section
+    and the guide's [box refinement](../../algorithms/qhd_refinement.md#box-refinement) section
     gives the evidence behind them.
 
     Attributes:
@@ -191,7 +191,7 @@ class BoxRefinement(Record):
         describes every point of the run.
 
     Stall split:
-        `"best_region"` finds the [resolved valley](../../algorithms/qhd.md#terms) of an
+        `"best_region"` finds the [resolved valley](../../algorithms/qhd_guide.md#terms) of an
         axis marginal with the largest ratio of its smaller peak to the valley. It scores
         each strict side of that valley by the objective at the side's most probable
         joint grid point, and continues on the lower-scoring side only, together with the
@@ -572,7 +572,7 @@ class RefinementLevel(Record):
     outcome, which is every outcome of the binary encoding and a one-hot outcome with
     one excitation per variable. Coordinates are in the original variables, taken from
     the level's grid, except ``unit_point``, which is in the search model's unit
-    coordinates. The guide's [box refinement](../../algorithms/qhd.md#box-refinement)
+    coordinates. The guide's [box refinement](../../algorithms/qhd_refinement.md#box-refinement)
     section defines the intervals, axis masses, joint bound and next box.
 
     `split_declined`. With ``stall_split="best_region"``, a level whose box rule returned
@@ -582,7 +582,7 @@ class RefinementLevel(Record):
     - the split budget is spent
     - the next level cannot run
     - the readout has no tie window
-    - no valley passes the [resolution screen](../../algorithms/qhd.md#terms)
+    - no valley passes the [resolution screen](../../algorithms/qhd_guide.md#terms)
 
     Attributes:
         level: Level number, starting at 1.
@@ -1003,7 +1003,7 @@ class BoxRefinementResult(Record):
 
         - the symbolic expansion
         - the running total of the initial state and tables
-        - a [kept state](../../algorithms/qhd.md#terms)
+        - a [kept state](../../algorithms/qhd_guide.md#terms)
         - a classical evolution
         - a circuit construction
 

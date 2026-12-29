@@ -518,7 +518,7 @@ print(f"search of all {my_values.size} grid points: smallest objective {my_value
 #
 # **A `ConstrainedOptimization` adds equalities $h_i(x)=0$ and inequalities $g_j(x)\le 0$, and `solve_augmented_lagrangian` solves it by a sequence of ordinary QHD solves, called rounds.**
 #
-# Each round adds multiplier and penalty terms to the objective, runs QHD on that effective objective, reads one point and updates the multipliers and the penalty there. The [QHD guide](../docs/algorithms/qhd.md#constrained-problems) gives the formulas and their sources.
+# Each round adds multiplier and penalty terms to the objective, runs QHD on that effective objective, reads one point and updates the multipliers and the penalty there. The [QHD guide](../docs/algorithms/qhd_constrained.md#constrained-problems) gives the formulas and their sources.
 #
 # The cell minimizes $(x-1)^2+(y-1)^2$ on the unit disk $x^2+y^2\le 1$. The continuous solution is $x^\star=(1/\sqrt2,1/\sqrt2)$ with $f^\star=3-2\sqrt2$, where the constraint is active with multiplier $\sqrt2-1$.
 #
@@ -547,7 +547,7 @@ disk = solve_augmented_lagrangian(disk_problem, qhd=disk_method, execution="clas
 disk_reference = constrained_grid_minimum(disk)  # evaluates f and g at all 16 grid points
 
 # %% [markdown]
-# With `execution="classical"` the rounds evolve the finite-difference grid model classically and simulate no circuit. A circuit for a round's effective objective also splits the potential, the kinetic operator and the one-hot [links](../docs/algorithms/qhd.md#terms), so its distribution can differ from that of the classical round at the same step count.
+# With `execution="classical"` the rounds evolve the finite-difference grid model classically and simulate no circuit. A circuit for a round's effective objective also splits the potential, the kinetic operator and the one-hot [links](../docs/algorithms/qhd_guide.md#terms), so its distribution can differ from that of the classical round at the same step count.
 #
 # The next cell therefore estimates the cost of that circuit for each round and runs it at the same 80 steps. Its table sets the classical work beside the circuit cost and each round's point beside the circuit's probability there.
 #
@@ -670,7 +670,7 @@ show_table([(item.iteration + 1, item.penalty, item.inequality_multipliers[0], i
 # ### Your own constraints
 #
 # - **Constraints.** Each entry of `equalities` is a SymPy expression $h$ with $h=0$, and each entry of `inequalities` is an expression $g$ with $g\le 0$. A problem with an equality must set `feasibility_tolerance`, because a grid seldom contains a point where $h=0$ exactly.
-# - **Options.** `options=AugmentedLagrangian(...)`, imported from `nwqlib.algorithms.qhd`, sets the penalty, the tolerances, scales for constraints in different units, the [point rule](../docs/algorithms/qhd.md#terms) and the stopping rule. Go deeper D covers slack variables for inequalities.
+# - **Options.** `options=AugmentedLagrangian(...)`, imported from `nwqlib.algorithms.qhd`, sets the penalty, the tolerances, scales for constraints in different units, the [point rule](../docs/algorithms/qhd_guide.md#terms) and the stopping rule. Go deeper D covers slack variables for inequalities.
 # - **Cost.** Each round is one QHD solve on the same grid, and a run makes at most `max_iterations` of them. A larger penalty can increase the effective objective's range and the counted work of classical evolution. The range need not increase monotonically, because the objective, multiplier term and penalty can cancel.
 # - **Refusal.** A later round whose planning exceeds `max_work` ends the run with status `inner_failed`.
 #
@@ -789,7 +789,7 @@ show_table([
 #
 # This quadratic schedule, NWQLib's default `QuadraticSchedule`, is the one recommended for general nonconvex problems by [Kushnir et al. (2025)](https://arxiv.org/abs/2409.03121v1), Sec. 2.1. [Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1) use the cubic schedule of Eq. (C.4) for the numerical experiments of App. C.2.1. `CubicSchedule` provides that schedule.
 #
-# The hopping term uses the central-difference stencil of [Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1), Eq. (F.7). The potential follows the occupation-operator encoding of [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Sec. IV.A, Eqs. (9)–(10). The source map of the [QHD guide](../docs/algorithms/qhd.md) gives the source of each step, with the paper location and page where one exists.
+# The hopping term uses the central-difference stencil of [Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1), Eq. (F.7). The potential follows the occupation-operator encoding of [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Sec. IV.A, Eqs. (9)–(10). The source map of the [QHD guide](../docs/algorithms/qhd_guide.md) gives the source of each step, with the paper location and page where one exists.
 #
 # </details>
 
@@ -834,11 +834,11 @@ plt.show()
 #
 # Each converted inequality $g_j\le0$ appends one slack coordinate to the inner problem, after the original variables and in constraint order. The slack belongs to the normalized inequality $G_j=g_j/s_{g,j}$, where $s_{g,j}$ is the scale of that inequality (`inequality_scales`, 1 by default).
 #
-# An unsimplified PHR term involving $r$ variables needs a [support table](../docs/algorithms/qhd.md#terms) with $K^r$ entries. If the normalized inequality is additively separable after grouping by variable, expanding its slack term produces supports of at most two variables.
+# An unsimplified PHR term involving $r$ variables needs a [support table](../docs/algorithms/qhd_guide.md#terms) with $K^r$ entries. If the normalized inequality is additively separable after grouping by variable, expanding its slack term produces supports of at most two variables.
 #
 # #### Planning round 0 of each form
 #
-# The cell plans the three options for the affine family of the [QHD guide](../docs/algorithms/qhd.md#slack-variables-for-inequality-constraints), $f=\sum_i(x_i-1/2)^2$ and $g=\sum_i x_i-3\le 0$ on $[0,1]^8$. It uses the binary periodic grid with $K=4$ points per variable, one step and total time 0.001.
+# The cell plans the three options for the affine family of the [QHD guide](../docs/algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints), $f=\sum_i(x_i-1/2)^2$ and $g=\sum_i x_i-3\le 0$ on $[0,1]^8$. It uses the binary periodic grid with $K=4$ points per variable, one step and total time 0.001.
 #
 # `plan_augmented_lagrangian(problem, *, qhd, options, execution, shots, seed)` returns `(preprocessing, representation, plan)` for an unrefined round 0. It performs preprocessing, representation selection and QHD planning, with no Run, circuit preparation, evolution or grid-reference solve. Its counts are planning and resource-formula results, not runtime measurements.
 
@@ -893,7 +893,7 @@ display(HTML(f"<p>Trial accepted: {trial.accepted}, {escape(trial.reason)}.</p>"
 #
 # Quantum Plans use this circuit-cost rule even when their eventual backend is a statevector simulator, so a lower CX count alone does not promise a faster Aer run.
 #
-# For 14 original variables of the same family, the [QHD guide](../docs/algorithms/qhd.md#slack-variables-for-inequality-constraints) reports that PHR was refused before its table was formed, while forced slack required 1,830 CX per circuit. These are planning numbers from the guide, not runs of this notebook.
+# For 14 original variables of the same family, the [QHD guide](../docs/algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints) reports that PHR was refused before its table was formed, while forced slack required 1,830 CX per circuit. These are planning numbers from the guide, not runs of this notebook.
 #
 # #### Classical execution
 #
@@ -936,7 +936,7 @@ show_table([(item.iteration + 1, ", ".join(slack_forms[item.iteration]["forms"].
 # %% [markdown]
 # #### Point and multiplier update with a slack variable
 #
-# The slack changes the inner problem, and the outer iteration remains that of the PHR algorithm. The round selects a [joint inner point](../docs/algorithms/qhd.md#terms), projects it to $x$, and evaluates the original $f$, $h$ and kept $g$ there.
+# The slack changes the inner problem, and the outer iteration remains that of the PHR algorithm. The round selects a [joint inner point](../docs/algorithms/qhd_guide.md#terms), projects it to $x$, and evaluates the original $f$, $h$ and kept $g$ there.
 #
 # The tentative multipliers are `lambda+ = lambda_bar + rho H(x)` and `mu+ = max(0, mu_bar + rho G(x))`, where:
 #
@@ -960,11 +960,11 @@ show_table([(item.iteration + 1, ", ".join(slack_forms[item.iteration]["forms"].
 #
 # #### Reading the table
 #
-# For any round with an [`InnerRepresentation`](../docs/algorithms/qhd.md#terms), including one with no added slack, `effective_value` is the PHR value $L_k$, the effective objective of round $k$, evaluated from the original $f$, $h$ and kept $g$ at the projected point. Its `effective_value_source` is `evaluated`.
+# For any round with an [`InnerRepresentation`](../docs/algorithms/qhd_guide.md#terms), including one with no added slack, `effective_value` is the PHR value $L_k$, the effective objective of round $k$, evaluated from the original $f$, $h$ and kept $g$ at the projected point. Its `effective_value_source` is `evaluated`.
 #
 # `inner_value` and `inner_value_source` record separately the value of the inner objective at the selected joint point and its `table` or `evaluated` source. `most_probable` selects a joint grid mode, whose projection need not be the mode of the marginal distribution on $x$.
 #
-# The recorded probability, tie deficit and [tie window](../docs/algorithms/qhd.md#terms) belong to the selected joint inner grid point. They are not marginal probabilities or tie diagnostics after summing over the slack coordinates.
+# The recorded probability, tie deficit and [tie window](../docs/algorithms/qhd_guide.md#terms) belong to the selected joint inner grid point. They are not marginal probabilities or tie diagnostics after summing over the slack coordinates.
 #
 # #### The slack grid and its bound
 #
@@ -974,7 +974,7 @@ show_table([(item.iteration + 1, ", ".join(slack_forms[item.iteration]["forms"].
 #
 # For each converted inequality, `SlackAxis.error_bound` holds an upward-rounded evaluation of the slack-grid excess formula, using this round's entering multiplier and penalty.
 #
-# Read as a bound on the excess from finite-grid rather than continuous slack minimization, `SlackAxis.error_bound` requires the cap and mesh assumptions stated in the [QHD guide](../docs/algorithms/qhd.md#slack-variables-for-inequality-constraints). It establishes no bound on the quality of a point that QHD selects, on the error of the probability distribution or on the continuous constrained optimum.
+# Read as a bound on the excess from finite-grid rather than continuous slack minimization, `SlackAxis.error_bound` requires the cap and mesh assumptions stated in the [QHD guide](../docs/algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints). It establishes no bound on the quality of a point that QHD selects, on the error of the probability distribution or on the continuous constrained optimum.
 #
 # `InnerRepresentation.error_bound` is the sum of the per-axis bounds, rounded upward again. `report()` includes this total slack-grid bound, which the table shows.
 #

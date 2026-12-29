@@ -61,7 +61,7 @@ class LCHSVerification(Record):
 
     A discrepancy is numerical evidence for this input, not a proven error
     bound. The
-    [LCHS guide](../../algorithms/lchs.md#explicit-checks-and-saved-results)
+    [LCHS guide](../../algorithms/lchs_guide.md#explicit-checks-and-saved-results)
     shows a complete check.
 
     `reference`. The references other than `"selected_grid"` are:

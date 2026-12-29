@@ -163,7 +163,7 @@ class SensitivityAllocation(Record):
     proposal in proportion to `weights`, or the uniform split when
     `fallback_reason` is set, with the floor `floors[i]` set aside first
     whenever the proposal falls below it ([Allocation rule and its
-    limits](../../algorithms/lanczos.md#allocation-rule-and-its-limits)).
+    limits](../../algorithms/lanczos_guide.md#allocation-rule-and-its-limits)).
     The fields below are read-only.
 
     Attributes:

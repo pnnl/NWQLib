@@ -297,7 +297,7 @@ print(record.arbitrary_rotations, record.exact_t,
 8 2 392.90509710918684
 ```
 
-This circuit has 8 arbitrary rotations and 2 exact T gates, and the leading-order estimate at a total budget of `1e-4` is 392.9 T. Preparing the same `Plan` and compiling it with `compile_logical(prepared, rz_err="total", epsilon=1e-4)` counted 348 T and T-inverse gates in the final circuit (NWQEC 0.1.2 and Qiskit 2.5.2). The [QHD guide](algorithms/qhd.md#fault-tolerant-resources) states the counting convention, the budgeted Clifford replacement, the assumptions of the estimate and the totals over an augmented-Lagrangian run or a box refinement.
+This circuit has 8 arbitrary rotations and 2 exact T gates, and the leading-order estimate at a total budget of `1e-4` is 392.9 T. Preparing the same `Plan` and compiling it with `compile_logical(prepared, rz_err="total", epsilon=1e-4)` counted 348 T and T-inverse gates in the final circuit (NWQEC 0.1.2 and Qiskit 2.5.2). The [QHD guide](algorithms/qhd_resources.md#fault-tolerant-resources) states the counting convention, the budgeted Clifford replacement, the assumptions of the estimate and the totals over an augmented-Lagrangian run or a box refinement.
 
 ## Models and sources {#models-and-sources}
 

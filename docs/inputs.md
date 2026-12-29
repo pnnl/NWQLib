@@ -4,7 +4,7 @@
 
 For example, `LinearSystem(A=[[2, 1], [1, 2]], b=[1, 0])` stores a copy of that matrix and right-hand side, and the [Method](glossary.md#method) chooses its circuit construction and any embedding it needs.
 
-For a molecule, `build_gcim_chemistry_problem` builds the Hamiltonian from a PySCF geometry and basis. It needs the `chemistry` extra ([chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies)).
+For a molecule, `build_gcim_chemistry_problem` builds the Hamiltonian from a PySCF geometry and basis. It needs the `chemistry` extra ([chemistry inputs](algorithms/gcim_guide.md#chemistry-inputs-and-reference-energies)).
 
 ## Inputs each Method accepts
 
@@ -14,7 +14,7 @@ A Problem keeps each input in the representation you supply, and not every Metho
 | --- | --- | --- |
 | `ExpectationMethod` | Finite Pauli, or dense Hermitian observable with dimension ≤16 | Dense, CSR, CSC or Pauli matrix-vector products in the original dimension |
 | QLS (quantum linear system solver) | Dense, finite Pauli, supported periodic input, or a supplied `SelectedBlock` encoding bound to the original A | Dense A and an explicit numerical right-hand side |
-| LCHS (linear combination of Hamiltonian simulation) | Dense A, a finite Pauli sum, Hermitian parts from `ingest_cartesian`, a Hermitian band operator from `ingest_band`, a supplied block encoding from `ingest_block_encoding` ([LCHS inputs](algorithms/lchs.md#inputs)), or a supported `PeriodicStencil` | Dense A |
+| LCHS (linear combination of Hamiltonian simulation) | Dense A, a finite Pauli sum, Hermitian parts from `ingest_cartesian`, a Hermitian band operator from `ingest_band`, a supplied block encoding from `ingest_block_encoding` ([LCHS inputs](algorithms/lchs_guide.md#inputs)), or a supported `PeriodicStencil` | Dense A |
 | QPE | Dense Hamiltonian or unitary, or finite Pauli Hamiltonian | Dense spectral input |
 | Lanczos, `FixedGCIM`, `ADAPT` | Finite Pauli input is accepted directly, dense matrices of dimension at most 16 are converted automatically, and larger dense matrices or CSR/CSC input require `input_conversion="dense_pauli"`. Every conversion is checked against `max_bytes`. | Original dense, CSR, CSC or Pauli access, with Method-specific preparation rules |
 

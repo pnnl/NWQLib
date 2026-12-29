@@ -871,7 +871,7 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
     their reasons, scores, `eta`, `rho` and `delta`. It also records the
     energy decrease and kept overlap rank that each solve actually gave,
     without clipping a rise. The
-    [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth) works
+    [GCiM guide](../../algorithms/gcim_adapt.md#bounded-ritz-growth) works
     through an example.
 
     **Sampled eligibility rule.** With shots, the score divides sampled
@@ -975,7 +975,7 @@ class BoundedRitzGrowth(_ConstructorDisplay, Record):
     - With shots, its only evaluated extension passes the rule without a
       finite score, and the growth ends with `no_admissible_candidate`.
 
-    The [GCiM guide](../../algorithms/gcim.md#bounded-ritz-growth)
+    The [GCiM guide](../../algorithms/gcim_adapt.md#bounded-ritz-growth)
     describes an adjacent repeat of a generator with `A**2 = -I`, for which
     the growth can end in one of these ways.
 
@@ -1137,7 +1137,7 @@ class ADAPT(Method):
     unselected generators, and the run stops as soon as the integer count
     is at least `ceil(T)`. The QuGCM implementation instead uses a max rule
     with 10% and a warmup
-    ([GCiM guide](../../algorithms/gcim.md#defaults-and-stopping)).
+    ([GCiM guide](../../algorithms/gcim_adapt.md#defaults-and-stopping)).
 
     For example, with `max_iterations=8` and `t_user=10`, the flat counter
     can fire only for pools of at most 42 generators.
@@ -1151,7 +1151,7 @@ class ADAPT(Method):
     not proof of ground-state accuracy.
 
     `result.analyze(overlap_cutoff=...)` solves the saved basis again at
-    another cutoff. The [GCiM guide](../../algorithms/gcim.md) describes the
+    another cutoff. The [GCiM guide](../../algorithms/gcim_adapt.md) describes the
     screening rule, the pools and the stopping rules.
 
     **How matrix elements are obtained.** For a basis of b states, ADAPT by
@@ -1271,7 +1271,7 @@ class ADAPT(Method):
 
     A failing circuit raises `ApplicabilityError` before that query is
     measured. The
-    [GCiM guide](../../algorithms/gcim.md#how-matrix-elements-are-obtained)
+    [GCiM guide](../../algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)
     describes both constructions and their costs.
 
     `basis_growth`. Bounded Ritz growth screens no gradients, so

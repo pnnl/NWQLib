@@ -1,8 +1,8 @@
 # Run on a backend
 
-<a id="prepared-execution"></a>Use `prepare` and `submit` instead of `solve` when you want to cap circuits, shots and saved data before anything runs, look at the circuits before they are measured, or run on a provider whose jobs can stay pending. `solve` creates its own [Run](glossary.md#run) and closes it before returning.
+<a id="prepared-execution"></a>Use `solve(plan, limits=...)` when you want the completed [Result](glossary.md#result) in one call. It waits for the Method to finish and closes its [Run](glossary.md#run). Use `prepare` and `submit` to inspect circuits before measurement, choose a Run folder or keep control while jobs are pending. Both routes accept `ExecutionLimits`.
 
-A [`Plan`](glossary.md#plan) holds the [Problem](glossary.md#problem), the configured [Method](glossary.md#method), the output, the scientific settings and the randomness, together with the construction that `plan(...)` chose and its costs, computed before any circuit exists. `prepare` creates one `Prepared` object attached to an open `Run`, and `submit` advances that Run. A pending provider job stays reachable through the returned Run.
+A [`Plan`](glossary.md#plan) holds the [Problem](glossary.md#problem), the configured [Method](glossary.md#method), the output, the scientific settings and the randomness, together with the construction that `plan(...)` chose and its costs, computed before the backend prepares the circuits. `prepare` creates one `Prepared` object attached to an open `Run`, and `submit` advances that Run. A pending provider job stays reachable through the returned Run.
 
 ## Run locally with limits
 
@@ -61,7 +61,15 @@ with prepared.run as run:
 
 Constructing the backend reads no credentials and does not contact the service. Remote execution requires a Run folder. When `directory` is omitted, the Run creates `~/.nwqlib/runs/<run_id>`, which `run.directory` reports. The `Plan` and the prepared backend circuits are saved before submission. Preparation may itself wait for remote compilation.
 
-Until the original Result is ready, `run.resume()` retrieves the outcomes of outstanding jobs from the provider and lets the Method take its next step. `run.wait()` repeats that operation until a [Result](glossary.md#result) is available or its explicit timeout expires. Once the original Result is ready, both calls return immediately. To retrieve a pending [additional measurement](run_archives.md#additional-measurements), call `refresh_submissions(run=run)` from `nwqlib.execution`.
+After submission, choose how far to advance the Run. If you closed it, [reopen its folder](run_archives.md#reopen-the-saved-run) first.
+
+| Goal | Call | Can it submit more circuits? |
+| --- | --- | --- |
+| Retrieve pending jobs only | `refresh_submissions(run=run)` from `nwqlib.execution` | No. It saves new observations, including pending [additional measurements](run_archives.md#additional-measurements). |
+| Advance the Method once | `run.resume()` | Yes, if the Method needs another setting. Inspect `run.result` to see if it finished. |
+| Wait for the original Result | `run.wait(timeout=...)` | Yes. It repeats `resume` until completion, failure or timeout. |
+
+Once the original Result is ready, `resume` and `wait` return immediately. For a measurement saved by an earlier refresh, look up its attempt in `run.trace.events` and call `run.completed_observation(attempt)`.
 
 A retrieval error is raised to the caller after the other pending jobs have been read and their results saved. The Run keeps the locator of the original provider job (the saved reference to the job, such as its job ID), and nothing is submitted again. To collect the jobs later, close the Run and reopen its folder with `load_run`, as [Continue an interrupted run](run_archives.md#save-and-reopen-pending-work) shows. A second `submit(prepared)` raises `RuntimeError` and submits nothing ([Run a Plan again](#run-a-plan-again)).
 
@@ -69,7 +77,7 @@ The [IBM](ibm.md), [IonQ](ionq.md), [Nexus](nexus.md), [Slurm](slurm.md) and [NW
 
 ## Limits on circuits, shots and data {#limits-on-circuits-shots-and-data}
 
-`ExecutionLimits` caps the work of one Run. Before preparing or executing a `Plan` with fixed [settings](glossary.md#setting), the Run checks how many circuit preparations, measurements and shots the Plan still needs. The pilot and main stages of Lanczos with `SensitivitySampling` and of `FixedGCIM` and QFD with `PencilSampling` need two circuits per setting and the `total_shots` of both stages. A Plan of these Methods without a setting to measure, as for an operator that is a multiple of the identity, needs no circuit and no shot. Quantum RWPE checks one circuit and one shot at each step. [ADAPT](algorithms/gcim.md#continue-and-reanalyze) checks the remaining queries for the current matrix, extension rows, gradient screen or energy evaluation. With `PencilSampling`, it checks both [final stages](algorithms/gcim.md#pilot-and-main-stages-in-adapt) once growth has selected the basis. Each backend call sets its circuits and shots aside before it starts.
+`ExecutionLimits` caps the work of one Run. Before preparing or executing a `Plan` with fixed [settings](glossary.md#setting), the Run checks how many circuit preparations, measurements and shots the Plan still needs. The pilot and main stages of Lanczos with `SensitivitySampling` and of `FixedGCIM` and QFD with `PencilSampling` need two circuits per setting and the `total_shots` of both stages. A Plan of these Methods without a setting to measure, as for an operator that is a multiple of the identity, needs no circuit and no shot. Quantum RWPE checks one circuit and one shot at each step. [ADAPT](algorithms/gcim_adapt.md#continue-and-reanalyze) checks the remaining queries for the current matrix, extension rows, gradient screen or energy evaluation. With `PencilSampling`, it checks both [final stages](algorithms/gcim_measurements.md#pilot-and-main-stages-in-adapt) once growth has selected the basis. Each backend call sets its circuits and shots aside before it starts.
 
 Each new step compares the work already counted plus the outstanding requests with the current limits. If you prepared the first of two settings and then request both, only the second needs a new preparation. If you already measured the first, the Run also subtracts that measurement and its requested shots from the remaining work. A [direct submission](run_archives.md#settings-submitted-directly) checks just the work you requested. A further measurement of a setting stays counted in full. After `run.extend_limits` raises a limit, `run.resume()` continues unfinished work. To request [additional counts](run_archives.md#additional-measurements) after the original Result is ready, use `run.measure_extra(source)`.
 
@@ -147,7 +155,7 @@ A request can fail, for example because the provider refuses to cancel a job tha
 - If the read of that job fails too, the raised error is the request's, with a note naming the read's error.
 - While the job has not ended, a later `run.cancel()` or `run.resume()` sends the request again and reads the job.
 
-A job recorded as ended receives no further request. `run.wait()` returns the Result when the saved outcomes complete it. On cancellation, [RWPE](algorithms/qpe.md#continuation-and-saved-evidence) returns the Gaussian after the steps it has applied, or the prior if there were none. [ADAPT](algorithms/gcim.md#continue-and-reanalyze) can report the last pencil it solved during growth once it has no pending growth queries. If it has yet to solve one, the Result has no energy. A remote compilation that has ended before submission leaves no job to wait for.
+A job recorded as ended receives no further request. `run.wait()` returns the Result when the saved outcomes complete it. On cancellation, [RWPE](algorithms/qpe_guide.md#continuation-and-saved-evidence) returns the Gaussian after the steps it has applied, or the prior if there were none. [ADAPT](algorithms/gcim_adapt.md#continue-and-reanalyze) can report the last pencil it solved during growth once it has no pending growth queries. If it has yet to solve one, the Result has no energy. A remote compilation that has ended before submission leaves no job to wait for.
 
 If cancellation leaves the Method without a Result, `run.wait()` raises `RunFailed` when a required operation has failed or was cancelled. Otherwise it raises `RuntimeError` and names the Run's folder if it has one.
 
@@ -199,7 +207,7 @@ The Methods below refuse `settings="all"` before a Run is created, because their
 | --- | --- |
 | ADAPT | Its later queries act on generators chosen from earlier outcomes. |
 | Lanczos with `SensitivitySampling` | The pilot measurements determine the main-stage shots for each moment. |
-| `FixedGCIM` or QFD with [`PencilSampling`](algorithms/gcim.md#pilot-and-main-shot-allocation) | The pilot measurements determine the main-stage shots for each setting of the projected matrices. |
+| `FixedGCIM` or QFD with [`PencilSampling`](algorithms/gcim_measurements.md#pilot-and-main-shot-allocation) | The pilot measurements determine the main-stage shots for each setting of the projected matrices. |
 | Random-walk phase estimation (RWPE) | Each RWPE feedback angle depends on the outcomes before it. |
 
 For these Methods, `prepare(plan)` prepares the next setting.

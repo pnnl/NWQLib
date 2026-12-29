@@ -167,7 +167,7 @@ def test_compared_accuracy_settings_solve_within_their_own_inverse_tolerance():
     from nwqlib.resources import ResourceContext
 
     A, b = np.array([[1.1, 0.1], [0.1, 0.9]]), np.array([1.0, 0.25])
-    exact = np.array([25 / 28, 5 / 28])  # Closed form in docs/algorithms/qls.md.
+    exact = np.array([25 / 28, 5 / 28])  # Closed form in docs/algorithms/qls_guide.md.
     epsilons = (0.1, 0.01, 0.001)
     comparison = nwqlib.compare(LinearSystem(A=A, b=b), methods=tuple(QLS(epsilon_inv=e) for e in epsilons),
                                 seed=7, context=ResourceContext(basis="cx"))
@@ -180,7 +180,7 @@ def test_compared_accuracy_settings_solve_within_their_own_inverse_tolerance():
         assert _relative_error(result.x, exact) <= _relative_error_bound(result) + 1e-9
         degrees.append(row.plan.reconstruction.degree)
         cx.append(row.estimate.quantity("cx").fact.value.value)
-    # docs/algorithms/qls.md: a smaller epsilon_inv raises the degree and the CX count.
+    # docs/algorithms/qls_guide.md: a smaller epsilon_inv raises the degree and the CX count.
     # Only the ordering is asserted, because CX counts depend on the Qiskit version.
     assert degrees == sorted(degrees) and degrees[0] < degrees[-1]
     assert cx == sorted(cx) and cx[0] < cx[-1]

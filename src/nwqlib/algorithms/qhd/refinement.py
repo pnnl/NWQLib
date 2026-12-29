@@ -1811,7 +1811,7 @@ def refine_box(
     under `point_rule="mode_or_mean"`, off-grid conditional means. Nothing establishes
     that it is a continuous or global optimum.
 
-    The guide's [box refinement](../../algorithms/qhd.md#box-refinement) section
+    The guide's [box refinement](../../algorithms/qhd_refinement.md#box-refinement) section
     explains each rule and its evidence.
 
     Args:

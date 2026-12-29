@@ -61,7 +61,7 @@ class KernelReflectionPolynomial:
             parameter `alpha/sigma_min(A)` or the caller's bound on it (the
             `kappa` argument of [`QLS`][nwqlib.algorithms.qls.method.QLS]).
             That parameter can exceed `sigma_max(A)/sigma_min(A)`
-            ([QLS guide](../../algorithms/qls.md#inputs-scale-and-padding)).
+            ([QLS guide](../../algorithms/qls_guide.md#inputs-scale-and-padding)).
         kr_eta: Kernel-reflection approximation parameter in `(0, 1]`.
     """
 

@@ -1,6 +1,6 @@
 # QLS {#qls-api}
 
-Use `LinearSystem(A=..., b=...)` with `QLS`, the quantum linear system solver. Its `solver` chooses the inverse polynomial or an explicitly configured shortcut model. The [QLS guide](../../algorithms/qls.md) explains physical outputs, normalization, spectral assumptions and shortcut restrictions.
+Use `LinearSystem(A=..., b=...)` with `QLS`, the quantum linear system solver. Its `solver` chooses the inverse polynomial or an explicitly configured shortcut model. The [QLS guide](../../algorithms/qls_guide.md) explains physical outputs, normalization, spectral assumptions and shortcut restrictions.
 
 ```python
 from nwqlib.algorithms.qls import QLS, QLSVerification
@@ -45,7 +45,7 @@ from nwqlib.algorithms.qls import QLS, QLSVerification
 
 ## Phases of the QSVT sequence
 
-A quantum [Plan](../../glossary.md#plan) holds the target of its phases in `plan.reconstruction.phase_recipe`. A [Run](../../glossary.md#run) computes the phases once, when it prepares its first circuit. `result.phase_record` names these phases, and `result.phase_error` gives their residual ([Phase synthesis in a Run](../../algorithms/qls.md#phase-synthesis-in-a-run)).
+A quantum [Plan](../../glossary.md#plan) holds the target of its phases in `plan.reconstruction.phase_recipe`. A [Run](../../glossary.md#run) computes the phases once, when it prepares its first circuit. `result.phase_record` names these phases, and `result.phase_error` gives their residual ([Phase synthesis in a Run](../../algorithms/qls_guide.md#phase-synthesis-in-a-run)).
 
 ::: nwqlib.algorithms.qls.primary_records.QLSPhaseRecipe
     options:
@@ -72,7 +72,7 @@ A quantum [Plan](../../glossary.md#plan) holds the target of its phases in `plan
 - Classical execution needs a dense A. QLS has no CSR or CSC variant.
 - The solution vector is a simulator output, not a hardware measurement.
 
-[Limitations and open work](../../ROADMAP.md#qls) lists the open items. The [QLS source map](../../algorithms/qls.md#sources-and-code-map) gives the paper, equation and implementing function of each step. To add a method of your own, see [Extending NWQLib](../extending.md).
+[Limitations and open work](../../ROADMAP.md#qls) lists the open items. The [QLS source map](../../algorithms/qls_guide.md#sources-and-code-map) gives the paper, equation and implementing function of each step. To add a method of your own, see [Extending NWQLib](../extending.md).
 
 ## References
 

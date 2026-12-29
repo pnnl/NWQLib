@@ -240,7 +240,7 @@ show_card(result, coordinates, initial, v_penalty, u_dirichlet, predicted, secon
 #
 # - **Equation and sign.** NWQLib solves $\dot v=-Av+f$, so a heat generator $B$ enters as $A=-B$. The source is constant in time.
 # - **Assumption.** The Hermitian part $L$ of $A$ must have no negative eigenvalue. Here it has none, so no shift is added (`make_l_psd=False`).
-# - **Size.** Two system qubits hold the four temperatures, and an address register labels the weighted branches (Section 9). Each computational basis state of the address register is an [address slot](../docs/algorithms/lchs.md#solve-a-linear-ode). Section 4 lists the width and the address qubits.
+# - **Size.** Two system qubits hold the four temperatures, and an address register labels the weighted branches (Section 9). Each computational basis state of the address register is an [address slot](../docs/algorithms/lchs_guide.md#solve-a-linear-ode). Section 4 lists the width and the address qubits.
 # - **Output.** `result.solution` holds the complex temperatures with scale and phase, from exact readout, in which the simulator computes every amplitude without shot sampling, subject to numerical rounding.
 #
 # ## 2. What it costs

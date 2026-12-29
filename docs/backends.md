@@ -134,7 +134,7 @@ Interrupted submissions follow these rules on every provider:
 | NWQ-Sim, local | Result directory `<spool>/<submission>`, where `spool` is the directory of `NWQSimBackend` that holds its result files |
 | IonQ | None. No exact job lookup has been checked for the IonQ v0.4 API, so a lost IonQ acknowledgement stays uncertain |
 
-The rules that each backend connection implements are listed in [Backend adapter contract](development/execution.md#backend-adapter-contract).
+The rules that each backend connection implements are listed in [Backend adapter contract](development/backend_adapters.md#backend-adapter-contract).
 
 ## Estimate and inspect resources
 

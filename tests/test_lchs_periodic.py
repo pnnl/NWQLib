@@ -353,7 +353,7 @@ def test_periodic_solution_matches_the_dense_exponential_within_planned_bounds(q
     result=solve(chosen)
     # Method-error-bounded class: for this unit initial state the planned kernel, k-quadrature, Strang and
     # preparation bounds together bound the L2 error of the physical vector before circuit rounding
-    # (docs/algorithms/lchs.md, Error budget for heat flow on a ring). The added 1e-8 is an allowance for
+    # (docs/algorithms/lchs_accuracy.md, Error budget for heat flow on a ring). The added 1e-8 is an allowance for
     # statevector rounding, not a derived bound. The budget must stay below the smallest defect
     # displacement, about .08 for a lost mass factor, for the check to discriminate.
     bound=sum(item.fact.value.value for item in chosen.facts)

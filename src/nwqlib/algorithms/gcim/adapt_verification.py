@@ -47,7 +47,7 @@ class AdaptVerificationOptions(Record):
     - Sector expectations do not prove sector membership.
     - The signed spin contamination keeps its sign.
 
-    The [GCiM guide](../../algorithms/gcim.md) gives the work limits of these
+    The [GCiM guide](../../algorithms/gcim_adapt.md#cost-of-verification) gives the work limits of these
     checks.
 
     `residual_tolerance`. For a result without shot sampling, the residual

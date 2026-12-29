@@ -1,6 +1,14 @@
 # Maintenance
 
-<a id="maintenance-runbook"></a>This page gives the checks and procedures for each kind of change. The rules they enforce are in [Contribution policy](FRAMEWORK.md). [Set up, test and build](development/setup.md) gives the basic commands. The user guides describe the current API and change with it.
+<a id="maintenance-runbook"></a>Choose a check that would fail if the change gave a scientist the wrong quantity, lost data or repeated work. [Set up, test and build](development/setup.md) covers installation. The [contribution policy](FRAMEWORK.md) gives the rules behind these checks.
+
+| Change | Start with | What the check establishes |
+| --- | --- | --- |
+| A guide, example or API docstring | [Documentation checks](#documentation-checks) | Examples run in reading order, links resolve and the built reference includes its declared entries |
+| A formula, default or limit | [Change recipes](#change-recipes) and [tolerance classes](#tolerance-classes-in-tests) | The public result and the cost agree with an independent calculation or an observed operation |
+| Preparation, submission or saving | [Trace the affected operation](CODE_TOUR.md) and [check the restart point](development/execution.md#write-order-and-crash-windows) | Reopening uses the original job and counts the work once |
+| An example notebook | [Notebook generation](#notebook-generation) | Committed cells match the source. The execution test separately checks the result against a reference. |
+| An SDK or a platform | [Stable and latest environments](#stable-and-latest-environments) and [dependency follow-ups](#dependency-follow-ups) | The tested versions work together on the exercised paths. [Hosted checks](#hosted-simulator-checks) submit jobs separately. |
 
 ## Validation commands
 
@@ -61,6 +69,26 @@ The following notes apply to the test suite, the policy lint, the documentation 
     - ```` ```math ```` fences, which must not contain `<` before a letter because MkDocs passes their content to the page unescaped.
 - The optional rendered check reads an existing build, verifies directive targets and class/function documentation on API pages, and checks document links and HTML anchors. It performs no build, SDK import or network request. The default and the rendered checks do not determine whether explanatory prose accurately describes the code. That question still needs review.
 - When a change affects an existing example output, compare its scientific meaning, defaults and decisions with the current expected values or with a bounded before/after capture. A documentation-only edit does not require running every scientific example.
+
+### Documentation checks
+
+For a change to one guide, run its example test by page path. The quotes protect the brackets in the test name. For example, the QSCI overview, full guide and Pauli example each run in a separate Python namespace.
+
+```bash
+OMP_NUM_THREADS=1 python -m pytest \
+  'tests/test_examples.py::test_documentation_page_runs_and_matches_its_references[docs/algorithms/qsci.md]' \
+  'tests/test_examples.py::test_documentation_page_runs_and_matches_its_references[docs/algorithms/qsci_guide.md]' \
+  'tests/test_examples.py::test_documentation_page_runs_and_matches_its_references[docs/algorithms/qsci_pauli.md]' \
+  tests/test_examples.py::test_every_page_with_checks_or_skips_is_collected
+python -m mkdocs build --strict
+python docs/scripts/policy_lint.py --site-dir site
+```
+
+Each algorithm overview in `docs/algorithms/` uses the family name, such as `qsci.md`. Put the runnable path, the meaning of the result and the cost of a common choice together there. Keep longer examples with their prerequisites in `qsci_guide.md` or the corresponding family guide. Link to the section that answers the next question. A reader who enters at that section needs to know where its inputs came from.
+
+When moving a section, keep the inputs, assumptions and interpretation with the example. Run both pages. A code block that used a previous block's imports needs those imports on its new page. Check `DOC_CHECKS` and `EXPECTED_SKIPS` in `tests/test_examples.py` so that the reference calculation still runs beside its example. [Notebook generation](#notebook-generation) explains what the example tests skip.
+
+Update the navigation in `mkdocs.yml` and links in guides, docstrings and notebook sources. For an existing bookmark, put the old section IDs in a `span` with class `section-links` immediately before the Markdown link to the new page. Keep each ID on the corresponding heading there. `docs/javascripts/section-links.js` follows the rendered link with the original fragment. Check the old URL as well as the direct link.
 
 ### Record audits and poison controls
 

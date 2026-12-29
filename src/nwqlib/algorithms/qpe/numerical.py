@@ -20,7 +20,7 @@ Equation, theorem and page numbers below refer to these paper versions:
 
 Each routine's docstring states which step follows its paper, where NWQLib
 departs from it and what the departure means for the paper's guarantee. The
-family guide docs/algorithms/qpe.md collects these locations in its source
+family guide docs/algorithms/qpe_guide.md collects these locations in its source
 map. The routines work with phases in radians. Their returned value is the
 energy in operator units for a Hamiltonian or the principal eigenphase in
 radians for a unitary. records.public_estimate leaves that value unchanged,
@@ -171,7 +171,7 @@ def qcels_schedule_size(options, tau):
     With a mixed spectrum, finite shots or evolution error, such a replica
     minimum can win the fit and move the energy by 2*pi/(gbar*tau). Nothing
     in the Result reports this. The QPE guide's measured evidence
-    (docs/algorithms/qpe.md, "Measured evidence", row "QCELS replica on H4")
+    (docs/algorithms/qpe_guide.md, "Measured evidence", row "QCELS replica on H4")
     shows such a replica, with its inputs and environment. Consecutive powers
     0..P, which planned_power_schedule uses when num_times >= P, have no such near
     period.
@@ -874,7 +874,7 @@ def rwpe_choose(mean, std):
     if not isfinite(mean) or not isfinite(std) or std <= 0:
         raise ValueError("RWPE requires a finite Gaussian mean and positive width")
     time = 1/std
-    # Sign derived above and in docs/algorithms/qpe.md (RWPE). In the paper's
+    # Sign derived above and in docs/algorithms/qpe_guide.md (RWPE). In the paper's
     # notation this is omega_inv = mean + pi*std/2, as Eq. (6a) requires, not
     # Algorithm 1's mean - pi*std/2.
     feedback = -time*mean-pi/2

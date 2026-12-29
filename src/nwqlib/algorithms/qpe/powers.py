@@ -719,7 +719,7 @@ def _independent_powers(target, tau, terms, identity, pruned_mass, powers, confi
     displayed time, not the complete emitted-parameter subtotal. Source: the
     independent minimum-count rule of Childs et al.
     doi:10.1103/PhysRevX.11.011020, Sec. V B, with the second-order
-    coefficient of Prop. 10, Eq. (121). docs/algorithms/qpe.md states the
+    coefficient of Prop. 10, Eq. (121). docs/algorithms/qpe_guide.md states the
     per-power choice.
     """
     coefficients = tuple(value for _, value in terms)
@@ -876,7 +876,7 @@ def _dense_power_requirements(dimension, exponent, *, tau, squares, original_dim
     controlled matrix on width + 1 qubits adds the work, working bytes and
     kept circuit of _dense_synthesis.controlled_synthesis_size. Each block is
     checked on its own. Comparing the reported Plan total with a limit would
-    be a separate policy (docs/algorithms/qpe.md).
+    be a separate policy (docs/algorithms/qpe_guide.md).
     """
     width = dimension.bit_length() - 1
     synthesis_work, working_bytes, kept_bytes = controlled_synthesis_size(width + 1)

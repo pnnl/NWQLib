@@ -181,7 +181,7 @@ def show_energy_curve(thetas, energies, chosen, chosen_energy):
 # - The measured rule, `candidates="measured"`, admits every returned determinant with two electrons of each spin and its spin partner, the same determinant with the alpha and beta orbitals exchanged.
 # - The spin-string rule, `candidates="spin_strings"`, admits every product of an alpha string and a beta string that some shot contained, including products that no shot returned.
 #
-# Both rules grow the basis from the reference determinant to 32 determinants by the same [two-state energy gain](../docs/algorithms/qsci.md#selection) and diagonalize the same Hamiltonian.
+# Both rules grow the basis from the reference determinant to 32 determinants by the same [two-state energy gain](../docs/algorithms/qsci_selection.md#selection) and diagonalize the same Hamiltonian.
 
 # %%
 ## NWQLib: read the shots of each recorded setting
@@ -199,7 +199,7 @@ show_table(rule_rows(measured, spin_strings, SECTOR_GROUND_ENERGY_HA),
            ("Recorded counts, analyzed here", "Measured rule, including spin partners", "Spin-string rule"), digits=5)
 
 # %% [markdown]
-# Starting from the specified reference, the two [excitation groups](../docs/algorithms/qsci.md#double-excitation-groups) and the [window ordering](../docs/algorithms/qsci.md#two-window-orbital-mixing) `window_AB` ideally give two electrons of each spin in every shot. The shots counted above that hold another number show that the device departed from the ideal circuits.
+# Starting from the specified reference, the two [excitation groups](../docs/algorithms/qsci_guide.md#double-excitation-groups) and the [window ordering](../docs/algorithms/qsci_guide.md#two-window-orbital-mixing) `window_AB` ideally give two electrons of each spin in every shot. The shots counted above that hold another number show that the device departed from the ideal circuits.
 #
 # Each energy is the lowest eigenvalue of the Hermitian Hamiltonian on its 32 determinants, so it lies at or above the exact energy, and lower is closer. The spin-string rule gives the lower energy for these counts, which does not rank the two rules for other preparations, devices or samples.
 #

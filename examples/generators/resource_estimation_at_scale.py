@@ -531,7 +531,7 @@ except ValueError as refusal:
 #
 # The matrix $A=I+\tfrac14(2I-S-S^\dagger)$ acts on a periodic ring of $N=2^q$ sites, where $S$ shifts the site index by one. It is the finite-difference form of the screened Poisson equation $-\tfrac14u''+u=b$ with unit lattice spacing. The right-hand side is a product of one-qubit states and is not an eigenvector of $S$.
 #
-# QLS applies an odd polynomial $P$ of $A/\alpha$ that matches $1/(\kappa x)$ on $[1/\kappa,1]$ within the requested tolerance $\epsilon$. Here $\alpha$ is the normalization of the block encoding of $A$, and $\kappa$ is the encoded inverse-gap parameter ([QLS guide](../docs/algorithms/qls.md)). The Overview sets $\epsilon$ to 0.01 (`QLS_TOLERANCE`).
+# QLS applies an odd polynomial $P$ of $A/\alpha$ that matches $1/(\kappa x)$ on $[1/\kappa,1]$ within the requested tolerance $\epsilon$. Here $\alpha$ is the normalization of the block encoding of $A$, and $\kappa$ is the encoded inverse-gap parameter ([QLS guide](../docs/algorithms/qls_guide.md)). The Overview sets $\epsilon$ to 0.01 (`QLS_TOLERANCE`).
 #
 # The circuit uses the block encoding of $A$, forward or adjoint, once per polynomial degree, so the degree $d$ is the number of encoding queries.
 #
@@ -539,7 +539,7 @@ except ValueError as refusal:
 #
 # The spacing and coefficients stay fixed as the ring grows, so a larger $q$ means a larger domain, not a finer grid whose condition number grows like $N^2$. The Fourier eigenvalues of $A$ are $1+\tfrac12[1-\cos(2\pi k/N)]$, so its spectrum runs exactly from 1 to 2.
 #
-# The banded block encoding has normalization $\alpha=2$, which makes the encoded inverse-gap parameter $\kappa=\alpha/\sigma_{\min}=2$ at every $q$ (`kappa_be` in the [QLS guide](../docs/algorithms/qls.md)), equal here to the condition number of $A$. QLS applies $P$ with quantum singular value transformation.
+# The banded block encoding has normalization $\alpha=2$, which makes the encoded inverse-gap parameter $\kappa=\alpha/\sigma_{\min}=2$ at every $q$ (`kappa_be` in the [QLS guide](../docs/algorithms/qls_guide.md)), equal here to the condition number of $A$. QLS applies $P$ with quantum singular value transformation.
 #
 # </details>
 
@@ -864,7 +864,7 @@ print(f"{len(commuting_terms)} commuting terms, coefficient 1-norm {commuting.re
 # | RFE (randomized Fourier estimation) | Random powers, finite Fourier resolution, and an eigenstate and sample-budget assumption for its published precision theorem, which the default 97 draws do not meet. | A valid alternative workload, whose random schedule adds variation without helping the commutator comparison. |
 # | RWPE (random-walk phase estimation) | Continuous-time Hamiltonian access, a Gaussian prior and one-shot adaptive updates. The Gaussian width does not certify coverage, and future feedback points are not predicted. | Omitted from this static demonstration. |
 #
-# The [QPE guide](../docs/algorithms/qpe.md) describes each method. For these plans the QPE error model leaves these error sources unknown:
+# The [QPE guide](../docs/algorithms/qpe_guide.md) describes each method. For these plans the QPE error model leaves these error sources unknown:
 #
 # - spectral identification
 # - aliasing
@@ -1026,7 +1026,7 @@ show_qhd_table(QHD_GRID_POINTS,
 #
 # With finite shots, GCiM prepares each off-diagonal pair of trial states as one joint state of an ancilla qubit and the system. In each setting it measures the ancilla in X or Y together with one qubit-wise-commuting group of Pauli terms. Each diagonal entry measures its trial state once per group.
 #
-# Here $A$ and both trial states are real. The default `quadratures="auto"` therefore proves from the inputs that $H$ and $S$ are real and leaves out the Y settings, which measure imaginary parts ([real-only measurement](../docs/algorithms/gcim.md#how-matrix-elements-are-obtained)).
+# Here $A$ and both trial states are real. The default `quadratures="auto"` therefore proves from the inputs that $H$ and $S$ are real and leaves out the Y settings, which measure imaginary parts ([real-only measurement](../docs/algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)).
 #
 # </details>
 #

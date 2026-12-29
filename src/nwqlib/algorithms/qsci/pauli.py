@@ -145,7 +145,7 @@ def pauli_qsci(problem, *, reference, counts=None, caps=(32, 64, 128, 256, 512),
     """Select computational-basis configurations and compute their lowest Ritz energy.
 
     With counts, the CPU diagonalizes the Hamiltonian on the entire
-    [sampled subspace](../../algorithms/qsci.md#pauli-hamiltonian) if it fits
+    [sampled subspace](../../algorithms/qsci_pauli.md#pauli-hamiltonian) if it fits
     the last cap. This includes configurations disconnected from the reference.
     Larger samples use the same nested two-state energy ranking as molecular QSCI.
 
@@ -164,7 +164,7 @@ def pauli_qsci(problem, *, reference, counts=None, caps=(32, 64, 128, 256, 512),
             initial configuration and reference counts once toward the last cap.
             If their union exceeds it or counts are absent, each cap limits one
             selection step. Set `caps=None` to diagonalize on the entire union
-            regardless of size. This requires counts or initial configurations.
+            subject to `max_bytes`. This requires counts or initial configurations.
         initial (Iterable[int | str] | None): Basis indices or bitstrings to include
             with the reference. When selection is necessary, these starting
             configurations and the reference must fit in the first cap.

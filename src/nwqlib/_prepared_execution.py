@@ -1419,7 +1419,9 @@ class Run:
         """Analyze the original measurements together with selected additional counts.
 
         Each call starts with the original Result, keeps its pilot decisions
-        and uses the Run's current history of charges. It submits no work.
+        and includes all attempts in the Run's current trace. Only the
+        selected additional counts enter the new estimate. Listing one
+        measurement twice counts it once. No job is submitted.
         Choosing measurements after looking at the outcomes can invalidate
         statistical guarantees that assume a fixed sample size.
 
@@ -1442,6 +1444,10 @@ class Run:
             self._ensure_open()
             if self.result is None:
                 raise ValueError("finish the original measurements with run.wait() first")
+            # Start each comparison from the original data. The Run's trace
+            # counts every attempt, including extras omitted from this analysis.
+            # Two attempts can have identical counts and still contribute
+            # separate shots, so deduplicate only by acquisition identity.
             original = self.result.data
             selected = {chunk.acquisition_key: chunk for chunk in original.observations.chunks}
             for chunk in additional:
@@ -2249,7 +2255,11 @@ class Run:
         self._state["termination_reason"] = reason
 
     def resume(self, *, reanalyze=False, rebuild_preparations=False):
-        """Continue the Run once: retrieve pending results, let the Method go on, and return.
+        """Retrieve pending results and advance the Method, which can submit further work.
+
+        To retrieve existing jobs only, use `refresh_submissions(run=run)`
+        from `nwqlib.execution`. To continue until the original Result is
+        ready, use `run.wait()`.
 
         `resume` checks pending jobs before continuing the Method. A job
         that cannot be read does not keep the other jobs from being read and
@@ -6510,7 +6520,7 @@ def _admit_stage_workload(run, stage, request):
 def counts_shot_range(run):
     """The backend's inclusive range ``(lo, hi)`` of the shots of one counts request, or None when it names none.
 
-    An adapter may define ``counts_shot_range(run)`` (docs/development/execution.md,
+    An adapter may define ``counts_shot_range(run)`` (docs/development/backend_adapters.md,
     Backend adapter contract). Without it, as for Aer, NWQ-Sim and an
     adapter of the user's own, no range is known before preparation.
     """
@@ -6922,6 +6932,9 @@ def _admit_static_workload(plan, run, *, memory=False, settings=None):
             state["static_need"] = (circuits, shots)
     else:
         circuits, shots = state["static_need"]
+    # Cache the Plan totals only. A direct measurement can change both
+    # what the Run has spent and which settings still need work. Only
+    # the attempt assigned to a setting covers its requested shots.
     run.check_capacity(preparations=circuits - held[0], circuits=circuits - held[1], shots=shots - held[2])
     return first
 
@@ -6965,7 +6978,7 @@ def prepare_static(plan, *, run, settings="first"):
     fixes the shots of every point gives each point the same shots and a
     readout kind that an adapter's ``target_for`` treats alike, and
     ``target_for`` reads only these fields for these kinds
-    (docs/development/execution.md, Backend adapter contract).
+    (docs/development/backend_adapters.md, Backend adapter contract).
     Only its first point is resolved and checked for the whole experiment,
     and its points are counted from the axis bounds. Every other point,
     whose shots, estimate or trajectory positions can depend on the point,
@@ -7942,7 +7955,10 @@ def _merged_associations(submission, reported, *, run):
 def refresh_submissions(*, run: Run):
     """Check pending jobs and save new results without submitting any new work.
 
-    `Run.resume` and `Run.wait` call it, so most code never does.
+    Use this call to retrieve results without advancing the Method, or to
+    check an additional measurement after the original Result is ready.
+    `Run.resume` and `Run.wait` can submit later settings while the original
+    Result is pending. Both return immediately once it is ready.
 
     Each new result is saved with its attempt in one step and can be
     collected once. A job read twice still saves each result once, because

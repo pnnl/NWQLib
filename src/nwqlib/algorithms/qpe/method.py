@@ -1663,7 +1663,7 @@ class _QPEMethod(Method):
             of the Pauli coefficients with the identity included. Positive
             time step of `U = exp(-i*tau*H)`, in inverse operator units. The
             phase radius is pi, and smaller for SPE, as the
-            [QPE guide](../../algorithms/qpe.md) explains. Unitary input
+            [QPE guide](../../algorithms/qpe_guide.md) explains. Unitary input
             takes `None`.
         ctrl_power: Default `"auto"`, which picks
             `"trotter_error_budgeted"` for Pauli input and `"dense_exact"`
@@ -2269,7 +2269,7 @@ class QCELS(_QPEMethod):
     The finite grid search and bracket refinement have no global-optimum or
     uncertainty guarantee, and `interval` is None.
     `result.analyze(grid_size=...)` fits the same signals on another grid.
-    The [QPE guide](../../algorithms/qpe.md) describes the search and its
+    The [QPE guide](../../algorithms/qpe_guide.md) describes the search and its
     aliasing limits.
 
     `num_times`. For the time window A (10, or set by `max_time`),
@@ -2278,7 +2278,7 @@ class QCELS(_QPEMethod):
     powers 0 and 1. Otherwise power 0 is kept and `num_times` integer powers
     are spread over 1 through A. Their Theorems 1 and 2 do not describe
     that schedule, and its fit can land on a replica of the energy
-    ([QPE guide](../../algorithms/qpe.md#qcels-schedule)). `max_power`
+    ([QPE guide](../../algorithms/qpe_guide.md#qcels-schedule)). `max_power`
     limits the largest power in the schedule. For `num_times = 1`,
     that power is 1.
 
@@ -2365,7 +2365,7 @@ class SPE(_QPEMethod):
     approximation, independently of the randomized compiler of the paper.
 
     `interval` is None, and `result.analyze(grid_size=...)` scans the same
-    signals on another grid. The [QPE guide](../../algorithms/qpe.md) lists
+    signals on another grid. The [QPE guide](../../algorithms/qpe_guide.md) lists
     each departure from Wan et al. (2022).
 
     Attributes:
@@ -2448,7 +2448,7 @@ class RFE(_QPEMethod):
     assumes an eigenstate and enough draws, and the default M is far below
     the count it requires. `interval` is None. Changing K needs a new
     [Plan](../../glossary.md#plan). The
-    [QPE guide](../../algorithms/qpe.md) gives the sign convention and the
+    [QPE guide](../../algorithms/qpe_guide.md) gives the sign convention and the
     sample bound.
 
     Attributes:
@@ -2525,7 +2525,7 @@ class RWPE(_QPEMethod):
     unwinding of their Algorithm 2 are not implemented.
 
     The Gaussian interval is a model output, not a coverage guarantee. The
-    [QPE guide](../../algorithms/qpe.md) describes the finite range that the
+    [QPE guide](../../algorithms/qpe_guide.md) describes the finite range that the
     walk can explore.
 
     Attributes:

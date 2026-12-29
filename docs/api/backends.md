@@ -43,7 +43,7 @@ Every backend except Aer runs jobs that continue after Python exits. Save the [R
 
 The backend guides describe the workloads checked on [IBM hardware](../ibm.md#runs-on-ibm-hardware), the [IonQ simulator](../ionq.md#what-has-been-checked), the [Nexus emulator](../nexus.md#what-has-been-checked) and [NERSC Perlmutter](../slurm.md#what-has-been-checked).
 
-[Choose a backend](../backends.md) compares the backends, and [Backend adapter contract](../development/execution.md#backend-adapter-contract) states the rules every backend implements.
+[Choose a backend](../backends.md) compares the backends, and [Backend adapter contract](../development/backend_adapters.md#backend-adapter-contract) states the rules every backend implements.
 
 ::: nwqlib.backends.connection.AerBackend
     options:

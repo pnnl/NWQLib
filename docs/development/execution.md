@@ -6,6 +6,12 @@ An adaptive [Method](../glossary.md#method) chooses each next experiment from th
 
 Backend adapters implement native preparation, submission, retrieval and cancellation. Native means belonging to the backend's own SDK, so a native circuit is the object that the backend executes, such as a Qiskit circuit for Aer or a pytket circuit for Nexus.
 
+| Guide | What to look up |
+| --- | --- |
+| <span class="section-links"><a id="resource-estimate-bookkeeping"></a><a id="estimate-a-construction-directly"></a><a id="evidence-of-each-count"></a><a id="counting-rules-for-selected-blocks"></a><a id="composition-repetition-and-branches"></a><a id="trajectory-readout-items-and-bytes"></a><a id="register-lifetimes-and-workspace"></a><a id="reachable-definitions-and-the-estimators-own-work"></a><a id="pauli-mask-storage-example"></a><a id="value-domains"></a></span>[Resource estimation from a circuit description](resource_estimates.md) | Check [counting rules](resource_estimates.md#counting-rules-for-selected-blocks), [register lifetimes](resource_estimates.md#register-lifetimes-and-workspace) and [the estimator’s own work](resource_estimates.md#reachable-definitions-and-the-estimators-own-work). |
+| <span class="section-links"><a id="report-reader-limits"></a><a id="method-discovery-in-the-cli-and-in-python"></a><a id="saved-report-reader"></a><a id="saved-run-mechanics"></a><a id="qhd-constrained-run-directories"></a><a id="lchs-route-names-and-records"></a><a id="adapt-reanalysis-of-saved-chunks"></a><a id="saved-formats"></a><a id="checks-at-save-load-analysis-and-first-read"></a><a id="run-archive-format"></a><a id="arrays-and-trajectory-observations"></a><a id="result-archive-format"></a><a id="qiskit-ucgate-compatibility"></a><a id="method-record-formats"></a></span>[Saved Runs, Results and reports](archives.md) | Find [format checks](archives.md#checks-at-save-load-analysis-and-first-read), [Run files](archives.md#run-archive-format), [Result files](archives.md#result-archive-format) or [QPY circuit entries](archives.md#qiskit-ucgate-compatibility). |
+| <span class="section-links"><a id="backend-adapter-contract"></a><a id="adapter-rules"></a><a id="data-limit-checks-before-the-charge-and-the-intent"></a><a id="nexus-preparation-stages"></a><a id="nwq-sim-runner-protocol"></a><a id="nwq-sim-trajectories"></a></span>[Backend adapter contract](backend_adapters.md) | Check [submission limits](backend_adapters.md#data-limit-checks-before-the-charge-and-the-intent), [Nexus preparation](backend_adapters.md#nexus-preparation-stages) or the [NWQ-Sim protocol](backend_adapters.md#nwq-sim-runner-protocol). |
+
 The page uses these terms:
 
 - An acquisition is one execution of a prepared circuit with its specified readout and shot count, or one invocation of a classical routine (a classical computation that a [Program](../glossary.md#program) runs in place of a circuit, called a host kernel in the code), together with the collection of the resulting data. All the shots of a counts readout belong to one acquisition, and one submission to a backend can hold several acquisitions.
@@ -179,7 +185,7 @@ Under `ADAPT.sampling`, the pilot counts and the shot allocation of the final st
 
 A checkpoint made while ADAPT acquires one observation therefore writes that observation's pending entry and the small fields, and does not encode the pencil, the pilot counts, the shot allocation or the decision history again.
 
-[Lanczos with `SensitivitySampling`](../algorithms/lanczos.md#allocate-shots-by-sensitivity), [FixedGCIM or QFD with `PencilSampling`](../algorithms/gcim.md#pilot-and-main-shot-allocation) and the final stages of ADAPT under `ADAPT.sampling` use `measure_stage`. Before creating the stage, the Run checks its requests against the backend range and the remaining work of both stages against the Run limits. Then one transaction records each point and its seed in setting order. The key `"<workflow>:<stage>:<index>"`, for example `"pencil_sampling:main:2"`, identifies the row. A row records its preparation and attempt directly. A call resumes after the leading settings already collected (`stage_prefix`).
+[Lanczos with `SensitivitySampling`](../algorithms/lanczos_guide.md#allocate-shots-by-sensitivity), [FixedGCIM or QFD with `PencilSampling`](../algorithms/gcim_measurements.md#pilot-and-main-shot-allocation) and the final stages of ADAPT under `ADAPT.sampling` use `measure_stage`. Before creating the stage, the Run checks its requests against the backend range and the remaining work of both stages against the Run limits. Then one transaction records each point and its seed in setting order. The key `"<workflow>:<stage>:<index>"`, for example `"pencil_sampling:main:2"`, identifies the row. A row records its preparation and attempt directly. A call resumes after the leading settings already collected (`stage_prefix`).
 
 For each stage, `_admit_stage_requests` compares the smallest and largest fixed requests with the current inclusive range of `counts_shot_range(run)`. Before the pilot, it also checks that the remaining main budget lies between $k$ times the lower and upper limits for $k$ settings. The actual main requests are checked after allocation. ADAPT checks both stages for its selected basis after growth. An interrupted local preparation in the next setting or the saved batching window stops new work until an explicit [rebuild](#rebuild-a-counted-preparation). A batch contains settings from only one stage.
 
@@ -310,137 +316,15 @@ The lifecycle rules of a Run, with the failure each prevents, the code that keep
 | Collection order is its own ordinal | A reopened Method receiving observations in another order | `Run.collect`, `LocalJournal.commit` |
 | The native circuits of preparations whose attempts completed, collected before the Result, can be released | Memory held by native circuits that a long Run no longer uses | `Run.release_native`, `PreparedHandle._restore_native` |
 
-## Resource estimate bookkeeping {#resource-estimate-bookkeeping}
-
-### Estimate a construction directly
-
-`nwqlib.resources.estimate` takes a `SelectedConstruction`, the backend-independent Program and chosen definitions that logical lowering accepts, and returns a `WorkloadEstimate`. It never reads native inputs, builds a circuit, transpiles, calls a backend or chooses another recipe. The following example estimates the HZH preparation of `|1>` that `plan` chooses for an `ExpectationMethod` configured with `prep_choice="hzh"`. The default X recipe has one operation. The [block guide](../blocks.md) describes both recipes.
-
-```python
-from nwqlib import Expectation, plan
-from nwqlib.algorithms import ExpectationMethod
-from nwqlib.operators import ingest_pauli
-from nwqlib.problems import ingest_occupation
-from nwqlib.resources import WorkloadEstimate, estimate
-
-problem = Expectation(
-    state=ingest_occupation("1", num_qubits=1),
-    observable=ingest_pauli((("Z", 1.0),), num_qubits=1),
-)
-selected = plan(
-    problem, method=ExpectationMethod(prep_choice="hzh"), seed=7
-)
-workload = estimate(selected.construction)
-operations = workload.quantity("operations")
-assert operations.fact.value.numerator == 3
-assert operations.lifecycle == "planned"
-restored = WorkloadEstimate.model_validate_json(workload.model_dump_json())
-```
-
-Load resource records through their current concrete classes, as in the last line. Their serialized schema version and identifier describe the supplied construction and quantities. The compact JSON keeps every fact and content hash.
-
-### Evidence of each count
-
-The evidence for each cost rule (`ResourceLaw`, a formula that gives the count of one metric) is kept in the estimate's shared source table. The evidence statuses follow these rules:
-
-- Arithmetic on counts produces a derived fact with declared evidence (status `"declared"`). It never produces witnessed evidence (status `"witnessed"`), which names the record of the computation that produced the value, such as a preparation record of a built circuit or an execution record.
-- A user's assertion remains an assertion.
-- A value extrapolated from observed source data becomes an empirical prediction even when another summand is asserted.
-
-The separate `derivation_sources` references identify the evidence used for the value, and `sources` also keeps supporting evidence from conformance checks. A literal count of one X gate therefore stays exact when an overlapping upper-bound cost rule is also checked against it. An estimated zero cost remains an estimate after a positive number of repetitions, while an exact multiplicity of zero removes even body work whose cost is unavailable.
-
-Every quantity that `estimate` returns has lifecycle `"planned"`. Each resource quantity is identified by its metric, basis and source, so an upper bound on native CX gates stays planned and keeps its original source. A resource quantity does not imply a planning, preparation or execution stage.
-
-Counts of compiled circuits, submitted or observed work, and projections of physical error correction, magic-state factories or routing are not part of this estimate and come from later steps.
-
-### Counting rules for selected blocks
-
-A `SelectedDefinition` may contain several cost rules (`ResourceLaw`) for one metric, for example one for each combination of control and adjoint flags, provided that at most one of them applies to a given call and resource context. A cost rule applies only when it matches all of these:
-
-- the chosen control and adjoint flags,
-- the concrete cost and call bindings,
-- the metric basis,
-- the precision,
-- the synthesis choice.
-
-Through `unbound_parameters`, a cost rule can explicitly cover the whole accepted domain of named formal parameters, and every other argument must still match its fixed bindings. An empty `unbound_parameters` keeps matching at exactly one point. The covered names must be declared, distinct and disjoint from the fixed bindings. Coverage alone supplies no scientific proof.
-
-A call for which two cost rules of the same metric apply is rejected. Each applicable cost rule supplies its metric, and a metric that no cost rule supplies is counted from the definition's ordered primitive recipe. When the primitives also determine exactly a metric that a cost rule supplies, that exact count is kept and checked against the declared exact value or bound.
-
-Literal recipes are checked once per bounded context of the chosen definition even when cost rules supply all metrics. A definition described only by cost rules or by a native summary needs no traversal of a decomposition. Agreement of these scalar counts does not prove the chosen quantum action, and it does not turn source evidence into evidence witnessed by a preparation record of a built circuit.
-
-The finite native CX adapters recognize the exact registered content hashes of the chosen block implementations for direct PREP, signed Pauli SELECT and Pauli readout. They reuse the registered CX bounds of those implementations (the functions that `cost_law` names), including outer-control rotations, sign diagonals and phases, and reject excessive integer growth before a shift or multiplication. Product PREP keeps its $q$ single-qubit component calls through `preparation_components` and does not receive the generic bound for a $q$-qubit vector. An upper bound on CX gates supplies no missing T, rotation, depth or workspace facts.
-
-Bases are `selected_logical`, `cx`, `clifford_t` and `toffoli`. T, Toffoli, CCZ, arbitrary-rotation, logical-depth, T-depth and non-Clifford-depth metrics are canonical. A Toffoli count and a T decomposition are alternative bases, and no count is converted automatically from one to the other or added across them. Unknown rotation precision or missing synthesis cannot imply a fixed T count. Cost rules for fault-tolerant bases can describe a conditional estimate without an executable block.
-
-The executable primitive gates are X, H, Z, S-adjoint, CX, multi-controlled Z and global phase. Control acts on each primitive, including global phase. Primitive arity and the concrete target widths of the chosen definitions are checked before counting.
-
-An effective one-qubit phase whose conventional value is 0, $\pm\pi/2$, $\pm\pi$, $\pm 3\pi/2$ or $\pm 2\pi$ is classified as Clifford, and $\pm\pi/4$ is the T or T-inverse phase. These comparisons are exact, so an arbitrary angle close to one of these values is not rounded to it. In particular, controlled PREP of [i,0] is S on its control, with zero non-Clifford depth.
-
-### Composition, repetition and branches
-
-Sequence and ordered primitive recipes are serial. `Parallel` is an explicit join of direct declared unitary/preserve calls on disjoint whole registers. It sums work and takes the maximum depth. Shared-wire calls and nonunitary effects are rejected by the Program check. Logical lowering rejects `Parallel`. Resource estimation does not imply a parallel compiler implementation.
-
-Repeat multiplies work without expansion. The [fold](../glossary.md#fold) is the computation of resource counts from a Program's calls, using their cost rules, primitive recipes and registered CX bounds, without building circuits (`resources/fold.py`). The fold computes one result per context of a chosen definition and its call bindings and one per context of graph and register lifetimes, within the Program's existing work and integer limits. It keeps each result for reuse, except the result of a node that the walk provably reaches once: the root, and a node whose only reference comes from such a node that visits it once, as the body of a one-setting measurement batch does. A measurement batch visits its body once per setting, so the body of a batch with several settings keeps its result. `evaluated_contexts` counts the contexts computed, whether or not their results are kept. The context fixes the basis, precision and synthesis, and the content hash of the chosen definition fixes control, adjoint and recipe. There is no persistent global cache.
-
-Expression definitions reuse the bounded syntax tree of Constant, ParameterRef, add, multiply, ceildiv, min, max and comparison nodes with local references. JSON does not expand shared expressions. Arbitrary parsing, symbolic expansion, general range summation and automatic simplification are not supported. This subset uses exact integer arithmetic and binary64 real arithmetic, which can round, without a separate SymPy engine.
-
-When the fold enters a Program or the metadata of a chosen definition or context, it reserves room for a collection's children before pushing them on the traversal stack, so a rejected collection cannot first create a copy of its references that exceeds the limit. This limit bounds the graph traversal and does not bound memory use or CPU time.
-
-A branch contributes, for each metric, the maximum over its alternatives, with upper-bound scope, and a metric with the same exact value on every alternative stays exact. No branch probability or model of the expected number of rounds is inferred. The cost of an adaptive body is known only when an explicit `resource_envelope` asserts a bound per round that holds uniformly over the history, and otherwise it remains unknown. The work and workspace of the adaptive policy remain separate missing costs.
-
-Each setting of a `MeasurementBatch` starts with [empty wire and classical scope](program_checks.md#generic-independent-measurement-experiments). The resource calculation makes no assumption of statistical independence. An explicit `repetitions` multiplies the body work, and without it the repeated work remains unknown. A terminal batch's `observation_kind` is `counts`, `pauli_expectation`, `probabilities`, `estimated_observable`, `trajectory`, or unknown (`None`). `estimated_observable` leaves shots unknown because the provider chooses them.
-
-An outer batch repeats its descendants and must have kind `None`. Its summed depths are an upper bound for running the whole workload serially. This schedule implies no dependency between settings and gives no depth for an individual circuit.
-
-Costs and repetitions that depend on a batch axis stay unknown, because their total is a sum over the axis range, and the scalar expressions supported here exclude such range sums. Costs that do not depend on the axis are multiplied by its number of settings, computed from the compact axis description.
-
-### Trajectory readout items and bytes
-
-For one declared trajectory, `N_items = sum_k L_k`. The points contribute these items:
-
-- A Pauli point contributes its number of distinct requested labels.
-- A probability marginal on $q_k$ chosen wires contributes $2^{q_k}$ logical outcomes regardless of how many entries its sparse saved array eventually holds.
-- An amplitude point contributes the dimension of its selected output declaration.
-- A reduction contributes the output cardinality computed by its registered shape function from the validated parameters.
-- Two distinct views at one boundary contribute both payloads.
-
-Positions are neither repetitions nor shots. An empty request is algebraic work with no measurement. `readout_shape` and `readout_bytes` use the same declared points as this count (`core/planning.py::point_items`).
-
-The saved data set aside for a trajectory is the sum of its point declarations, fixed observation headers and value payloads, and the complete trajectory declaration is counted once, in its preparation record (`_prepared_execution.trajectory_reservation`). Before native preparation, the Run sums the amounts set aside for the points, each according to its representation (`_prepared_execution._admit_readout`):
-
-- A dense or adaptively sparse probability array sets aside $8\cdot 2^{q_k}$ bytes.
-- Pauli values set aside the JSON size of their prototype.
-- Amplitude arrays set aside their binary payload.
-- A reduction sets aside the JSON size of its registered output components (`ReducedValues`).
-
-The fixed header of a probability point covers its array manifests, scalar summaries, the growth of its saved-array rows and its payload-reference rows at their largest valid encoding. Each point's job text and any bytes beyond that bound are counted when the outcome is saved. An unsupported reduction or a reduction with unresolved output shape fails before native preparation. The data set aside for saving and the working memory of the execution are checked separately.
-
-### Register lifetimes and workspace
-
-Register `location` and `role` specify, per location, the logical width of system, clean and dirty qubits. Allocate, Release and reuse determine the peaks. Quantum width is not converted into statevector bytes or into wires of a compiled circuit. Declared additional quantum workspace is included, and unknown clean or dirty requirements stay unknown.
-
-Classical registers remain live from their definition until the experiment ends. Outputs of a branch, or of a loop that may run zero times, may or may not be live and contribute a conservative storage bound. A guaranteed positive direct symbolic Repeat exports the same availability as IR.
-
-An empty Reset has no events or depth layer. A nonempty Reset has one layer. For a valid unresolved width that may be zero, its depth remains the symbolic min(1,width). Measure keeps its check that the result width is positive.
-
-The fold of quantum register lifetimes keeps running sums of widths by role and location. Unresolved widths keep the multiplicities of their expressions, so Release removes the register's formal contribution without symbolic subtraction. Wire membership and equal lifetimes across branches and loops belong to the Program check. The fold does not copy the complete set of live wires at every Allocate or Release. One hundred one-bit registers therefore need only a compact running subtotal, and symbolic peaks keep their binding context.
-
-The `Workspace` entries of a chosen definition give the bytes that one call needs at the same time. Parallel calls sum them per location, and serial calls reuse them. `ResourceContext.resident` holds the declared input, analysis, I/O, materialization or stored (`purpose="stored"`) payloads that stay in memory for the whole workload. The fold allocates no entry. Missing block workspace or classical-stage workspace stays unknown. The estimate does not combine device capacities or claim feasibility. An 8 GiB device cannot host a declared 10 GiB peak merely because a second 8 GiB device exists.
-
-### Reachable definitions and the estimator's own work
-
-`defined_selections` lists the identifiers of the chosen definitions that may be reached, excluding those under a Repeat or measurement batch known to run zero times. Its upper subtotal of construction work covers these distinct declarations. The list is distinct from the native definitions that lowering built, which its preparation record lists, from dynamic construction replay and from the hidden cache of base gates. `work_units` ([work units](../glossary.md#work-units)) and `evaluated_contexts` report the fold's own bounded operation counts, which are neither CPU time nor measured memory. The fold's work limit grows in proportion to the Program's own checking work, as described in the engineering constants.
-
-### Pauli-mask storage example
-
-A metadata-only case with $q=60$ and $M=10^6$ (`tests/test_resource_fold.py::test_metadata_only_law_and_current_mask_storage`) declares the current raw storage of Pauli masks as two uint64 words and a complex128 coefficient per term, 32,000,000 bytes in total. It reads no payload. The figure excludes the workspace for merging terms, indices, copies and Python object overhead, and it does not measure the cost or throughput of reading the input.
-
-### Value domains
-
-Concrete resource quantities are real and nonnegative. Exact cardinalities are integral. Exact `expected_operations` and estimated or upper-bound resource values may be fractional. These restrictions belong to resources, while generic `Fact` values remain usable for signed and complex quantities.
-
 ## Execution accounting {#execution-accounting}
+
+### Trace the remaining work of a fixed Plan
+
+In `_prepared_execution.py`, `_static_points_workload` counts the preparations, measurement attempts and requested shots for the entire Plan. `Run._recount_rows` updates the part already covered by the settings of that Plan. Before new work, `_admit_static_workload` subtracts that part from the Plan totals and `Run.check_capacity` adds the remainder to everything already counted in the Run.
+
+For two settings of 64 shots each, a direct measurement assigned to the first setting accounts for 64 of the 128 planned shots. The second setting still needs 64. If the Run also spent 64 shots repeating the first setting, it has spent 128 and needs 64 more. A cap of 128 now blocks the second setting. The repeat cannot supply the missing setting, even if both histograms happen to agree.
+
+Trace direct measurements through `_static_join` before checking this subtraction. The tests in `tests/test_static_runtime.py` cover both a single matching measurement and a choice between several. For additional counts after the original Result, `tests/test_run_archive.py` checks which shots enter a new analysis and which stay only in the Run's history.
 
 ### Count-likelihood index
 
@@ -481,218 +365,3 @@ Reopening marks the submission `failed` with `results_consumed=True` to record t
 Inspect the saved evidence or cancel this Run. To execute the Plan again, start a new Run. Nothing is resubmitted in the original Run.
 
 NWQ-Sim can recover a lost launch acknowledgement from the original submission UUID even when no job locator was saved.
-
-## Report reader limits {#report-reader-limits}
-
-### Method discovery in the CLI and in Python
-
-A missing or ambiguous registration raises an error, and discovery does not fall back to another registration. Discovery of the built-in Methods reads the same configuration as the Python exports. In Python, discovery returns the immutable registration records themselves, and a compact display does not replace them with strings.
-
-### Saved report reader
-
-`report PATH` reads `result.json` through the archive JSON reader, checks the shared format and prints the saved metadata. The observations were joined to their preparation records and attempts when the Result was saved. Arrays, native circuits and caches of the iteration code are not loaded.
-
-## Saved run mechanics {#saved-run-mechanics}
-
-### QHD constrained-run directories
-
-With `solve_augmented_lagrangian(..., directory=path)`, every inner Run of the augmented-Lagrangian layer is created with `prepare(..., directory=...)` under `iterations/<k>/run/`, or `iterations/<k>/levels/<z>/run/` with refinement, and has its own run log ([Continue an interrupted run](../run_archives.md)). The directory also holds `problem.pickle` and the outer record `controller.json`, which stores the arguments of the run, the configuration of the backend of every inner Run and the rounds and levels that have completed.
-
-A noisy Aer backend's model is saved once as `noise-model.json`, in the form that `run.save` uses ([Aer](../aer.md#noise)). After each completed round or level, and once more when the run ends, the layer writes the new outer record to a temporary file and renames it over the previous one, so an interruption leaves one of the two complete records.
-
-The outer record repeats no observation of the Runs, and its size grows linearly with the completed rounds and levels. It is rewritten after each of them, so the bytes written over a run grow with the square of their number, while the directory keeps one copy. The per-level `tables.json` files contain generated table-stage data. Their total saved size is the sum of their UTF-8 file lengths and grows with the number of saved levels and their table sizes. They belong to the outer layer and are not counted against the inner Runs' `max_data_bytes`. Their save and load memory is checked against the level Method's `max_bytes`.
-
-In a refinement run directory of `refine_box(..., directory=path)`, each level also writes its table-stage data once as `levels/<z>/tables.json`, which holds the search model's unscaled support tables, their evaluation count and, when it is rational, the refinement's constant C. A resumed level in progress reads these tables instead of evaluating them again, and the refinement takes C from the first level's file. Saving and loading a level file are checked against the level's `QHD.max_bytes`, with the earlier levels' Results counted as live data.
-
-`resume_augmented_lagrangian(path, backend=...)` reads the constraint preprocessing and the check counts that the first call saved in `controller.json` and does not evaluate the setup's support tables and summand scans again. `resume_augmented_lagrangian` then binds the model saved in the directory, with its errors and basis gates, to its own copy of that backend for the Runs it creates, as `load_run` binds a Run's saved model for the reopened Run. Every round is therefore lowered to the Aer target of the original Runs. `resume_augmented_lagrangian` reads the files that the layer wrote as they are, including the saved preprocessing and check counts, which it does not recompute, and does not detect an edit.
-
-### LCHS route names and records
-
-The four route fields of `LCHS` (`ham_evo`, `init_prep`, `lcu_prep` and `estimator`) accept a route name or the record of that route's options (`src/nwqlib/algorithms/lchs/route_options.py`). Method validation replaces a name that has a record by the record with default options before the content hash is computed (`LCHS._route` in `src/nwqlib/algorithms/lchs/method.py`), so `"trotter"` and `Trotter()` give one Method, one content hash and one saved form. A saved record carries its fixed `kind` field, which selects the record type when the Method is loaded. Names without options, such as `"auto"` and `"direct"`, are saved as names.
-
-### ADAPT reanalysis of saved observations {#adapt-reanalysis-of-saved-chunks}
-
-During reanalysis, ADAPT checks each saved observation against its query. The `Plan` keeps only its most recent resolution, so a forward pass over Q distinct queries normally resolves Q points again, even when a query supplies several adjacent observations. Saving a quantum Result also derives the query constructions needed to check its saved data. These passes use the data already collected and do not run the quantum circuits again.
-
-The matrix stage validates each original query before assembly and passes one current matrix to projection. That temporary matrix is released after use and is not saved as another history, and restoring an interrupted projection rebuilds it from the original observations. Mutable Qiskit `Gate` definitions stay in the private Run cache for continuation and are excluded from public Result data.
-
-## Saved formats {#saved-formats}
-
-### Checks at save, load, analysis and first read {#checks-at-save-load-analysis-and-first-read}
-
-These checks of saved Results and Runs add to the checks that [Saved folders are read-only](../saved_evidence.md#saved-folders-are-read-only) lists for every load.
-
-| Check | When |
-| --- | --- |
-| The Method's archive hook reconstructs its selected inputs and saved computation data. For example, LCHS (linear combination of Hamiltonian simulation) restores its selected `LCHSData` parameters, PREP tensors and periodic Strang payload ([LCHS guide](../algorithms/lchs.md#explicit-checks-and-saved-results)) | Every load |
-| A counts observation requests at most $2^{63} - 1$ shots, the int64 maximum of the weights that `ObservationChunk.histogram()` returns, and each of its counts and their exact total are at most its requested shots | When the observation is created and when it is loaded |
-| The joins of observations to their preparation records and attempts, including the unit bound of exact probabilities | When an observation is created and before a Result is saved. Loading does not repeat them |
-| QHD's observed masses against the roundoff window of their executions (`validate_analysis_masses`) | When QHD analyzes them, not when a Result is loaded |
-| The block order and byte count of a reopened Run's saved array | When the array is first read from the run log. Reopening registers each saved array without reading it |
-
-A trajectory readout is saved with the observation of every declared point. The collection of these observations, in the preparation record's point order, must be the one that the readout's completed attempt names.
-
-### Run archive format {#run-archive-format}
-
-Current loaders support Run format 29 (`nwqlib.run/29`) and Result format 21 (`nwqlib.result/21`) and refuse every other format with a message that names both. Its first remedy is the release that wrote the folder, which alone reads its Result or collects its pending jobs, and its second a new run, which repeats the work and its cost. In both, a classical routine declaration records `application_bytes`, the application record bytes that each invocation sets aside. Both formats keep the history of limit amendments, and a saved resource estimate holds the Plan's requested shots and measurement visits (`WorkloadEstimate` schema 3). The Run format includes a workflow row for each setting of a stage of an iterating Method, such as the pilot and main stages of `PencilSampling`, a `batching` row with the `with_batching` choice of an IBM Runtime Run, and a `container_change` row for each `Run.change_container`. A loaded Result of format 20 with shots whose Method is `FixedGCIM` or `QFD` itself, not a subclass, is taken to hold the moments of its saved counts, so its reanalysis at another overlap cutoff reuses them.
-
-The Run format reserves the cache filename prefix for the Run. Each row of the run log stores the byte size of its JSON text in a column written with the text, and the size limits and saved-data totals read that column without reading the text. With each prepared Aer circuit, the format stores the prefix phases of its saved trajectory states and its thread cap. The run log keeps the initial limits and every later amendment.
-
-In both formats, the ADAPT iteration state has the checkpoint format `adapt_gcim/7`, with one field per decision-history record ([Checkpoints of the iteration state](#controller-checkpoints)). A state of another checkpoint format is refused when a Run resumes, when it retries an interrupted analysis and when its saved data are reanalyzed. The refusal message names the unsupported format and differs from the message for a different Plan or runtime.
-
-`run.json` contains `{format, selection, limits}`: the format, the name of the selection file and the execution limits in force when the folder was written. The manifest has a fixed set of scalar fields. The selection file, normally `selection.json`, holds the Method name and the record returned by the Method's archive hook. The built-in hooks put the `Plan` record in that record and hold or name the selected data there. The header of the run log stores the original Plan identity, which is compared with the Plan restored by the Method hook.
-
-A Run writes the manifest as `run.json.partial` and then renames it to `run.json`, which replaces the file atomically within one filesystem, before it commits the header of its run log. A creation that a `max_data_bytes` refusal or an interruption stops before or during that write therefore leaves no `run.json`, and a folder with `run.json` holds a complete one. For a folder with `run.sqlite` and no `run.json`, `load_run` adds a note that the creation of the Run stopped before any preparation or measurement. The partial file stays and counts among the folder's saved file bytes.
-
-`run.sqlite` is the run log, which holds the current limits, the preparation and observation records, cache references and the completed Result when present. An observation row leaves out its readout declaration, which its preparation record stores, and reopening restores the declaration from that record, so a readout with many labels is stored once per preparation. The adjacent `.lock` file lets only one process at a time hold the Run open.
-
-The Result row records the numbers of preparation records, attempts, jobs, limit amendments and container changes at publication, along with the resource counters and cancellation state. `_published_data` restores those prefixes of the run log. An unresolved attempt or job may change status later, so `result_record` includes its record as it stood at publication. Additional counts use the ordinary preparation, reservation and retrieval steps. They add to the Run's trace without changing the original Result or its measurements.
-
-These files and their referenced payloads form one Run, and `run.json` alone is not sufficient for continuation.
-
-### Arrays and trajectory observations
-
-Probability readouts store their numerical values in binary arrays. The observation (`ObservationChunk`) contains the array manifests, the outcome layout and scalar summaries of the probabilities. Dense probabilities use outcome positions as indices. Sparse probabilities use sorted unique integer indices.
-
-The first selected probability qubit is least significant in its outcome index.
-
-Saved reports describe these arrays without loading their values. Counts keep one JSON count record per stored outcome.
-
-A trajectory readout saves one observation per point. Each names its point ID and resolved boundary, so a saved value maps to its body, point and preparation record after reload, and the point observations share the completion, preparation, shots and native work of their acquisition. A point observation stores only its own point's readout declaration and the content hash of the trajectory declaration, which the preparation record stores once.
-
-A saved numerical array has one payload in the run log, committed with its manifest and completed observation. An in-memory Run saved later writes those same payload bytes and associations in one transaction, and no second NPY file is written for the array.
-
-Run loading registers each saved array without reading it. Its first use reads the saved blocks once per payload digest into one read-only buffer. This read checks block order and byte count without recomputing the digest or scanning the values, and each manifest gets a view of its own dtype and shape. An array first used after the Run is closed is read through a read-only connection to the run log, and an array already read stays readable.
-
-Run loading also registers the saved circuit file of each prepared circuit without decoding it, and the circuit is decoded at its first submission or inspection.
-
-A reopened Run reads the bytes of an array already saved in the run log under the Run's data limit the first time the array is used, for example by `run.artifacts.get(manifest)` or `ObservationChunk.histogram()` of a probability observation, and keeps one copy of each payload for the Run's lifetime.
-
-Loading a standalone Result checks each saved observation array against its manifest for shape, little-endian encoding (`<c16` for complex128, `<f8` for float64 or `<u8` for uint64 outcome indices), byte count and contiguity. A reopened Run checks the shape, encoding, block order and byte count of each array when it is first read from the run log. A mismatch is rejected.
-
-Plan inputs and method-cache arrays, which are not observation arrays, are saved as single files. An explicit Run copy or standalone Result save is a separate requested output and may contain its own payload. Copying a saved Run whose cache rows are all committed copies the files that those rows name under the same names, without decoding or encoding the cached objects again.
-
-### Result archive format
-
-A saved Result directory contains `result.json` and its supporting payload files. The JSON object in `result.json` is `{format, selection, data, result}`, with format `nwqlib.result/21`. It is distinct from the human-readable dictionary returned by `result.report()`. That report is not a loadable archive.
-
-The `selection` entry of this object holds the Method name and the record returned by the Method's archive hook. The built-in hooks put the `Plan` record in that record and hold or name the selected data there. A Method that uses `FixedCircuitArchive` of `nwqlib.algorithms.authoring` writes the record in format `nwqlib.fixed_circuit/1`. It holds the `Plan` record, the saved description of a built-in Problem and output, `null` in place of the Method's own Problem or output, whose fields the `Plan` record holds, and the saved blocks. Its loader reads no other format.
-
-For example, LCHS saves its node tables, the actions of its classical routine (`host_actions`) and SELECT angle tables in their own JSON file with NPY arrays.
-
-A Run folder uses its separate `run.json` and run-log format, described in [Run archive format](#run-archive-format).
-
-### Circuit entries and Qiskit UCGate compatibility {#qiskit-ucgate-compatibility}
-
-Ordinary native entries use QPY, Qiskit's binary circuit format, and entries containing UCGate or a direct state preparation use the versioned NWQLIB-QPY-UC1 container around a QPY storage representation.
-
-In Qiskit 2.6.0, a native `UCGate` can be written by QPY but cannot be loaded, because QPY passes the gate's matrix table as separate positional constructor arguments, whereas `UCGate` expects one list. This is a constructor reconstruction defect and not evidence of a reversed qubit order.
-
-NWQLib stores an encountered UCGate as a compact QPY instruction carrying its matrix table and explicit reconstruction fields. A file prefix `NWQLIB-QPY-UC1` identifies this versioned container. The reader restores the nominal number of qubits, existing simplified table, active controls, `up_to_diagonal`, label and any already materialized definition. Circuit phase and wire associations remain attached to their original circuit.
-
-Under this SDK's convention, the target is wire 0 and simplified control indices are one-based within the gate, from 1 through `num_qubits - 1`.
-
-Loading does not rerun multiplexor simplification or expand the table to all nominal controls. Saving does not synthesize a UCGate or construct its full matrix.
-
-The same container stores a `DirectPreparationGate` as a QPY instruction of its width carrying its state vector, without its definition, and the reader rebuilds the gate with its definition unbuilt. Raw QPY would store the definition of this custom gate, its direct tree, so saving a Run's definition cache would build a tree of about 1 KiB per amplitude that the execution never used, whereas the state takes 16 bytes per amplitude.
-
-A tree that a backend executed is saved with that backend's own translation, such as the translated definitions of Aer. A reopened Run therefore restores its definitions without building any tree. When it prepares a new point, it sets an opening preparation as the Aer initial state, as a new Run does.
-
-Use NWQLib's archive loaders for these `.qpy` entries, because the prefix makes them containers rather than standalone input for `qiskit.qpy.load`. Circuit files without this adaptation remain ordinary QPY. An old raw QPY entry affected by the upstream bug still reports its original SDK failure, with the entry path. The loader cannot infer missing reconstruction fields from it.
-
-The small `test_native_ucgate_qpy_limitation_canary` test exercises raw QPY on one two-qubit UCGate, without simulation or synthesis. If native loading succeeds or its failure changes, reassess the codec against simplified controls, diagonal flags and executable round trips on that SDK.
-
-### Method record formats
-
-The archives of the following built-in Methods use these formats:
-
-| Method | Archive format | What the archive saves |
-| --- | --- | --- |
-| QLS (quantum linear system solver) | `qls/10` | The Plan stores `QLS.phase_tol` and the phase recipe `QLSReconstruction.phase_recipe`. The synthesized phases are saved once with the Run's data and with a saved Result, under the `qls_phases` context of the Method |
-| ADAPT | `adapt/10` | The commutator rows of all pool members, once, as four NPY arrays beside the Plan record. `AdaptReconstruction` has schema version 8 |
-| QSCI (quantum-selected configuration interaction) | `qsci/8` | A guided Plan saves the input and measured-basis Problems, its generated preparations and the allocations for each measured setting. A Plan of supplied counts stores them once as outcome, count and setting-boundary arrays with the setting records. The basis, coefficient and per-determinant arrays of the analysis are saved once as NPY files with the Run's data and with a saved Result. For frontier enrichment the final arrays cover the measured and added determinants, and the scalar records distinguish the original measured correction from the final Ritz solve |
-| QPE | `qpe/<estimator>/9` | The archives also store the selected polar base of a unitary input. QCELS (quantum complex exponential least-squares) keeps analysis source `qpe.qcels.analysis` version 3, and the other estimators use `qpe.analysis` version 3 |
-
-The preparation record of each QLS circuit lists the identity of the synthesized phases in `LogicalPreparationReceipt.evidence`. Earlier development formats require their original source code and environment.
-
-The outer record of a QHD constrained run uses `qhd.constrained_run/8`, and that of a standalone refinement uses `qhd.refinement_run/9`. A saved constrained-result archive uses `qhd.constrained/5`, and a saved standalone refinement archive uses `qhd.refinement/5`, both with inner QHD Results in `qhd/8`. These format names belong to the layer and Method records, separately from the common Run and Result formats. A run directory holds inner Run folders, so a new Run format also raises both outer formats, and resume refuses a directory of another release before it writes anything.
-
-## Backend adapter contract {#backend-adapter-contract}
-
-### Adapter rules
-
-Every connection implements one adapter contract, stated in the module docstring of `nwqlib.backends.connection`. The shared execution code in `nwqlib._prepared_execution` saves the intent, locator and observations around each adapter call and relies on these rules.
-
-| Rule | Failure it prevents | Code |
-| --- | --- | --- |
-| Readout, shots and batch shape are checked before preparation, upload or submission | Provider work spent on a request that cannot produce the chosen observation | each adapter's `target_for` and `admit_batch` |
-| A provider's per-job limit that the prepared circuits prove is applied before the intent. The shared code sends the items of one group as consecutive jobs of the length that `fitting_items` allows, and `admit_batch` refuses an item that exceeds the limit alone | A job that the provider refuses after its submission is recorded, which leaves its work uncertain | IBM's `fitting_items` and `admit_batch`, `_submit_static_job` |
-| An adapter whose shots of one counts request must lie in a range known from its configuration, such as a provider's per-program limit or IBM's twirling split, returns that inclusive range from the optional `counts_shot_range(run)`, which `target_for`, `admit_preparation` or `prepare` also applies. It raises `ValueError` when no request can meet the configuration. A static Plan checks the shots of all settings before the first preparation. A pilot or main stage checks its requests before it creates its settings | Spending shots before discovering a known conflict with a later request or the main stage total | `counts_shot_range` of Nexus, IonQ and IBM, `_static_points_workload`, `_admit_stage_requests` |
-| For a counts, Pauli expectation or probability readout, `target_for` decides from the readout kind and shots and the adapter's own configuration, and treats a probability readout and its amplitude form alike, so `prepare_static` checks one point for a batch that fixes these for all its points | A point refused only at its own preparation, after earlier points ran | each adapter's `target_for` |
-| Intent and the submissions set aside are saved before one create request, and NWQLib never retries a create request. The IBM SDK's own safe retries are described in [IBM Runtime](../ibm.md) | A duplicate job after a lost acknowledgement | `submit_detached` and each adapter's `launch` |
-| A lost acknowledgement is matched only by the label written at launch. No match or several matches leave the intent uncertain and counted | Binding another job, resubmitting, or refunding work whose outcome is unknown | `refresh_submissions` and each `reconcile` |
-| Refresh skips results already saved and commits the validated results returned alongside an adapter error | Duplicate or lost observations | `refresh_submissions` and each `refresh` |
-| Cancellation is one request to the original job before its read, confirmed only by later status, and the submissions stay counted. An exception from the request stops neither that read nor the other jobs' requests | Treating a request as a confirmed cancellation or a refund, or losing a finished job's result to a refused request | `Run.cancel`, each `cancel` and `cancel_preparation` |
-| Measurement maps and bit order are translated in one decoder per adapter | Reordered bits or mixed registers | `_decode` for IBM, IonQ and Nexus, `_submit_aer_execution` for Aer, and `NWQSimBackend._result` with the runner for NWQ-Sim and Slurm |
-| Bytes that NWQLib reads or parses are checked against the byte limit before the read or parse | Unbounded provider responses or saved payloads | `run.check_data` calls in each adapter |
-| The qualification notice identifies the tested configurations once per Run | Applying simulator results to a device or site that was never tested | each adapter's `qualification_notice` |
-| A backend whose `kind` is not in `LOCAL_SIMULATORS` gets `PAID_BUDGETS` (512 circuits, 1,000,000 shots) for each circuit or shot budget that the given `ExecutionLimits` leave unset, a backend without a `kind` included. Adapters declare no budget of their own, and a provider's hard limits are refused in the adapter's own checks | Unbounded paid work on a backend whose charges NWQLib cannot know | `execution.with_paid_budgets`, called by `Run` before its header is saved, and each adapter's `target_for` and `admit_batch` |
-
-### Data-limit checks before the charge and the intent {#data-limit-checks-before-the-charge-and-the-intent}
-
-An adapter whose request size follows from what is already known defines one or both optional hooks. `admit_preparation` runs before the preparation charge and its random draw, and `admit_submission` runs after `admit_batch` and before the submission intent. A refusal from either counts nothing, sets nothing aside and leaves nothing uncertain. `Run.extend_limits` lets the Run continue after a data-limit refusal. A size known only from native translation stays in `prepare`, after its charge.
-
-An adapter whose limit on one counts request depends on the circuit's qubits defines a third optional hook, `admit_counts_request(width=..., shots=...)`. `_admitted_point` calls it only for a counts readout, after `admit_preparation`, with the qubits of the point's registers. IBM uses it for an explicit `initial_layout`, whose length must equal the circuit's qubits, which are those of the point's registers because lowering builds each circuit from exactly those registers. A refusal from it also counts nothing and draws no seed. This per-request check is separate from `counts_shot_range`, which bounds the requests of a whole stage before the stage starts.
-
-| Adapter | `admit_preparation` checks | `admit_submission` checks |
-| --- | --- | --- |
-| IBM Runtime | The requested options as JSON, validated by the installed SDK for the readout's primitive, which refuses a private job and Estimator options that override the Plan's precision, and for a counts readout the decode scratch of a returned PUB. The size of a circuit's QPY copy is not known yet, so `_qpy_buffer.run_qpy_buffer` compares it with the memory and data limits when the SDK writes it, after the charge | No hook |
-| IonQ | In a Run with a folder, the QPY buffer and its copy | The whole job's encoded request against its byte limits |
-| Nexus | The download and decode allowances that follow from the requested shots | The saved program references and the job description |
-| NWQ-Sim | No hook | One runner request: the input written once and read by each rank, and the output |
-| Slurm | No hook | The spool files, the scheduler reply and the runner's output |
-
-The `launch` of Nexus repeats these checks after the intent and before any remote call, so an error there leaves the attempt uncertain with no job. NWQ-Sim repeats its batch check, and Slurm checks the scheduler reply.
-
-### Nexus preparation stages
-
-Called on their own, the upload and compile methods of `NexusBackend` save none of the records that make execution recoverable, so the shared execution code records each of the following steps itself. Upload and compilation are preparation work, not quantum executions or measured shots.
-
-| Stage | Saved before the outgoing request | Acknowledgement / continuation |
-| --- | --- | --- |
-| Local selection | Preparation ID, snapshot, original observation and register maps, and `NexusPreparationData` with pytket `Circuit.to_dict()` JSON | `prepare_local` converts the circuit, as the note below the table describes |
-| Upload | Upload intent, exact local data, project, unique `nwqlib:upload:<id>` name | `upload` returns public `CircuitRef` JSON. Save it before compilation |
-| Compile | Compile intent, acknowledged input reference, target/configuration, optimization level, `nwqlib:compile:<id>` name | `start_compile` returns a `JobLocator`. Save it before refreshing |
-| Compile pending | Original locator and input reference | `refresh_compile` returns `BackendRefresh`, with no repeated upload or compilation |
-| Compile complete | The input and output that the completed result associates | `refresh_compile` returns `NativePreparation` holding the compiled `CircuitRef` in `provider_options_json.compiled_program` |
-| Execute | The accepted submission and the ordered list of programs and shots | `launch` returns an execution locator immediately, and the shared execution code saves it |
-
-In the local selection stage, `prepare_local` takes these steps:
-
-1. It replaces each dense `UnitaryGate` by its exact synthesis from the Run's synthesis cache (each distinct matrix synthesized once per Run object, its work counted in the Run's `synthesis_work`).
-2. It uses public Qiskit `transpile` to `u`/`cx` at optimization level 0.
-3. It then invokes the public Qiskit-to-pytket converter once, without simulation.
-
-`reconcile_preparation` queries the original name and project. Compile-stage reconciliation also requires `input_ref_json`. `reconcile` checks the execution association. Both inspect at most two matches through the public paginated iterator. No match leaves the intent unresolved, and multiple matches raise. Neither case permits an automatic replacement upload, compile, or execution. When no upload or compilation matches, `wait()` without a timeout raises `RunFailed` at the preparation stage. A later `resume()` repeats the lookup.
-
-`upload` and `start_compile` require an `acknowledge` callback from the shared execution code. `upload` calls it with the circuit ID and `start_compile` calls it with the `JobLocator` immediately after the SDK returns, before the serialization and limit checks that can fail. After an upload acknowledgement followed by serialization failure, `restore_upload` reads that same public circuit ID and never uploads again. `restore_preparation` parses the saved provider model. `refresh_compile` takes a `load_data` callback and invokes it only after successful terminal compilation and output association, so queued refreshes do not load the saved circuit JSON.
-
-### NWQ-Sim runner protocol
-
-The runner protocol is `nwqlib.nwqsim/3`. Amplitude output uses a separate interleaved binary64 file, and a probability marginal a separate dense binary64 file of $2^k$ values, one per outcome of the $k$ observed qubits.
-
-Bit zero of a marginal index is the first observed wire. For observed wires `(0,...,k-1)`, a native basis index contributes to `x & (2**k-1)`. Unobserved high bits are summed into that bin. The native index itself is the bin only for an identity-ordered full-register observation.
-
-The result names each file with its dtype, element count and bytes, and the adapter checks them before reading it. The runner removes the files of an attempt that ends without its terminal result.
-
-The U/CX request writer encodes one compact JSON gate at a time and refuses the request before writing a gate whose bytes, added to those already written and the closing suffix, would exceed the byte limit. Gate parameters are checked to be finite when the gates are read from the translated circuit.
-
-With MPI, rank zero alone forms the histogram and writes it. It projects each outcome onto its classical bits in the sampler's outcome array, sorts that array and counts runs, so each distinct outcome is formatted once.
-
-After a local launch intent loses its acknowledgement, the adapter checks the file metadata and the existing child process through `can_reconcile`, without a replacement launch or refund.
-
-### NWQ-Sim trajectories
-
-For a CPU/SV trajectory, the adapter marks each point boundary of the bound body with a labeled barrier, lowers the body through its last point to U/CX once, and reads each boundary's native gate position from its barrier. Nothing after the last point runs. A view's tail is lowered once, and its inverse is the reversed, adjointed tail of that lowered sequence. The runner evolves the gates between consecutive boundaries with one NWQ-Sim call each, without resetting or renormalizing the state, and applies a view's inverse only when a later point follows. Pauli values are keyed by point and label, each marginal is a dense binary64 file and each saved state a complex128 file.
-
-The provider-status row is committed first, and the outcome write replaces it with the completed rows. Acknowledgement, status and outcome writes are counted at their encoded size while the output bytes remain set aside, and they are saved even beyond `max_data_bytes` ([Saved data beyond the limit](#saved-data-beyond-the-limit)).

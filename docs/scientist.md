@@ -51,7 +51,7 @@ A Method you write goes into `methods` beside the built-in ones and is compared 
 
 Given a Problem, `plan` and `solve` raise the same exception directly. When planning stops at a limit, the other rows keep their Plans. A limit therefore decides whether a row has a Plan and does not change which Methods are compared. A row with `resource_limited=True` shows where planning stopped. Planning with a higher limit can still be refused, and the assumptions checked later have not been checked.
 
-An invalid input or option raises an error from `compare`. A numerical or accuracy failure in planning also raises an error from `compare`, and the comparison then returns no rows. One such failure is a phase synthesis of LCHS (linear combination of Hamiltonian simulation) that fails its residual test at a length its own rule calls sufficient. QLS (quantum linear system solver) computes its phases when a Run prepares its first circuit, so its phase synthesis cannot fail in `compare` ([Phase synthesis in a Run](algorithms/qls.md#phase-synthesis-in-a-run)).
+An invalid input or option raises an error from `compare`. A numerical or accuracy failure in planning also raises an error from `compare`, and the comparison then returns no rows. One such failure is a phase synthesis of LCHS (linear combination of Hamiltonian simulation) that fails its residual test at a length its own rule calls sufficient. QLS (quantum linear system solver) computes its phases when a Run prepares its first circuit, so its phase synthesis cannot fail in `compare` ([Phase synthesis in a Run](algorithms/qls_guide.md#phase-synthesis-in-a-run)).
 
 ### Order of the rows
 
@@ -100,15 +100,15 @@ The Method determines how to count `shots`. Passing the same `shots=N` to two Me
 | Measurement | What `shots=N` requests |
 | --- | --- |
 | [Grouped Pauli expectation](algorithms/expectation.md) | N shots per qubit-wise commuting group |
-| [Sampled SPE or RFE](algorithms/qpe.md#scientific-choices-and-actual-cost) | N shots per draw of a power and quadrature. A setting drawn three times receives 3N shots in one measurement. |
-| [Guided QSCI](algorithms/qsci.md#guided-ground-state) | N shots in total across the generated circuits, with N at least 4 |
-| [`QSCI.from_preparations`](algorithms/qsci.md#prepare-the-states-to-measure) | N shots for each supplied preparation, including repeated ones |
-| [Sampled LCHS branch pairs](algorithms/lchs.md#sampled-branch-pairs) when the state evolves | N shots in total, split into `N / repeats` rows with `SampledPairs.repeats` shots each. N must be divisible by `repeats`. |
-| [ADAPT with `PencilSampling`](algorithms/gcim.md#pilot-and-main-stages-in-adapt) | N shots per setting during basis growth. The final basis has a separate `PencilSampling.total_shots` budget. |
+| [Sampled SPE or RFE](algorithms/qpe_guide.md#scientific-choices-and-actual-cost) | N shots per draw of a power and quadrature. A setting drawn three times receives 3N shots in one measurement. |
+| [Guided QSCI](algorithms/qsci_guide.md#guided-ground-state) | N shots in total across the generated circuits, with N at least 4 |
+| [`QSCI.from_preparations`](algorithms/qsci_guide.md#prepare-the-states-to-measure) | N shots for each supplied preparation, including repeated ones |
+| [Sampled LCHS branch pairs](algorithms/lchs_evolution.md#sampled-branch-pairs) when the state evolves | N shots in total, split into `N / repeats` rows with `SampledPairs.repeats` shots each. N must be divisible by `repeats`. |
+| [ADAPT with `PencilSampling`](algorithms/gcim_measurements.md#pilot-and-main-stages-in-adapt) | N shots per setting during basis growth. The final basis has a separate `PencilSampling.total_shots` budget. |
 
-To compare the shots that different Plans request, read `plan.measurements.requested_shots`, which `print(plan)` of a quantum Plan shows as `requested_shots` ([Requested shots of a Plan](resources.md#requested-shots-of-a-plan)). For example, with `shots=8`, guided QSCI distributes eight shots over its circuits. The same request with four supplied preparations uses 32 shots. [Analyzing existing counts](algorithms/qsci.md#analyze-counts-measured-elsewhere) uses no new shots.
+To compare the shots that different Plans request, read `plan.measurements.requested_shots`, which `print(plan)` of a quantum Plan shows as `requested_shots` ([Requested shots of a Plan](resources.md#requested-shots-of-a-plan)). For example, with `shots=8`, guided QSCI distributes eight shots over its circuits. The same request with four supplied preparations uses 32 shots. [Analyzing existing counts](algorithms/qsci_guide.md#analyze-counts-measured-elsewhere) uses no new shots.
 
-Omitting `shots` leaves the choice to the Method. Many methods default to exact readout on a simulator. Quantum QSCI requires a shot count, and [random-walk phase estimation](algorithms/qpe.md) uses one shot per quantum update. With [`SensitivitySampling` for Lanczos](algorithms/lanczos.md#allocate-shots-by-sensitivity) or [`PencilSampling` for `FixedGCIM` or QFD](algorithms/gcim.md#pilot-and-main-shot-allocation), omit `shots` and set `total_shots` in the sampling options. The pilot measurements determine the main stage's allocation.
+Omitting `shots` leaves the choice to the Method. Many methods default to exact readout on a simulator. Quantum QSCI requires a shot count, and [random-walk phase estimation](algorithms/qpe.md) uses one shot per quantum update. With [`SensitivitySampling` for Lanczos](algorithms/lanczos_guide.md#allocate-shots-by-sensitivity) or [`PencilSampling` for `FixedGCIM` or QFD](algorithms/gcim_measurements.md#pilot-and-main-shot-allocation), omit `shots` and set `total_shots` in the sampling options. The pilot measurements determine the main stage's allocation.
 
 `plan.shots` keeps the `shots` value in the Method's convention, and alone it does not tell you whether a Plan samples. A guided QSCI Plan, and a Lanczos, FixedGCIM or QFD Plan with a pilot and a main stage, record `None` there and still measure counts. `plan.measurements.readouts` gives the kinds of readout of the visits, and the first line of `print(plan)` starts its counts with `readout=exact simulator` when some visits are exact readouts ([Requested shots of a Plan](resources.md#requested-shots-of-a-plan)).
 

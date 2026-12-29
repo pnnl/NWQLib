@@ -33,7 +33,7 @@ Import each Problem from `nwqlib`. [Supply inputs](inputs.md) lists the matrix, 
 | `Expectation(state=..., observable=...)` | Normalized expectation of the given Hermitian observable in the given state | NormalizedExpectation | [ExpectationMethod](algorithms/expectation.md) |
 | `SpectralEstimation(hamiltonian=... or unitary=..., initial_state=...)` | Phase information for a Hamiltonian or unitary, with a given initial state | Eigenphase | [QCELS, SPE, RFE and RWPE](algorithms/qpe.md) |
 | `Optimization(objective=..., variables=..., bounds=...)` | A SymPy objective on ordered real variables with finite box bounds | OptimizationCandidate | [QHD](algorithms/qhd.md) (quantum Hamiltonian descent) |
-| `ConstrainedOptimization(..., equalities=..., inequalities=...)` | The Optimization question subject to at least one equality $h_i(x) = 0$ or inequality $g_j(x) \le 0$ | OptimizationCandidate | [QHD through `solve_augmented_lagrangian`](algorithms/qhd.md#constrained-problems) |
+| `ConstrainedOptimization(..., equalities=..., inequalities=...)` | The Optimization question subject to at least one equality $h_i(x) = 0$ or inequality $g_j(x) \le 0$ | OptimizationCandidate | [QHD through `solve_augmented_lagrangian`](algorithms/qhd_constrained.md#constrained-problems) |
 
 For a network of springs and dashpots, you can build `LinearDynamics` directly from masses, material parameters and loading history. See [Energy of a damped oscillator network](oscillators.md).
 
@@ -101,7 +101,7 @@ print(problem.equalities, problem.inequalities)  # (x - y,) (-x - y + 1,)
 
 Strict relations are rejected, because $g(x) \le 0$ cannot express strictness. State a margin explicitly. `Ne`, relations that SymPy has already evaluated to True or False, matrices and constraints with symbols outside `variables` are also rejected.
 
-ConstrainedOptimization is not an Optimization, so a box-only Method such as QHD rejects it at planning instead of ignoring its constraints. The QHD family solves it with `solve_augmented_lagrangian`, a sequence of QHD box problems ([QHD guide](algorithms/qhd.md#constrained-problems)).
+ConstrainedOptimization is not an Optimization, so a box-only Method such as QHD rejects it at planning instead of ignoring its constraints. The QHD family solves it with `solve_augmented_lagrangian`, a sequence of QHD box problems ([QHD guide](algorithms/qhd_constrained.md#constrained-problems)).
 
 ## References
 

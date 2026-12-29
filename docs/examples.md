@@ -4,7 +4,7 @@ The notebooks in [`examples/`](https://github.com/pnnl/NWQLib/tree/main/examples
 
 The resource-estimation notebook plans problems too large to simulate and reports only their cost. The notebooks in the repository include their outputs, so they can be read on GitHub without running them.
 
-The QSCI notebook runs the [guided workflow](algorithms/qsci.md#guided-ground-state) from a Hamiltonian, a reference and a total shot budget. Section 4 shows how to supply circuits, import counts, replay a Result or run on IBM hardware.
+The QSCI notebook runs the [guided workflow](algorithms/qsci_guide.md#guided-ground-state) from a Hamiltonian, a reference and a total shot budget. Section 4 shows how to supply circuits, import counts, replay a Result or run on IBM hardware.
 
 ## Start from the problem you have
 

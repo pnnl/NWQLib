@@ -110,7 +110,7 @@ class QHDEvolutionBound(Record):
     The finite model is `H(t) = a(t) T + b(t) V` on the `K**d` grid states of d
     variables with K grid points each, with the exact schedule functions, T the Plan's
     kinetic operator on its grid and V the Plan's
-    [support tables](../../algorithms/qhd.md#terms) plus the objective constant. The
+    [support tables](../../algorithms/qhd_guide.md#terms) plus the objective constant. The
     bounds say nothing about the symbolic objective between or at the grid points, the
     continuum problem or an optimization gap.
 
@@ -512,7 +512,7 @@ def evolution_bound(plan):
       exponents
 
     [Proposition 39](../../mathematics.md#r39) derives these bounds, and the guide's
-    [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section
+    [fault-tolerant resources](../../algorithms/qhd_resources.md#fault-tolerant-resources) section
     states when each bound is available. The totals are:
 
     - ``splitting = min(2, sum_k s_k)``

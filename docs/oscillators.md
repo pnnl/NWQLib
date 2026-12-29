@@ -26,7 +26,7 @@ result = solve(problem, method=method, output=kinetic, execution="classical")
 print(f"{result.value:.8f} J")
 ```
 
-The example gives **0.04699958 J**. The equation of motion for the same loading history gives 0.04699959 J. Here `execution="classical"` evaluates the finite LCHS sum on the host. For a circuit run, choose the tolerance and backend using the [LCHS guide](algorithms/lchs.md#solve-a-linear-ode). The circuit costs below use the default tolerance.
+The example gives **0.04699958 J**. The equation of motion for the same loading history gives 0.04699959 J. Here `execution="classical"` evaluates the finite LCHS sum on the host. For a circuit run, choose the tolerance and backend using the [LCHS guide](algorithms/lchs_guide.md#solve-a-linear-ode). The circuit costs below use the default tolerance.
 
 ## Specify forces and choose an energy
 
@@ -61,7 +61,7 @@ At the default LCHS tolerance, the dense representation gives a 10-qubit circuit
 
 For this passive, undriven example the norm of the physical state cannot exceed its initial value $\lVert u_0\rVert$. If the finite sum approximates the state to within $\delta$ in that norm, the error in any selected energy is at most $\lVert u_0\rVert\delta+\delta^2/2$. Using the sum of the physical kernel and quadrature bounds for $\delta$ gives 0.00229 J at the default tolerance and $2.38\times10^{-7}$ J at `approx_tol=1e-6`. These bounds cover the finite-sum approximation with exact branch evolutions.
 
-With `representation="pauli"` the same network can use [sampled branch pairs](algorithms/lchs.md#sampled-branch-pairs). Each sampled row uses a three-qubit circuit with four second-order product-formula steps. The example takes one shot for each of 16 independent rows on the local simulator.
+With `representation="pauli"` the same network can use [sampled branch pairs](algorithms/lchs_evolution.md#sampled-branch-pairs). Each sampled row uses a three-qubit circuit with four second-order product-formula steps. The example takes one shot for each of 16 independent rows on the local simulator.
 
 ```python
 from nwqlib.algorithms.lchs import SampledPairs, Trotter
@@ -95,9 +95,9 @@ print(pair_problem.A.cartesian_parts().computed_lower_bound)
 -3.6586115887087514e-17
 ```
 
-Planning uses the larger of this bound and the [structural bound](algorithms/lchs.md#declared-lower-bound) of the same coefficients, $-1.37\,\mathrm{s}^{-1}$. At $T=1$ s the resulting shift of $3.7\times10^{-17}\,\mathrm{s}^{-1}$ leaves the recovery factor unchanged at binary64 precision, while a shift by the structural bound would multiply the sampling radius at that time by $e^{2.73}\approx15$. `plan.reconstruction.psd_premise` reads `"certified_bound"`, because NWQLib computed the bound. Both bounds are negative here, so `LCHS(make_l_psd=False)` refuses the Plan, however small the shift, and the default `make_l_psd=True` is needed. When the larger bound is zero or positive, either setting plans without a shift.
+Planning uses the larger of this bound and the [structural bound](algorithms/lchs_guide.md#declared-lower-bound) of the same coefficients, $-1.37\,\mathrm{s}^{-1}$. At $T=1$ s the resulting shift of $3.7\times10^{-17}\,\mathrm{s}^{-1}$ leaves the recovery factor unchanged at binary64 precision, while a shift by the structural bound would multiply the sampling radius at that time by $e^{2.73}\approx15$. `plan.reconstruction.psd_premise` reads `"certified_bound"`, because NWQLib computed the bound. Both bounds are negative here, so `LCHS(make_l_psd=False)` refuses the Plan, however small the shift, and the default `make_l_psd=True` is needed. When the larger bound is zero or positive, either setting plans without a shift.
 
-The reference total energy of the two masses and the spring at $T=1$ s is 0.170 J. With 200 rows, four product-formula steps and seed 5, the sampled Result reported a sampling radius of 0.169 J and a deterministic bias bound of 4.25 J (CPython 3.14.10, Qiskit 2.6.2 and Aer 0.18.4 on macOS arm64). Passing the same Pauli parts to `ingest_cartesian` without a lower bound uses the structural bound alone. It gave a sampling radius of 2.59 J and a bias bound of 65.4 J. For a smaller error bound on this example, use the dense representation within its [size limits](algorithms/lchs.md#what-fits-the-default-limits).
+The reference total energy of the two masses and the spring at $T=1$ s is 0.170 J. With 200 rows, four product-formula steps and seed 5, the sampled Result reported a sampling radius of 0.169 J and a deterministic bias bound of 4.25 J (CPython 3.14.10, Qiskit 2.6.2 and Aer 0.18.4 on macOS arm64). Passing the same Pauli parts to `ingest_cartesian` without a lower bound uses the structural bound alone. It gave a sampling radius of 2.59 J and a bias bound of 65.4 J. For a smaller error bound on this example, use the dense representation within its [size limits](algorithms/lchs_guide.md#what-fits-the-default-limits).
 
 See the [oscillator API](api/inputs.md#oscillator-networks) for the full input and output conventions.
 

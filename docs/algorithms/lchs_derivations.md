@@ -1,6 +1,6 @@
 # LCHS derivations {#lchs-derivations}
 
-Use this page to reconstruct what a reported radius, normalization or component error of linear combination of Hamiltonian simulation (LCHS) means and which assumptions it needs. It derives the relations behind [sampled branch pairs](lchs.md#sampled-branch-pairs), the node and joint block encodings of the `qsp_block_encoding` evolution backend, the constant-source preparation, the analytic preparation `lcu_prep="analytic"` and the Apel–Berntson kernel `apel_berntson`. The [LCHS guide](lchs.md) explains how to request these features.
+Use this page to reconstruct what a reported radius, normalization or component error of linear combination of Hamiltonian simulation (LCHS) means and which assumptions it needs. It derives the relations behind [sampled branch pairs](lchs_evolution.md#sampled-branch-pairs), the node and joint block encodings of the `qsp_block_encoding` evolution backend, the constant-source preparation, the analytic preparation `lcu_prep="analytic"` and the Apel–Berntson kernel `apel_berntson`. The [LCHS guide](lchs_guide.md) explains how to request these features.
 
 Three kinds of statement appear below, and they are not interchangeable:
 
@@ -20,7 +20,7 @@ Sampled branch pairs target the vector
 v=\int a(x)\,\chi_x\,d\mu(x),\qquad \lVert\chi_x\rVert=1,
 ```
 
-where $x$ collects an application and a kernel node. An application is the initial state at elapsed time $T$, a Gauss–Legendre source node at elapsed time $t_a$, or a time drawn from the continuous source interval. The matrices $L$ and $H$ are the Hermitian parts of $A$, as defined in the [LCHS guide](lchs.md#lchs-for-linear-dynamics). With the signed scalar shift $s$ of [the constant-source construction](#source-preparation), the centered parts $L_c=L-c_LI$ and $H_c=H-c_HI$, and the kernel coefficient $c(k)$,
+where $x$ collects an application and a kernel node. An application is the initial state at elapsed time $T$, a Gauss–Legendre source node at elapsed time $t_a$, or a time drawn from the continuous source interval. The matrices $L$ and $H$ are the Hermitian parts of $A$, as defined in the [LCHS guide](lchs_guide.md#lchs-for-linear-dynamics). With the signed scalar shift $s$ of [the constant-source construction](#source-preparation), the centered parts $L_c=L-c_LI$ and $H_c=H-c_HI$, and the kernel coefficient $c(k)$,
 
 ```math
 a(x)=m\,c(k)\,e^{i\phi(t,k)},\quad
@@ -65,7 +65,7 @@ Scores in a row table are in a binary scale. Each is the physical score divided 
 
 ### Rows, variance and confidence {#sampled-confidence}
 
-A row holds every random choice that stays fixed during its shots, including the observable term and, for the QSP phase bank, the polynomial members. If there are several measurements of a row, assume that the choice of which measurement to use is independent of the observed outcomes. Otherwise the chosen scores can have a different mean from the one in the sampling model. Write $K$ for the number of independent rows and $m$ for `SampledPairs.repeats`, the number of conditionally independent shots of each row. The [accuracy request](lchs.md#accuracy-requests) writes this row count as $B$. With $V_b=\operatorname{Var}(\mathbb E[Z\mid\text{row}])$ and $V_w=\mathbb E\operatorname{Var}(Z\mid\text{row})$, the law of total variance gives
+A row holds every random choice that stays fixed during its shots, including the observable term and, for the QSP phase bank, the polynomial members. If there are several measurements of a row, assume that the choice of which measurement to use is independent of the observed outcomes. Otherwise the chosen scores can have a different mean from the one in the sampling model. Write $K$ for the number of independent rows and $m$ for `SampledPairs.repeats`, the number of conditionally independent shots of each row. The [accuracy request](lchs_accuracy.md#accuracy-requests) writes this row count as $B$. With $V_b=\operatorname{Var}(\mathbb E[Z\mid\text{row}])$ and $V_w=\mathbb E\operatorname{Var}(Z\mid\text{row})$, the law of total variance gives
 
 ```math
 \operatorname{Var}(\widehat Z)=\frac{V_b}{K}+\frac{V_w}{Km}.
@@ -330,7 +330,7 @@ Let $\Gamma>0$ be fixed before $N$ independent stationary shots, with $\|u_{\rm 
 N\ge\max\Bigl(1,\Bigl\lceil\frac{\Gamma^4}{2\epsilon^2}\log\frac2\delta\Bigr\rceil\Bigr),
 ```
 
-for a positive integer $N$. This bound controls sampling about $q$, not the error against the exact solution. The [LCHS guide](lchs.md#declared-lower-bound) applies this count to compare variants and shifts, each comparison under its own condition.
+for a positive integer $N$. This bound controls sampling about $q$, not the error against the exact solution. The [LCHS guide](lchs_guide.md#declared-lower-bound) applies this count to compare variants and shifts, each comparison under its own condition.
 
 ## Analytic Low–Somma preparation {#analytic-preparation}
 
@@ -477,7 +477,7 @@ The continuous error, the two quadrature terms, the coefficient-mass discrepancy
 
 ### The extra radius of the automatic choice {#apel-berntson-radius}
 
-For `Samples` outputs and `accuracy` requests, the [automatic kernel and grid choice](lchs.md#automatic-kernel-and-grid) adds one radius from a leading-cost heuristic. With $\Lambda(\mu)=\log((1-\mu)/\epsilon_c)$, differentiating $\log\beta_R=\log\mu+(1-\mu)\Lambda/\mu$ gives $d\log\beta_R/d\mu=-\Lambda/\mu^2$, and $d\mu/dR=2/(\pi(1+R^2))$. Two leading-cost surrogates of the query normalization of the coherent construction then have these stationary equations:
+For `Samples` outputs and `accuracy` requests, the [automatic kernel and grid choice](lchs_accuracy.md#automatic-kernel-and-grid) adds one radius from a leading-cost heuristic. With $\Lambda(\mu)=\log((1-\mu)/\epsilon_c)$, differentiating $\log\beta_R=\log\mu+(1-\mu)\Lambda/\mu$ gives $d\log\beta_R/d\mu=-\Lambda/\mu^2$, and $d\mu/dR=2/(\pi(1+R^2))$. Two leading-cost surrogates of the query normalization of the coherent construction then have these stationary equations:
 
 | Generator | Surrogate | Stationary equation |
 | --- | --- | --- |

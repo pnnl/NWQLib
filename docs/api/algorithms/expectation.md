@@ -14,7 +14,7 @@ from nwqlib.evidence.binary import BinaryInferenceOptions
 
 The shot count for an absolute sampling tolerance follows [Hoeffding (1963)](https://doi.org/10.1080/01621459.1963.10500830), Theorem 2, with a union bound over the measured terms, and [Proposition 1](../../mathematics.md#r1) derives it. The fixed-time interval of `BinaryInferenceOptions(method="hoeffding")` follows Theorem 1, Eq. (2.3), p. 15, of the same paper.
 
-The [Expectation guide](../../algorithms/expectation.md) states the assumptions of each inference, and its [source and code map](../../algorithms/expectation.md#source-and-code-map) links each step to its source and implementing function.
+The [Expectation guide](../../algorithms/expectation_guide.md) states the assumptions of each inference, and its [source and code map](../../algorithms/expectation_guide.md#source-and-code-map) links each step to its source and implementing function.
 
 ## Configure the method
 
@@ -62,7 +62,7 @@ The [Expectation guide](../../algorithms/expectation.md) states the assumptions 
 
 ## Choose shots from an accuracy request
 
-`ExpectationMethod.sampling_shots` accepts an absolute sampling tolerance and returns the shots per qubit-wise commuting group, as [Choose shots for a target accuracy](../../algorithms/expectation.md#selecting-absolute-sampling-accuracy) states. The tolerance is given as `Accuracy(component="sampling", absolute_tolerance=...)`. When `solve` or `plan` receives an accuracy request in place of `shots`, it calls the [Method](../../glossary.md#method)'s `sampling_shots` before planning.
+`ExpectationMethod.sampling_shots` accepts an absolute sampling tolerance and returns the shots per qubit-wise commuting group, as [Choose shots for a target accuracy](../../algorithms/expectation_guide.md#selecting-absolute-sampling-accuracy) states. The tolerance is given as `Accuracy(component="sampling", absolute_tolerance=...)`. When `solve` or `plan` receives an accuracy request in place of `shots`, it calls the [Method](../../glossary.md#method)'s `sampling_shots` before planning.
 
 A Method without `sampling_shots` raises `ApplicabilityError` for an accuracy request. [Add a Method](../../algorithm_protocol.md) states how a new Method supplies it, and [Extending NWQLib](../extending.md) lists the other functions of a Method.
 

@@ -2,7 +2,7 @@
 
 The generator-coordinate-inspired method (GCiM) approximates the ground-state energy by diagonalizing a Hamiltonian in a space of prepared states. Improving its recovery of correlation requires both useful trial states and sufficiently accurate matrix elements. This page separates selectable measurement constructions from choices that change the trial space or Hamiltonian. It targets shallow-circuit calculations, including chemistry problems with 20–26 system qubits, without assuming that this size has already been tested on hardware.
 
-The [GCiM guide](../algorithms/gcim.md) describes the available API, and its [decision table](../algorithms/gcim.md#choose-the-measurement-and-the-basis) says when to choose each current option. Options marked **proposed** on this page specify intended choices, not callable parameters. Their availability should be updated with their implementation and evidence.
+The [GCiM guide](../algorithms/gcim_guide.md) describes the available API, and its [decision table](../algorithms/gcim_guide.md#choose-the-measurement-and-the-basis) says when to choose each current option. Options marked **proposed** on this page specify intended choices, not callable parameters. Their availability should be updated with their implementation and evidence.
 
 Sampled `FixedGCIM`, ADAPT-GCiM and quantum filter diagonalization (QFD) measure grouped joint states by default, and ADAPT keeps termwise Hadamard tests as an explicit comparison. Uniform shots per measurement setting are the default, and `PencilSampling` allocates them from a pilot stage instead.
 
@@ -22,7 +22,7 @@ For a comparison of basis-selection methods, fix the physical Hamiltonian and ta
 
 ### Pair measurement construction
 
-`PencilAcquisition` selects the construction, and planning checks its input conditions before any circuit is generated ([How matrix elements are obtained](../algorithms/gcim.md#how-matrix-elements-are-obtained)).
+`PencilAcquisition` selects the construction, and planning checks its input conditions before any circuit is generated ([How matrix elements are obtained](../algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)).
 
 | Construction | Availability | Required preparation information |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ There are also grouped constructions under the same vacuum conditions. Write $C_
 
 For a general pair, the sequence $C_1(B)$, $U_j$, $U_i^\dagger$, $C_0(B)$, $U_i$ prepares $|\chi_{ij}\rangle$. This algebraic construction removes controlled excitation blocks and allows grouping, at the cost of two executions of the $i$ block, including its inverse. Exchanging the two states can reduce that repeated preparation cost. Before cancellations and routing, the sequence contains preparation depth $d_j+2d_i$ plus the reference controls, where $d_i$ and $d_j$ are the depths of $U_i$ and $U_j$.
 
-ADAPT implements both grouped constructions as `pair_preparation="vacuum_reference"` and `"vacuum_restore"`, with ancilla phase gates that correct known vacuum phases. Planning accepts them only when ADAPT's [vacuum rule](../glossary.md#vacuum-rule), a sufficient structural rule, shows from the Pauli terms of every pool generator that its exponential keeps $|\mathrm{vac}\rangle$ up to a phase. The general-pair construction takes the two chains of a pair in their lexicographic order, not in the order of lower cost ([How matrix elements are obtained](../algorithms/gcim.md#how-matrix-elements-are-obtained)). The guide's [comparison](../algorithms/gcim.md#choose-the-measurement-and-the-basis) gives compiled counts for one two-qubit example. No general compiled saving has been measured.
+ADAPT implements both grouped constructions as `pair_preparation="vacuum_reference"` and `"vacuum_restore"`, with ancilla phase gates that correct known vacuum phases. Planning accepts them only when ADAPT's [vacuum rule](../glossary.md#vacuum-rule), a sufficient structural rule, shows from the Pauli terms of every pool generator that its exponential keeps $|\mathrm{vac}\rangle$ up to a phase. The general-pair construction takes the two chains of a pair in their lexicographic order, not in the order of lower cost ([How matrix elements are obtained](../algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)). The guide's [comparison](../algorithms/gcim_guide.md#choose-the-measurement-and-the-basis) gives compiled counts for one two-qubit example. No general compiled saving has been measured.
 
 ### Common-prefix factoring
 
@@ -70,7 +70,7 @@ Native ADAPT generator synthesis already leaves Pauli basis rotations and parity
 
 ### Real or complex quadratures
 
-**Both are current.** `FixedGCIM` and ADAPT accept these quadrature choices ([Sampled, real-only](../algorithms/gcim.md#how-matrix-elements-are-obtained)):
+**Both are current.** `FixedGCIM` and ADAPT accept these quadrature choices ([Sampled, real-only](../algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)):
 
 - The default `quadratures="auto"` measures real parts only when a structural proof from the stored inputs holds.
 - `"complex"` measures both parts.
@@ -84,7 +84,7 @@ Hardware errors can violate the ideal reality condition. Omitting imaginary quad
 
 ### Shot allocation
 
-**Both are current.** Uniform allocation is the default, and `sampling=PencilSampling(...)` of `FixedGCIM`, ADAPT and QFD chooses the main-stage shots from a pilot stage ([Pilot and main shot allocation](../algorithms/gcim.md#pilot-and-main-shot-allocation)). Both allocations estimate the same projected matrices. For a simple Ritz value in a fixed subspace, with $c^\dagger Sc=1$, the first-order relation is
+**Both are current.** Uniform allocation is the default, and `sampling=PencilSampling(...)` of `FixedGCIM`, ADAPT and QFD chooses the main-stage shots from a pilot stage ([Pilot and main shot allocation](../algorithms/gcim_measurements.md#pilot-and-main-shot-allocation)). Both allocations estimate the same projected matrices. For a simple Ritz value in a fixed subspace, with $c^\dagger Sc=1$, the first-order relation is
 
 $$\delta E=c^\dagger(\delta H-E\delta S)c.$$
 
@@ -123,7 +123,7 @@ Orbital rotations add two-qubit gates and routing cost. Fewer groups do not by t
 | Overlap cutoff | Changes the subspace used in the solve | Uses the same $H$ and $S$, but may discard useful or noise-dominated directions |
 | Hamiltonian truncation | Changes the physical operator being approximated | Requires a truncation criterion and an error statement for the target quantity |
 
-Supplying a basis or pool and setting `overlap_cutoff` are current capabilities. Selection using the residual couplings and predicted energy improvement of the current GCiM Ritz state is implemented as ADAPT's `basis_growth=BoundedRitzGrowth(...)` ([Bounded Ritz growth](../algorithms/gcim.md#bounded-ritz-growth)). It scores each evaluated extension by a lower bound on the decrease that an exact solve of the current kept subspace together with the extension's part outside it would give. ADAPT's default growth instead ranks generators by a product-state commutator gradient. Bounded Ritz growth is therefore a GCiM variant with its own convergence questions, not an equivalent measurement optimization.
+Supplying a basis or pool and setting `overlap_cutoff` are current capabilities. Selection using the residual couplings and predicted energy improvement of the current GCiM Ritz state is implemented as ADAPT's `basis_growth=BoundedRitzGrowth(...)` ([Bounded Ritz growth](../algorithms/gcim_adapt.md#bounded-ritz-growth)). It scores each evaluated extension by a lower bound on the decrease that an exact solve of the current kept subspace together with the extension's part outside it would give. ADAPT's default growth instead ranks generators by a product-state commutator gradient. Bounded Ritz growth is therefore a GCiM variant with its own convergence questions, not an equivalent measurement optimization.
 
 Current ADAPT adds generators at fixed `theta` by default, with `optimize_every_m=None`. The optional `optimize_every_m`, `optimize_rounds_n` and `max_evals` options enable intermittent BFGS angle optimization. Gradient-based generator selection remains an adaptive decision even when angle optimization is disabled, and noisy gradients can change the selected basis. A comparison using optimized states must include the work and uncertainty of that optimization.
 
@@ -131,7 +131,7 @@ A per-state preparation-depth limit is current as `BoundedRitzGrowth(basis_depth
 
 Symmetry conditions apply to both the reference and its preparation. Fixed particle number and $S_z$ do not establish a fixed $S^2$ sector. A cheaper excitation pool can change spin behavior or omit directions needed for correlation recovery. [Magoulas and Evangelista (2026)](https://arxiv.org/abs/2511.13485v2), Secs. VI–VIII, discuss exact spin-adapted synthesis and compact operator subsets. Their universality statements do not guarantee convergence at a bounded circuit depth or basis dimension.
 
-The [existing cutoff analysis](../algorithms/gcim.md#inspect-numerical-diagnostics-and-error-bounds) reports overlap eigenvalues, the number of directions used, and conditioning. These quantities explain sensitivity to the projected solve, but do not certify the full-space ground-state energy.
+The [existing cutoff analysis](../algorithms/gcim_guide.md#inspect-numerical-diagnostics-and-error-bounds) reports overlap eigenvalues, the number of directions used, and conditioning. These quantities explain sensitivity to the projected solve, but do not certify the full-space ground-state energy.
 
 ## Comparison results and evidence limits
 
@@ -147,13 +147,13 @@ The following comparison is analytical and describes current constructions or pr
 | Grouped vacuum general pair, ADAPT's `"vacuum_restore"` | $2G$ | Two controlled reference operations and three uncontrolled excitation-block executions |
 | Real-only grouped joint state, `quadratures="auto"` when the proof holds | $G$ | The corresponding joint-state preparation with only the real quadrature |
 
-For a complete basis of size $b$, grouped measurement of both parts uses $b^2G$ settings, including $G$ per diagonal pair. These are setting counts, not total-shot or accuracy predictions. A Hamiltonian that is a multiple of the identity uses the existing shortcut described in the [GCiM guide](../algorithms/gcim.md).
+For a complete basis of size $b$, grouped measurement of both parts uses $b^2G$ settings, including $G$ per diagonal pair. These are setting counts, not total-shot or accuracy predictions. A Hamiltonian that is a multiple of the identity uses the existing shortcut described in the [GCiM guide](../algorithms/gcim_guide.md).
 
 For a real-only grouped pencil, the count is $b(b+1)G/2$. Only the off-diagonal settings are halved, because diagonal pairs already use a single quadrature.
 
 The single-register interference constructions use $n$ system qubits and one ancilla. Workspace used by preparation or compilation is additional. A double-register NOVQE alternative requires at least $2n+1$ qubits, which is 41–53 for 20–26 system qubits, plus two controlled register swaps. It permits parallel forward preparations but needs a common known vacuum action and a suitable layout. Its larger width and routing cost require separate evaluation before adding it as a selectable construction.
 
-The guide's [decision table](../algorithms/gcim.md#choose-the-measurement-and-the-basis) records small comparisons of the current options on one- and two-qubit inputs. For a measured comparison, record these items:
+The guide's [decision table](../algorithms/gcim_guide.md#choose-the-measurement-and-the-basis) records small comparisons of the current options on one- and two-qubit inputs. For a measured comparison, record these items:
 
 - the physical Hamiltonian and its source
 - the mapping

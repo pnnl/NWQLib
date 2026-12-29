@@ -44,7 +44,7 @@ These defaults decide the size, accuracy or stopping point of a computation. The
 | qualified | Checked by measurement on the named interpreter and library versions |
 | u | The binary64 unit roundoff, `2**-53` |
 | RSS | Resident set size, the physical memory that a process occupies |
-| slot | A gate position that a CX or rotation count formula counts ([glossary](glossary.md#slot)), or an address slot of a SELECT, one computational basis state of its address register ([LCHS guide](algorithms/lchs.md#solve-a-linear-ode)) |
+| slot | A gate position that a CX or rotation count formula counts ([glossary](glossary.md#slot)), or an address slot of a SELECT, one computational basis state of its address register ([LCHS guide](algorithms/lchs_guide.md#solve-a-linear-ode)) |
 | lowering | Circuit construction, the building of the Qiskit circuit of a Program. Section and row names use this word |
 | native | In the form of the Qiskit circuit or of the backend that runs it. Section and row names use this word |
 | charge | An error contribution or a counted amount. Section and row names use this word |
@@ -1105,7 +1105,7 @@ Classical expectation adds state-preparation allowances. The power-of-two expone
 | Pauli source-row table and readout constructor | `65536 + M*(16*W+56)` bytes for M source rows and W uint64 words per mask | `src/nwqlib/algorithms/lanczos/readout.py::LanczosReadout` | It is checked before the constructor allocates the arrays of its table of the M source rows. The fixed 65,536-byte allowance covers headers and bookkeeping on a 64-bit CPython/NumPy stack whose versions were not recorded, including empty and small tables. It is not a bound on process RSS. Revisit when the interpreter, NumPy or the allocation schedule of that table changes. Details in the note below the table. |
 | SELECT/K copies with mask ingestion | `J*(80*W+88+S(q)) + (q+8)//8 + 1024 + 65536` bytes for J selected rows, W words per mask and `S(q) = src/nwqlib/operators/inputs.py::_pauli_identity_bytes(q)` | `src/nwqlib/algorithms/lanczos/method.py::centered_operator_bytes`, `_centered_operator` | The 256-byte per-array allowance exceeds the 112-byte rank-one and 128-byte rank-two ndarray headers on a 64-bit CPython/NumPy stack whose versions were not recorded. It is an engineering allowance, not a NumPy guarantee, and does not bound process RSS. Revisit for other array ranks, allocators or interpreter and dependency versions. Details in the note below the table. |
 
-**`overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and `overlap_fail_prob`.** The conditional Hoeffding Gram bound ([Hoeffding (1963)](https://doi.org/10.1080/01621459.1963.10500830)) is reported separately. The explicit confidence policy uses twice that bound, so by Weyl's inequality the kept eigenvalues of the population Gram matrix, whose entries are the exact expectation values, exceed the bound. The [Lanczos guide](algorithms/lanczos.md) states the shot requirements and assumptions.
+**`overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and `overlap_fail_prob`.** The conditional Hoeffding Gram bound ([Hoeffding (1963)](https://doi.org/10.1080/01621459.1963.10500830)) is reported separately. The explicit confidence policy uses twice that bound, so by Weyl's inequality the kept eigenvalues of the population Gram matrix, whose entries are the exact expectation values, exceed the bound. The [Lanczos guide](algorithms/lanczos_guide.md) states the shot requirements and assumptions.
 
 **Pauli source-row table and readout constructor.** The byte-limit error message calls this table of the M source rows the "Lanczos Pauli census". The data formula covers simultaneous support, coefficient, index and sign arrays and the constructor's own row copy. The input Pauli table is excluded.
 
@@ -1169,7 +1169,7 @@ For `Delta < 1`, `mu` also enters the lower bound `p_q >= (1 - Delta)**2/(M mu**
 
 **`COHERENT_TAIL_SHARE`.** The truncation tail is the Jacobi–Anger tail for the real-time routes and the modified-Bessel tail for the imaginary-time filter. Phase synthesis receives the rest. `A` is `LCHS_QSP_EPSILON_FRACTION` times `approx_tol`. Route selection chooses each truncation degree from the tail allowance `tail_share * A` (`src/nwqlib/algorithms/lchs/coherent_selection.py`).
 
-Any share in (0, 1) keeps `tail + zeta*epsilon_synth` within `A`, with `zeta` the recovery factor of the route. The Laurent and one-sided targets take the phase allowance `epsilon_synth = (A - tail)/zeta`. The shared routes, with common scale `s`, ask each parity for the residual `(A - tail)/(2 s)` raw and `(Phi_{1/2}^{-1}(A) - tail)/(2 s)` amplified ([shared-route phase target](algorithms/lchs.md#shared-route-phase-target)).
+Any share in (0, 1) keeps `tail + zeta*epsilon_synth` within `A`, with `zeta` the recovery factor of the route. The Laurent and one-sided targets take the phase allowance `epsilon_synth = (A - tail)/zeta`. The shared routes, with common scale `s`, ask each parity for the residual `(A - tail)/(2 s)` raw and `(Phi_{1/2}^{-1}(A) - tail)/(2 s)` amplified ([shared-route phase target](algorithms/lchs_evolution.md#shared-route-phase-target)).
 
 ### LCHS work and byte limits
 
@@ -1524,7 +1524,7 @@ These figures were measured with Python 3.12.14 and Qiskit 2.5.2 on macOS arm64.
 | `gcim/sector.py` | imaginary-part window `1e-10` | `src/nwqlib/algorithms/gcim/sector.py` | Untuned absolute acceptance window for a spin expectation on the already normalized input. Rescaling the original state does not change this expectation. It is not a dimension-uniform arithmetic bound. Revisit for larger spin sectors, precision or a derived summation-error policy. |
 | ADAPT Taylor-model gradient regression tolerance | absolute 2e-11, relative 0 | `tests/test_adapt_shift_science.py` | Compares `optimization.normalized_taylor_energy_gradient` for iX then iZ at angles 3/16 and -5/16, a zero first angle and degree 1, with exact rational ascending-power Taylor matrices on a unit-scale two-level example. It is a small-case regression threshold, not a bound for arbitrary chains or a derivative of the step-count selector. |
 
-**ADAPT-GCiM `t_auto_fraction` / `t_user`.** The flat counter counts small changes from the reference energy and resets the count after a large or unavailable change. An integer flat count reaches a fractional T at the ceiling of T. With `max_iterations=8`, a pool larger than 42 members cannot reach this flat threshold. The ADAPT loop checks the iteration cap first and stops at the eighth selection, so the last flat check follows the seventh. The flat count is then at most seven, and the stop needs `0.2*(P-7) <= 7` for a pool of P members (`src/nwqlib/algorithms/gcim/adapt_acquisition.py::_stopping_reason`, [GCiM guide](algorithms/gcim.md#flat-counter-stopping-rule)). This heuristic is not a physical error certificate.
+**ADAPT-GCiM `t_auto_fraction` / `t_user`.** The flat counter counts small changes from the reference energy and resets the count after a large or unavailable change. An integer flat count reaches a fractional T at the ceiling of T. With `max_iterations=8`, a pool larger than 42 members cannot reach this flat threshold. The ADAPT loop checks the iteration cap first and stops at the eighth selection, so the last flat check follows the seventh. The flat count is then at most seven, and the stop needs `0.2*(P-7) <= 7` for a pool of P members (`src/nwqlib/algorithms/gcim/adapt_acquisition.py::_stopping_reason`, [GCiM guide](algorithms/gcim_adapt.md#flat-counter-stopping-rule)). This heuristic is not a physical error certificate.
 
 **ADAPT-GCiM `max_iterations`.** [Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3), Methods, stop by the flat counter and state no iteration cap. Eight selections reach chemical accuracy for both of the following molecules, measured with Python 3.12.14 on macOS arm64 with exact evaluation, the spin-adapted pool and θ = π/4:
 
@@ -1535,7 +1535,7 @@ With the cap at 32, the flat counter stops H4 at selection 18 and LiH at selecti
 
 With `t_user=10` the cap keeps the flat counter from stopping pools larger than 42 members (row ADAPT-GCiM `t_auto_fraction` / `t_user`). The cap does not certify convergence.
 
-**ADAPT `BoundedRitzGrowth` `parent_window` / `candidates_per_round` / `max_candidate_scans`.** [Basis chains and rounds](algorithms/gcim.md#basis-chains-and-rounds) defines rounds, chains, parents and extensions. One round does the following:
+**ADAPT `BoundedRitzGrowth` `parent_window` / `candidates_per_round` / `max_candidate_scans`.** [Basis chains and rounds](algorithms/gcim_adapt.md#basis-chains-and-rounds) defines rounds, chains, parents and extensions. One round does the following:
 
 - It extends the reference and at most three chains added last.
 - It evaluates at most four extensions, whose matrix elements take at most `4(b + 1)` new pairs of states for a basis of b states.
@@ -1543,7 +1543,7 @@ With `t_user=10` the cap keeps the flat counter from stopping pools larger than 
 
 The three limits are not convergence parameters. A stop at the scan or parent limit says nothing about extensions that no round examined.
 
-**ADAPT `BoundedRitzGrowth` sampled eligibility: multiplier, metric limit and one-count floor.** The rule is a conditional empirical policy, not a confidence interval or an independence certificate ([Sampled eligibility rule](algorithms/gcim.md#sampled-eligibility-rule)). Its three values mean the following:
+**ADAPT `BoundedRitzGrowth` sampled eligibility: multiplier, metric limit and one-count floor.** The rule is a conditional empirical policy, not a confidence interval or an independence certificate ([Sampled eligibility rule](algorithms/gcim_adapt.md#sampled-eligibility-rule)). Its three values mean the following:
 
 - k = 3 multiplies the spreads formed from the variance proxies (`sigma`, `sqrt(nu_S)` and `sqrt(b_s)`). It is not a coverage probability.
 - `epsilon < 1/2` keeps the amplification of `(I + D)^(-1)` at most 2 in the rule's second-order model. It is not a cutoff on eta.
@@ -1675,7 +1675,7 @@ Python object headers, allocator overhead and Qiskit decomposition storage are e
 
 ### QFD defaults and limits
 
-Each reason starts with its kind. A heuristic value is chosen without a derivation, a derived count is given by a formula from the Plan, and a measured value is given with the environment in which it was measured. The step V, the operators A, A0 and B, the coefficient c_B and the matrices H and S are those of the [QFD guide](algorithms/qfd.md).
+Each reason starts with its kind. A heuristic value is chosen without a derivation, a derived count is given by a formula from the Plan, and a measured value is given with the environment in which it was measured. The step V, the operators A, A0 and B, the coefficient c_B and the matrices H and S are those of the [QFD guide](algorithms/qfd_guide.md).
 
 | Constant | Value | Site | Reason and revisit condition |
 | --- | --- | --- | --- |
@@ -1756,7 +1756,7 @@ The midpoint rule stays the default because a convergence check of a fixed model
 
 `CubicSchedule` and `ShiftedCubicSchedule` have no default s, because s is a model parameter that the caller chooses.
 
-The initial state is the ground state of the kinetic term, whose weight relative to the potential, a(t)/b(t), is largest at t = 0 and decays afterwards. On a Dirichlet grid it has no excited kinetic component, whose phase would depend on the step count ([Initial states and preparation](algorithms/qhd.md#initial-states-and-preparation) in the QHD guide). Under the quadratic schedule both terms are present at t = 0, so it is not an eigenstate of H(0) and gives no adiabatic guarantee. On the periodic grid it equals the uniform state.
+The initial state is the ground state of the kinetic term, whose weight relative to the potential, a(t)/b(t), is largest at t = 0 and decays afterwards. On a Dirichlet grid it has no excited kinetic component, whose phase would depend on the step count ([Initial states and preparation](algorithms/qhd_model.md#initial-states-and-preparation) in the QHD guide). Under the quadratic schedule both terms are present at t = 0, so it is not an eigenstate of H(0) and gives no adiabatic guarantee. On the periodic grid it equals the uniform state.
 
 `init_prep="structured"` emits each encoding's own structured construction under that one option value, one H per qubit on the binary encoding. On the one-hot encoding over the Dirichlet grids, the kinetic ground state costs the same `3(K - 1)` CX per variable as the uniform state, because both have full positive support.
 
@@ -1764,7 +1764,7 @@ The kinetic ground state gave the smallest best-point distance in all six standa
 
 The kinetic ground state is not better everywhere. The refined `most_probable` run on a mixed-scale problem took 5 rounds instead of 3, and the unrefined `mode_or_mean` run on the unit disk ended farther from the optimum (distance 0.023 against 0.00079). The split-step evaluation with 3,200 steps gave the same refined constrained Rastrigin distances, so the Schrodinger and split-step evaluations share the default.
 
-These runs were made with Python 3.12.14, NumPy 2.5.2, SciPy 1.18.1 and SymPy 1.14.0 on macOS arm64, and the QHD guide lists their remaining settings in [Measured evidence](algorithms/qhd.md#measured-evidence). Revisit the initial state if a comparison at resolved step counts on another problem class favors a different start. `UniformState()`, the start of Algorithm 1, step 3, of [Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1), stays an explicit option.
+These runs were made with Python 3.12.14, NumPy 2.5.2, SciPy 1.18.1 and SymPy 1.14.0 on macOS arm64, and the QHD guide lists their remaining settings in [Measured evidence](algorithms/qhd_guide.md#measured-evidence). Revisit the initial state if a comparison at resolved step counts on another problem class favors a different start. `UniformState()`, the start of Algorithm 1, step 3, of [Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1), stays an explicit option.
 
 The binary synthesis defaults are exact. `min_cx` takes the cheaper of two exact syntheses per table, `relabel` saves the swap layers without changing the operator, and the QFT keeps every controlled phase.
 
@@ -1848,7 +1848,7 @@ For `abs(best) >= 1e-30` the two agree, because adjacent binary64 numbers differ
 
 ### QHD augmented-Lagrangian defaults
 
-The fields belong to `src/nwqlib/algorithms/qhd/constrained_records.py::AugmentedLagrangian` unless another site is named. Tolerances, penalty tests and multiplier bounds act on normalized quantities ([Constrained problems](algorithms/qhd.md#constrained-problems) in the QHD guide). Revisit the rows marked "Study" when a study on the released QHD model compares these choices on problems with known references.
+The fields belong to `src/nwqlib/algorithms/qhd/constrained_records.py::AugmentedLagrangian` unless another site is named. Tolerances, penalty tests and multiplier bounds act on normalized quantities ([Constrained problems](algorithms/qhd_constrained.md#constrained-problems) in the QHD guide). Revisit the rows marked "Study" when a study on the released QHD model compares these choices on problems with known references.
 
 | Constant | Value | Site | Reason and revisit condition |
 | --- | --- | --- | --- |
@@ -1861,7 +1861,7 @@ The fields belong to `src/nwqlib/algorithms/qhd/constrained_records.py::Augmente
 | `equality_multipliers`, `inequality_multipliers` | Zeros | `src/nwqlib/algorithms/qhd/constrained_records.py` | The value is from the prototype code of the authors of [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1). Algorithm 4.1 of [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365) starts the multipliers inside the safeguard, so a run rejects `equality_multipliers=None` for a problem with equalities when the equality interval of `multiplier_bounds` excludes zero. |
 | `absorb_bounds` | False | `src/nwqlib/algorithms/qhd/constrained_records.py` | Absorption changes the grid and the dynamics, and only the endpoint grid can represent an optimum on an absorbed boundary. |
 | `stationarity` | False | `src/nwqlib/algorithms/qhd/constrained_records.py` | The diagnostic differentiates f, h and g, counted as layer work, and does not enter the default feasibility-and-complementarity stopping rule. Details in the note below the table. |
-| `inequality_form` | `phr` | `src/nwqlib/algorithms/qhd/constrained_records.py` | The Powell–Hestenes–Rockafellar (PHR) form for every kept inequality. A comparison of the three forms kept this default because the automatic rule has no solution-quality criterion ([QHD guide](algorithms/qhd.md#slack-variables-for-inequality-constraints)). Details in the note below the table. Revisit when a restricted class has the quality evidence that the item "Narrower eligibility for a quantum automatic default" of [QHD augmented-Lagrangian layer and box refinement](ROADMAP.md#qhd-augmented-lagrangian-layer-and-box-refinement) names. |
+| `inequality_form` | `phr` | `src/nwqlib/algorithms/qhd/constrained_records.py` | The Powell–Hestenes–Rockafellar (PHR) form for every kept inequality. A comparison of the three forms kept this default because the automatic rule has no solution-quality criterion ([QHD guide](algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints)). Details in the note below the table. Revisit when a restricted class has the quality evidence that the item "Narrower eligibility for a quantum automatic default" of [QHD augmented-Lagrangian layer and box refinement](ROADMAP.md#qhd-augmented-lagrangian-layer-and-box-refinement) names. |
 | `inner_point` | `most_probable`, for exact and sampled readout | `src/nwqlib/algorithms/qhd/constrained_records.py` | The default follows [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Sec. V, where each refinement level takes the most probable grid point. It is the same default as `BoxRefinement.point_rule`, whose entry "Box refinement defaults" in [QHD Method and refinement defaults](#qhd-method-and-refinement-defaults) gives the comparison behind it and its limits. Details in the note below the table. |
 | `termination` | `feasibility_and_complementarity` | `src/nwqlib/algorithms/qhd/constrained_records.py` | The default follows Eqs. (10.7)–(10.8) of [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365). Details in the note below the table. |
 | `penalty_update` | `on_insufficient_decrease` | `src/nwqlib/algorithms/qhd/constrained_records.py` | The default follows [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), Algorithm 4.1, Eq. (4.9). `every_iteration` follows the code of the authors of [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1). |
@@ -2307,7 +2307,7 @@ The formula and its test `test_projector_rotations_match_the_qiskit_definitions`
 
 `T_PER_PRECISION_BIT = 3` in the same module is the leading coefficient of the typical Ross–Selinger T count `3 log2(1/eps)` of one Rz synthesized to operator error eps ([Ross and Selinger (2016)](https://arxiv.org/abs/1403.2975v3)). It is used with intercept zero because neither that result nor NWQEC 0.1.2 supports a finite intercept. The resulting T estimate is labeled `estimate`.
 
-On one small QHD circuit the estimate was 392.9 against 348 T and T-inverse gates compiled by NWQEC 0.1.2 at the same budget ([Fault-tolerant resources](algorithms/qhd.md#fault-tolerant-resources) in the QHD guide, measured with Python 3.12.14 and Qiskit 2.5.2 on macOS arm64). Revisit with a qualified synthesis formula or a calibration that the library uses.
+On one small QHD circuit the estimate was 392.9 against 348 T and T-inverse gates compiled by NWQEC 0.1.2 at the same budget ([Fault-tolerant resources](algorithms/qhd_resources.md#fault-tolerant-resources) in the QHD guide, measured with Python 3.12.14 and Qiskit 2.5.2 on macOS arm64). Revisit with a qualified synthesis formula or a calibration that the library uses.
 
 ## Subroutines
 
@@ -2435,7 +2435,7 @@ Each definition includes a rationale comment.
 
 **`QSP_EVOLUTION_TARGET_CAP`.** The cap is the common circle cap of the cosine and sine targets of `prepare_qsp_evolution`, fixed before either parity solve. The exact cosine reaches \|f\| = 1 at x = 0, and the exact sine does for tau >= pi/2, while their finite truncations need not stay at or below one. LCHS `QSPBlockEncoding(route="auto")` compares this cap with 0.99, 0.9375 and 0.5 by the CX count of each construction before any phase is synthesized.
 
-**QSP preparation defaults.** `build_qsp_evolution_encoding` takes the same `residual_tolerance`, and LCHS derives its per-parity target ([Shared-route phase target](algorithms/lchs.md#shared-route-phase-target)). The transform length doubles until the reconstructed residual meets the tolerance. The doubling stops with an error in these cases:
+**QSP preparation defaults.** `build_qsp_evolution_encoding` takes the same `residual_tolerance`, and LCHS derives its per-parity target ([Shared-route phase target](algorithms/lchs_evolution.md#shared-route-phase-target)). The transform length doubles until the reconstructed residual meets the tolerance. The doubling stops with an error in these cases:
 
 - after a miss at a length that an ideal-arithmetic bound calls sufficient,
 - at an explicit `max_fft`,

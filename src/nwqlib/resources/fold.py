@@ -8,7 +8,7 @@ estimation before execution"). This module walks the same Program from which
 the logical circuit is built and combines the costs declared on its
 selected definitions into quantities, each with its location,
 interpretation and original evidence. docs/resources.md states the meaning
-of each quantity, and docs/development/execution.md ("Resource estimate
+of each quantity, and docs/development/resource_estimates.md ("Resource estimate
 bookkeeping") describes how the fold combines these costs.
 """
 

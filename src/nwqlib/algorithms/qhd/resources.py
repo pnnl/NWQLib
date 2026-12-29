@@ -82,7 +82,7 @@ from .validation import _normal_range
 # intercept is supported by that result or by NWQEC 0.1.2's documentation,
 # so the estimate uses the leading term alone (intercept 0). One QHD instance
 # compiled by NWQEC 0.1.2 at a total budget of 1e-4 gave 348 T against the
-# estimate 392.9 (docs/algorithms/qhd.md, "Fault-tolerant resources", gives
+# estimate 392.9 (docs/algorithms/qhd_resources.md, "Fault-tolerant resources", gives
 # the instance), a model discrepancy, not an error bar. That comparison ran
 # on 2026-09-26 with Python 3.12.14, Qiskit 2.5.2 and NWQEC 0.1.2 on macOS
 # arm64. Registered in
@@ -954,7 +954,7 @@ class QHDSynthesisProjection(Record):
     circuit's angles as typical Ross-Selinger instances. QHD's angles repeat and are
     structured, so a large rotation count gives the estimate no statistical support.
     The estimate carries no error bar. The guide's
-    [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section
+    [fault-tolerant resources](../../algorithms/qhd_resources.md#fault-tolerant-resources) section
     derives the rule.
 
     Attributes:
@@ -1059,7 +1059,7 @@ def synthesis_projection(population, epsilon):
     of the decomposition. The estimate describes synthesis of the stated
     decomposition before final compiler optimization. A compiler's own
     cleanup, grouping and angle transport are not modeled, and the requested
-    budget is never an achieved error (docs/algorithms/qhd.md,
+    budget is never an achieved error (docs/algorithms/qhd_resources.md,
     "Fault-tolerant resources").
 
     Raises:
@@ -1326,12 +1326,12 @@ def circuit_resources(plan, *, synthesis_epsilon=None):
     [`QHDSynthesisProjection`][nwqlib.algorithms.qhd.resources.QHDSynthesisProjection].
 
     The guide's
-    [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section
+    [fault-tolerant resources](../../algorithms/qhd_resources.md#fault-tolerant-resources) section
     gives the replacement rule, the budget split and a comparison with a compiled count.
 
     **Error sources.** The list below gives them in the order of the stages they
     compare. The finite model uses the exact schedule functions with the Plan's
-    [support tables](../../algorithms/qhd.md#terms), objective constant and binary64
+    [support tables](../../algorithms/qhd_guide.md#terms), objective constant and binary64
     grid spacings, and the compiled product uses the step weights stored in the Plan as
     binary64 numbers. In the list below, a stored angle or weight is such a binary64
     value, as opposed to the exact value it approximates.
@@ -1345,7 +1345,7 @@ def circuit_resources(plan, *, synthesis_epsilon=None):
           operator norm that grows as `1/h**2`, so a uniform Duhamel bound on the
           change of the state can be weak. A sharper bound through the momentum content
           of the whole trajectory
-          ([Split-step classical evaluation](../../algorithms/qhd.md#split-step-classical-flavor))
+          ([Split-step classical evaluation](../../algorithms/qhd_model.md#split-step-classical-flavor))
           needs information that the record does not have.
     - `time_ordering`, `midpoint_quadrature` (not applicable under the integrated
       coefficient rule), `coefficient_rounding` and `product_formula`: the stages of
@@ -1400,7 +1400,7 @@ def circuit_resources(plan, *, synthesis_epsilon=None):
       rotations. NWQEC 0.1.2 applies a fixed `1e-4` angle cleanup, groups angles to four
       significant digits and passes them as decimal strings, all outside the requested
       GridSynth tolerance, so an achieved synthesis error is unavailable
-      ([fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources)).
+      ([fault-tolerant resources](../../algorithms/qhd_resources.md#fault-tolerant-resources)).
     - `compiler`: other compiler transformations. This source is unavailable.
 
     For a normalized input these add by telescoping to a bound on the final state's

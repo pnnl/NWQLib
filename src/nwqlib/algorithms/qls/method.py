@@ -237,7 +237,7 @@ class QLS(Method):
     stored coefficients in binary64 at Chebyshev zeros
     (Ehlich and Zeller (1964), Satz 2) and takes one degree refinement when
     rounding leaves too little room below `epsilon_inv`
-    ([QLS guide](../../algorithms/qls.md)).
+    ([QLS guide](../../algorithms/qls_guide.md)).
 
     Physical recovery multiplies the success branch of the circuit, or of
     the classical model, by `||b|| polynomial_kappa s / alpha`, with s the
@@ -247,7 +247,7 @@ class QLS(Method):
     The two shortcut solvers implement the Dalzell kernel shortcut
     (Dalzell (2024), Algorithm 1) and return only the unit direction of x,
     modulo global phase. The
-    [QLS guide](../../algorithms/qls.md#methods-and-outputs) defines their
+    [QLS guide](../../algorithms/qls_guide.md#methods-and-outputs) defines their
     augmented matrix `G_t`.
 
     `epsilon_inv` sets the accuracy of the polynomial approximation. It does
@@ -269,7 +269,7 @@ class QLS(Method):
     `result.analyze()` takes no settings, so another polynomial needs a new
     [Plan](../../glossary.md#plan). `result.verify(checks=...)` takes a
     [`QLSVerification`][nwqlib.algorithms.qls.verification.QLSVerification].
-    The [QLS guide](../../algorithms/qls.md) explains physical outputs,
+    The [QLS guide](../../algorithms/qls_guide.md) explains physical outputs,
     normalization, spectral assumptions and the shortcut restrictions, and
     its source map gives every equation and its code.
 

@@ -1397,7 +1397,7 @@ def build_qsp_evolution_encoding(
     in ``Phi_a`` is ``4a**2/(3-4a**2)``, which increases to 1/2 on
     ``0 < a <= 1/2``. Thus ``Phi`` bounds the recovered OAA error from
     the polynomial and both phase residuals over this amplitude range
-    ([phase targets](../../algorithms/lchs.md#shared-route-phase-target)).
+    ([phase targets](../../algorithms/lchs_evolution.md#shared-route-phase-target)).
 
     Args:
         encoding: Block encoding of a Hermitian operator ``A`` (the QSVT

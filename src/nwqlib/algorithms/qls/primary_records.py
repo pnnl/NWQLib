@@ -90,7 +90,7 @@ class InversePolynomial(Record):
             ``max |polynomial_kappa x P(x) - 1|`` over
             ``1/polynomial_kappa <= |x| <= 1``, but no proof shows that it
             always does
-            ([Inverse polynomial accuracy](../../algorithms/qls.md#inverse-polynomial-accuracy)).
+            ([Inverse polynomial accuracy](../../algorithms/qls_guide.md#inverse-polynomial-accuracy)).
     """
 
     kind: Literal["inverse"] = "inverse"

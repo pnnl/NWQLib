@@ -140,9 +140,9 @@ class LCHS(Method):
     `SampledPairs.qsp_bank`).
 
     The product-formula backends build other structured circuits, each with
-    its own limit checks. The [LCHS guide](../../algorithms/lchs.md)
-    explains kernel and quadrature selection, the evolution backends and
-    each error component.
+    its own limit checks. See [selection and accuracy](../../algorithms/lchs_accuracy.md)
+    for the kernel, quadrature and error components, and
+    [evolution backends](../../algorithms/lchs_evolution.md) for the circuits.
 
     `approx_tol`. QSP branch synthesis receives 0.1 times `approx_tol`.
     The polynomial approximation and aliasing in `lcu_prep="analytic"`
@@ -401,7 +401,7 @@ class LCHS(Method):
     `max_spectral_work`. A zero or diagonal L takes its smallest and
     largest eigenvalues from its diagonal, with no eigenvalue check and no
     work counted. A
-    [periodic stencil](../../algorithms/lchs.md#periodic-stencils)
+    [periodic stencil](../../algorithms/lchs_evolution.md#periodic-stencils)
     has an analytically PSD L and no eigenvalue check.
 
     `max_quadrature_work`. For `"composite_gauss"` the limit covers the
@@ -553,7 +553,7 @@ class LCHS(Method):
             work units of building the SELECT circuit, including the branch
             matrices and their synthesis for `"dense_exact"` and the Pauli
             decomposition of the product-formula backends. The
-            [LCHS guide](../../algorithms/lchs.md#native-methods-and-physical-coordinates)
+            [LCHS guide](../../algorithms/lchs_evolution.md#native-methods-and-physical-coordinates)
             gives sizes under explicit work limits.
         max_readout_work: Default `None`, no work limit. Optional positive
             integer giving an inclusive limit on the comparisons made when

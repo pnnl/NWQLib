@@ -53,7 +53,7 @@ dual iterates of the discrete problem, not the continuous KKT multipliers.
 evaluated, tolerance-feasible grid values. It supplies neither an
 objective-evaluation error bound nor a continuous optimality certificate.
 The stationarity diagnostic is evidence about the continuous first-order
-condition. docs/algorithms/qhd.md, "Constrained problems", explains the
+condition. docs/algorithms/qhd_constrained.md explains the
 choices for readers.
 
 References:
@@ -2291,7 +2291,7 @@ def solve_augmented_lagrangian(problem, *, qhd, options=AugmentedLagrangian(), r
        `mu+ = max(0, mu + rho g)` and updates the penalty (Birgin and Martínez (2014),
        Algorithm 4.1 and Eqs. (4.7)-(4.9)).
 
-    The guide's [constrained problems](../../algorithms/qhd.md#constrained-problems)
+    The guide's [constrained problems](../../algorithms/qhd_constrained.md#constrained-problems)
     section explains each step.
 
     The run stops when the normalized tests of `options.termination` hold:

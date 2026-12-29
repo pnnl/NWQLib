@@ -1,6 +1,15 @@
 # Save, load and reanalyze results
 
-<a id="saved-results-and-continuation"></a>Save a completed [`Result`](glossary.md#result) to a folder, load it later without a backend, and reanalyze its saved measurements with new settings or assess them against a new tolerance, all without new measurements. To continue a run whose provider jobs are still pending, or one that was interrupted, see [Continue an interrupted run](run_archives.md).
+<a id="saved-results-and-continuation"></a>Open a completed Result with `nwqlib.load_result(path)` to use its data without a backend. What you need to change determines which operation to use.
+
+| What changes | Operation | New work |
+| --- | --- | --- |
+| Tolerance or confidence requirement | `result.assess(...)` | Compare existing error evidence with the criterion |
+| An [analysis setting](#settings-that-analyze-accepts) such as the overlap cutoff | `result.analyze(...)` | Compute a new Result from the same observations |
+| Quantum-selected configuration interaction (QSCI) determinant selection or solver | [`method.analyze_counts(...)`](algorithms/qsci_guide.md#reuse-a-measurement-with-different-caps) | Run a new classical analysis with the same counts and measurement Hamiltonian |
+| Which additional counts to include | [`run.analyze(additional=[extra])`](run_archives.md#additional-measurements) | Combine selected measurements from the original Run without submitting a job |
+
+The last operation needs the Run, so keep its folder if you might [measure a setting again or continue pending work](run_archives.md). Calling `run.measure_extra(source)` spends shots. You decide separately whether to include those counts.
 
 ## Save, load and reanalyze
 
@@ -36,7 +45,7 @@ The exact expectation of Z in the state $(1, 1)/\sqrt{2}$ is 0, and 256 shots es
 - `result.save(path)` writes a new folder with `result.json` and its supporting files: the `Plan`, the Result, its observations, preparation records, execution trace and kept arrays. The destination must be a new folder whose parent already exists. Saving checks the following:
     - The `Plan`, the construction, the observations, the preparation records and the physical submissions belong together.
     - Probabilities from exact readout respect their unit bound. Exact readout is readout without shot sampling, subject to numerical rounding.
-    - A `trajectory` readout has one saved observation for every declared point, and those observations are the ones its completed attempt names. Otherwise saving refuses the readout ([Saved formats](development/execution.md#saved-formats)).
+    - A `trajectory` readout has one saved observation for every declared point, and those observations are the ones its completed attempt names. Otherwise saving refuses the readout ([Saved formats](development/archives.md#saved-formats)).
 - `nwqlib.load_result(path)` reconstructs the configured Method and the `Plan`, then loads the Result and its saved data. It needs no backend and does not call `plan`, `analyze`, backend compilation, an eigensolver or a reference computation.
 - `restored.analyze(...)` explicitly computes a new analysis from the saved data. It keeps the original measurements and settings unless the Method supports a named setting that can be changed after measurement, such as binary inference. Each built-in Method refuses a setting name that it does not support, with a message that states which settings it accepts ([Settings that `analyze` accepts](#settings-that-analyze-accepts)). `analyze` makes no new measurements.
 - `restored.assess(...)` applies a new stated accuracy criterion to the available [error evidence](glossary.md#error-evidence) ([check against a tolerance](verification.md#check-against-a-tolerance)). Neither `analyze` nor `assess` turns missing assumptions, numerical estimates or conditional intervals into a proven total error bound.
@@ -59,7 +68,7 @@ The built-in Methods accept these setting names in `analyze`:
 | Linear combination of Hamiltonian simulation (LCHS) | none |
 | Quantum linear system solver (QLS) | none |
 | Quantum Hamiltonian descent (QHD) | none |
-| Quantum-selected configuration interaction (QSCI) | none. To use another candidate rule or solver on the same counts, pass `result.acquisition` to [`analyze_counts`](algorithms/qsci.md#analyze-counts-measured-elsewhere) of that `QSCI` |
+| Quantum-selected configuration interaction (QSCI) | none. To change the selection or solver, [pass `result.acquisition` and `result.plan.reconstruction.measurement_problem` to `analyze_counts`](algorithms/qsci_guide.md#reuse-a-measurement-with-different-caps) |
 | Randomized Fourier estimation (RFE) | none |
 | Random-walk phase estimation (RWPE) | none |
 
@@ -86,7 +95,7 @@ print(sorted(metadata))
 
 ## Saved folders are read-only
 
-Treat a saved Result or Run folder as read-only. The following checks support reconstruction of folders written by NWQLib. They do not certify that the files are unchanged.
+Leave the saved files unchanged. A [Run folder](run_archives.md#files-arrays-and-recovery-limits) needs write access for NWQLib to lock it and record progress. The following checks support reconstruction of folders written by NWQLib. They do not certify that the files are unchanged.
 
 | Check | When |
 | --- | --- |
@@ -103,9 +112,9 @@ Every load also reconstructs the Method's saved inputs and computation data, and
 - QHD checks its observed probability masses when it analyzes them.
 - A reopened Run checks a saved array when the array is first read.
 
-[Saved formats](development/execution.md#saved-formats) gives each of these checks.
+[Saved formats](development/archives.md#saved-formats) gives each of these checks.
 
-A missing trajectory point makes its dependent quantity incomplete, and loading and analysis never simulate the circuit again to supply it. These checks do not repeat the statistical inference or produce missing error evidence. To change an input or a scientific setting, build a new Problem or Method and a new `Plan`.
+A missing trajectory point makes its dependent quantity incomplete, and loading and analysis never simulate the circuit again to supply it. These checks do not repeat the statistical inference or produce missing error evidence. Changing the input, circuit or measurement settings requires a new `Plan`. For changes to the analysis alone, use the [settings your Method accepts](#settings-that-analyze-accepts).
 
 ## Storage and loading cost
 
@@ -117,7 +126,7 @@ The execution trace keeps the cumulative limits and the history of limit increas
 
 A Method saves extra data with a Result only when a later action uses them. For example, quantum phase estimation (QPE) verification may reuse the eigensystem and spectrum references it has already computed. Saving never computes additional references for possible future use. The full iteration state of an adaptive Run stays in the Run folder ([Continue an interrupted run](run_archives.md)).
 
-[Saved formats](development/execution.md#saved-formats) describes the files of a saved Result.
+[Saved formats](development/archives.md#saved-formats) describes the files of a saved Result.
 
 ## References
 

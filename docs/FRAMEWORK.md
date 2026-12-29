@@ -216,8 +216,8 @@ Do not force every algorithm through one generic primitive. Each algorithm decla
 
 Algorithm-specific primitive choices:
 
-- [QPE](algorithms/qpe.md#how-the-signal-is-measured) uses a single trajectory for exact quantum readout of QCELS, SPE and RFE. Sampled queries use counts, and quantum RWPE needs one measured bit for each feedback step.
-- [GCiM](algorithms/gcim.md#how-matrix-elements-are-obtained) and [QFD](algorithms/qfd.md#exact-readout-and-shots) obtain Hamiltonian and overlap matrix elements by reducing simulated states for exact readout or measuring counts for sampled readout. FixedGCIM, ADAPT-GCiM and QFD share the projected solver. FixedGCIM and ADAPT-GCiM also support classical execution.
+- [QPE](algorithms/qpe_guide.md#how-the-signal-is-measured) uses a single trajectory for exact quantum readout of QCELS, SPE and RFE. Sampled queries use counts, and quantum RWPE needs one measured bit for each feedback step.
+- [GCiM](algorithms/gcim_measurements.md#how-matrix-elements-are-obtained) and [QFD](algorithms/qfd_guide.md#exact-readout-and-shots) obtain Hamiltonian and overlap matrix elements by reducing simulated states for exact readout or measuring counts for sampled readout. FixedGCIM, ADAPT-GCiM and QFD share the projected solver. FixedGCIM and ADAPT-GCiM also support classical execution.
 - LCHS (linear combination of Hamiltonian simulation) may require statevector readout for small cases, measured success probabilities for circuit demonstrations, and resource-only or theoretical modes for large circuits.
 
 Keep provider adapters thin. An adapter never hides an algorithmic choice such as QPE precision, Trotter order, postselection convention or the definition of an observable.

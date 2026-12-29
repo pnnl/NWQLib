@@ -7,7 +7,7 @@ operation or waits through the provider queue. Each remote resource is named
 ``nwqlib:<stage>:<identity>``, and each compile or execute job carries a
 description of its programs, shots and target. Reconciliation finds the
 original resource by exact name within the project and, for a job, checks
-that description. docs/development/execution.md ("Backend adapter contract")
+that description. docs/development/backend_adapters.md ("Backend adapter contract")
 gives the stage table, and docs/nexus.md the qualification scope.
 """
 

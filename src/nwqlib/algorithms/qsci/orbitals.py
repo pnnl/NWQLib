@@ -1,6 +1,6 @@
 """Orbital rotations and exchange windows for QSCI with a paired reference determinant.
 
-See docs/algorithms/qsci.md#guided-ground-state for the reference, virtual
+See docs/algorithms/qsci_guide.md#guided-ground-state for the reference, virtual
 density and window construction. The virtual density contracts the first-order
 double-excitation state in the relaxed orbitals. The windows use the transformed
 Hamiltonian's couplings to that reference determinant.

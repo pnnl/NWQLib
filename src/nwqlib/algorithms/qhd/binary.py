@@ -90,7 +90,7 @@ class BinarySynthesis(_ConstructorDisplay, Record):
     operator unless `aqft_cutoff` or a positive `QHD.rotation_threshold` selects an
     approximation. The [Plan](../../glossary.md#plan) records the operator-norm bound of
     that approximation as `aqft_error_bound` and `pruning_error_bound`. The
-    [circuit synthesis](../../algorithms/qhd.md#circuit-synthesis) section of the guide
+    [circuit synthesis](../../algorithms/qhd_model.md#circuit-synthesis) section of the guide
     gives the CX counts of each choice.
 
     Attributes:
@@ -119,7 +119,7 @@ class BinarySynthesis(_ConstructorDisplay, Record):
         nonzero Walsh coefficient, `2 (w - 1)` CX for a weight-w string.
 
         `"min_cx"` compares the CX counts of the two constructions of each
-        [support table](../../algorithms/qhd.md#terms) at its step exponent and takes
+        [support table](../../algorithms/qhd_guide.md#terms) at its step exponent and takes
         the smaller, preferring `"walsh_rotations"` on a tie. It minimizes that CX count
         table by table, not the Rz or T count, the depth, routed CX on limited
         connectivity, or the CX of a jointly synthesized potential.

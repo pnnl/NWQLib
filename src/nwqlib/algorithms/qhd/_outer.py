@@ -371,8 +371,8 @@ def grid_point(result, rule):
     value of the inner objective, the smallest index on ties, whatever the
     evolution did, and with shots the best sampled point. Next to a large
     added constant the table values can tie at every grid point, so that
-    point need not be an exact minimizer (docs/algorithms/qhd.md, "Box
-    refinement", the example that adds ``2**60 + 1/7`` to the objective).
+    point need not be an exact minimizer (docs/algorithms/qhd_refinement.md,
+    the example that adds ``2**60 + 1/7`` to the objective).
     ``most_probable`` and ``mode_or_mean`` read the most probable valid
     grid point, whose ties within the readout's tie window go to the
     lexicographically smallest index. It is the point that Wu et al.,

@@ -204,7 +204,7 @@ class QFD(Method):
 
     The Plan's `assumptions` state two upper bounds, with a_P and b_P as
     defined in the
-    [QFD guide](../../algorithms/qfd.md#evolve-with-fermionic-blocks-from-chemistry-integrals):
+    [QFD guide](../../algorithms/qfd_guide.md#evolve-with-fermionic-blocks-from-chemistry-integrals):
 
     - `delta_gen_0 = sum_{P != I} |a_P - b_P|` on `||A0 - B0||`
     - `delta_gen_full = |c_I - c_B| + delta_gen_0` on `||A - B||`

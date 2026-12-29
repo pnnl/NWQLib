@@ -345,8 +345,11 @@ class Result(Record):
 
         The Method analyzes the attached run data again and returns a new
         Result, attached to the same Plan and data. Nothing is measured.
-        This Result is unchanged. A loaded Result can be analyzed too. The
-        settings a Method accepts are listed in its guide, for example
+        The original Result stays unchanged, including after loading.
+        To check another tolerance against the existing error evidence,
+        call `assess`. To include selected extra counts, use `Run.analyze`
+        on the original Run. See the [settings by Method](../saved_evidence.md#settings-that-analyze-accepts),
+        for example
         `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
         `overlap_fail_prob` for Lanczos.
 

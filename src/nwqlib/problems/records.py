@@ -1186,7 +1186,7 @@ class ConstrainedOptimization(ProblemRecord):
 
     The augmented-Lagrangian layer of QHD (quantum Hamiltonian descent),
     `solve_augmented_lagrangian`, solves it as a sequence of QHD box
-    problems ([Constrained problems](../algorithms/qhd.md#constrained-problems)).
+    problems ([Constrained problems](../algorithms/qhd_constrained.md#constrained-problems)).
     This record is not an `Optimization`, so a
     [Method](../glossary.md#method) for box problems alone, such as `QHD`,
     rejects it at planning with `ApplicabilityError`, and no constraint is

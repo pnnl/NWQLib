@@ -628,7 +628,7 @@ assert all(candidate <= bound <= Fraction(tolerance) for tolerance, candidate, b
 
 # Sampled QCELS selects each power independently. Owner: algorithms/qpe/powers.py::_independent_powers, whose
 # docstring states the law r_p = max(1, ceil(sqrt(W_up*|t_p|**3/(epsilon_p - |t_p|*d_up)))) and the complete
-# bound B_p (docs/algorithms/qpe.md states the per-power selection). The notebook's check_power raised on any
+# bound B_p (docs/algorithms/qpe_guide.md states the per-power selection). The notebook's check_power raised on any
 # mismatch of r_p or B_p, so these assertions check only its zero pruning (d_up = 0) and the rows it covered.
 assert all(power.pruning_error == 0
            for selected in qpe.values() for power in selected.reconstruction.powers[1:])
@@ -814,7 +814,7 @@ READER_MODULES = {"my_methods": "_hadamard_method", "my_methods_metadata": "_had
 # `backend = ...` template needs a provider, and the fragments act on a Result or Run of the reader's own.
 # Listing them keeps a new NameError or provider call on a page from being skipped silently.
 EXPECTED_SKIPS = {
-    "docs/algorithms/qsci.md": ("import nwqlib\nfrom nwqlib.backends import IBMRuntimeBackend",),
+    "docs/algorithms/qsci_guide.md": ("import nwqlib\nfrom nwqlib.backends import IBMRuntimeBackend",),
     "docs/backends.md": ("backend = ...",),
     "docs/cli.md": ('result.save("my-result")',),
     "docs/nexus.md": ("from pathlib import Path\nimport nwqlib",),
@@ -924,7 +924,7 @@ assert _np.array_equal(restored.solution, result.solution)
 # Machine precision: for b = (3, 4), <Z> = (9 - 16)/25 and b^T Z b = ||b||^2 <Z> = -7.
 assert abs(normalized.value - (-7 / 25)) <= 1e-12 and abs(quadratic.value - (-7)) <= 1e-12
 """),),
-    "docs/algorithms/expectation.md": (
+    "docs/algorithms/expectation_guide.md": (
         ("physical = solve(", """
 # Machine precision: the unit state (1, 1)/sqrt(2) gives <diag(2, 0)> = 1, and b = (2, 2) gives b^T diag(2, 0) b = 8.
 assert abs(result.value - 1) <= 1e-12 and abs(physical.value - 8) <= 1e-12
@@ -936,7 +936,7 @@ from math import ceil as _ceil, log as _log
 assert selected.shots == _ceil(_log(2 / 0.05) * 2**2 / (2 * 0.05**2))
 """),
     ),
-    "docs/algorithms/lanczos.md": (
+    "docs/algorithms/lanczos_guide.md": (
         ("krylov_dimension=2)\nresult", """
 from math import sqrt as _sqrt
 # Machine precision: a two-dimensional Krylov space spans the 2x2 problem, whose lowest eigenvalue is
@@ -955,7 +955,7 @@ assert [_q.fact.value.numerator for _q in (setting.quantity("settings"), setting
     1, 280 // 3 + 1]
 """),
     ),
-    "docs/algorithms/qls.md": (
+    "docs/algorithms/qls_guide.md": (
         ("result = solve(problem, method=QLS(), seed=7)", """
 import numpy as _np
 _A = _np.array([[1.1, .1], [.1, .9]])
@@ -971,7 +971,7 @@ _sigma_min = _np.linalg.svd(_A, compute_uv=False)[-1]
 assert abs(selected.reconstruction.kappa_be - selected.reconstruction.alpha / _sigma_min) <= 1e-12
 """),
     ),
-    "docs/algorithms/qsci.md": (
+    "docs/algorithms/qsci_guide.md": (
         ("result = solve(problem, method=QSCI(reference=(0, 2))", """
 from math import hypot as _hypot
 # In the paired subspace H has diagonals -2 and +2 and off-diagonal -0.25 Ha.
@@ -1046,7 +1046,7 @@ assert (forecast.eligible_bound, forecast.max_dimension, forecast.string_applica
 assert (result.dimension, result.string_applications) == (1, 12)
 """),
     ),
-    "docs/algorithms/qfd.md": (
+    "docs/algorithms/qfd_guide.md": (
         ("print(result)", """
 import numpy as _np
 _P = {"I": _np.eye(2), "X": _np.array([[0., 1.], [1., 0.]]), "Z": _np.diag([1., -1.])}
@@ -1095,14 +1095,14 @@ assert _ground - 1e-10 <= chem.eigenvalue <= chem.reference_energy + 1e-10
 assert "particle-number sector N = 2" in chem.plan.assumptions[2]
 """),
     ),
-    "docs/algorithms/qhd.md": (("analysis = result.analyze()", """
+    "docs/algorithms/qhd_guide.md": (("analysis = result.analyze()", """
 from fractions import Fraction as _Fraction
 # Machine precision: the interior grid of [-1, 1] with two points is {-1/3, 1/3}. Exact readout gives every point
 # positive weight, so the candidate is 1/3, the point nearest 0.2, with objective (1/3 - 1/5)**2 = 4/225.
 assert analysis.candidate == (-1 + 2 * (2 / 3),)
 assert abs(analysis.objective - float(_Fraction(4, 225))) <= 1e-15 and analysis.valid_probability == 1.0
 """),),
-    "docs/algorithms/qpe.md": (("grid_size=8192", """
+    "docs/algorithms/qpe_guide.md": (("grid_size=8192", """
 # Method-error-bounded: the prepared state is the eigenvector of -0.7, so the QCELS signal has one frequency and its
 # fit has no model error. 1e-9 covers the fit's convergence on the analysis grid (6e-16 observed).
 assert abs(result.eigenvalue + 0.7) <= 1e-9 and abs(refined.eigenvalue + 0.7) <= 1e-9

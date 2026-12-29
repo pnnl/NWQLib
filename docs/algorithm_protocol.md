@@ -122,7 +122,7 @@ The Method's `prepare(plan, *, run, settings)` hook receives `settings` on every
 
 Both `nwqlib.estimate(plan)` and `compare` call `method.query_catalog_reason()` to estimate a whole Plan. The default returns `None`, and the estimate adds up the Plan's construction as the workload of a Run.
 
-When one experiment can serve any number of queries whose parameter values the iteration chooses from earlier outcomes, the counts of that construction are not the totals of a Run. Such a Method overrides `query_catalog_reason` to return why, and how to estimate one query. ADAPT-GCiM returns such a reason, as [ADAPT queries](algorithms/gcim.md#adapt-queries) describes.
+When one experiment can serve any number of queries whose parameter values the iteration chooses from earlier outcomes, the counts of that construction are not the totals of a Run. Such a Method overrides `query_catalog_reason` to return why, and how to estimate one query. ADAPT-GCiM returns such a reason, as [ADAPT queries](algorithms/gcim_guide.md#adapt-queries) describes.
 
 By returning a reason, the Method states two things:
 

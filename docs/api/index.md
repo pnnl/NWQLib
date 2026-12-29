@@ -24,7 +24,7 @@ Entry headings show the object's name. The anchor of an entry names a module pat
 | --- | --- | --- |
 | Solve a problem and read the answer | [Solve, plan and read results](workflow.md) | [Plan, compare and solve](../scientist.md), [Choose a problem and output](../problems.md) |
 | Build inputs from a matrix, Pauli sum, stencil or state | [Inputs and input types](inputs.md) | [Supply inputs](../inputs.md) |
-| Build a molecular Hamiltonian and its reference energies from a geometry | [`build_gcim_chemistry_problem`](algorithms/gcim.md#nwqlib.algorithms.gcim.chemistry.build_gcim_chemistry_problem) | [Chemistry inputs and reference energies](../algorithms/gcim.md#chemistry-inputs-and-reference-energies) |
+| Build a molecular Hamiltonian and its reference energies from a geometry | [`build_gcim_chemistry_problem`](algorithms/gcim.md#nwqlib.algorithms.gcim.chemistry.build_gcim_chemistry_problem) | [Chemistry inputs and reference energies](../algorithms/gcim_guide.md#chemistry-inputs-and-reference-energies) |
 | Plan, compare or estimate before running | [Plan, compare and estimate](workflow.md#planning-execution-and-reports) | [Plan, compare and solve](../scientist.md) |
 | Count qubits, gates and shots of a [Plan](../glossary.md#plan) | [Resource estimates](resources.md) | [Estimate resources](../resources.md) |
 | Check accuracy or verify a result | [Accuracy and verification](evidence.md) | [Check accuracy and verify a result](../verification.md) |
@@ -47,7 +47,7 @@ Entry headings show the object's name. The anchor of an entry names a module pat
 | Solution of $du/dt = -A u + b$ | `LCHS` (linear combination of Hamiltonian simulation) | [LCHS](algorithms/lchs.md) and the guide [LCHS](../algorithms/lchs.md) |
 | Solution of $A x = b$ | `QLS` (quantum linear system solver) | [QLS](algorithms/qls.md) and the guide [QLS](../algorithms/qls.md) |
 | Candidate minimizer of an objective over a box | `QHD` (quantum Hamiltonian descent) | [QHD](algorithms/qhd.md) and the guide [QHD](../algorithms/qhd.md) |
-| Candidate minimizer subject to constraints, and box refinement | `solve_augmented_lagrangian`, `refine_box` | [QHD constrained problems and box refinement](algorithms/qhd_constrained.md) and the guide [Constrained problems](../algorithms/qhd.md#constrained-problems) |
+| Candidate minimizer subject to constraints, and box refinement | `solve_augmented_lagrangian`, `refine_box` | [QHD constrained problems and box refinement](algorithms/qhd_constrained.md) and the guide [Constrained problems](../algorithms/qhd_constrained.md#constrained-problems) |
 
 ## Subroutines
 

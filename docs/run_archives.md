@@ -2,7 +2,7 @@
 
 <a id="save-results-and-continue-runs"></a>Reopen a saved [Run](glossary.md#run) folder to collect provider jobs that are still pending, to continue after an interruption or to get back a completed run's [Result](glossary.md#result). To save, load and reanalyze a completed Result, see [Save, load and reanalyze results](saved_evidence.md).
 
-A Result folder lets you inspect and reanalyze the measurements in that Result. A Run folder also lets you continue pending jobs or [measure a setting again](#additional-measurements). Both save the original [`Plan`](glossary.md#plan), including the construction and costs computed before any circuit exists.
+A Result folder lets you inspect and reanalyze the measurements in that Result. A Run folder also lets you continue pending jobs or [measure a setting again](#additional-measurements). Both save the original [`Plan`](glossary.md#plan), including the construction and costs computed before the backend prepares the circuits.
 
 | Next action | Save | Open |
 | --- | --- | --- |
@@ -96,11 +96,32 @@ It performs no planning, analysis, circuit building or numerical reference recon
 
 `load_run` opens the folder's existing writable run log (`run.sqlite`) and takes the Run's exclusive lock. It does not copy the run log to a new working location. Recovery can record an interrupted attempt's status.
 
-Until the Run returns a Result, `run.resume()` retrieves the outcomes of outstanding original jobs and lets the Method take its next step. Known jobs and uncertain submission attempts are never replaced by a new submission. A job that cannot be read, for example because its result download fails, does not hold back the other jobs, and `resume` still reads every other pending job and saves its results. Within one job, each result that the backend returns and that passes the Run's checks is saved even when another result of the same job fails them, and the failed result keeps its place in the job for a later read. After reading every job, `resume` raises the original error of the first failed job, with a note that lists any other job that failed, the number of results saved and the Run's folder. That call does not let the Method take its next step, so it prepares and submits nothing new. A `run.wait()` that raises this error makes the same final pass, and its earlier passes may already have submitted jobs. The Run keeps each job's locator and every saved result. After resolving the error, call `run.resume()` or `run.wait()` on the same Run, or reopen it with `load_run` first. `refresh_submissions(run=run)` of `nwqlib.execution` reads the failed jobs again without continuing the `Plan`. `run.wait(timeout=..., poll_interval=...)` repeatedly resumes until a Result is available or its timeout is reached. A timeout leaves the same Run available for later continuation.
+### Retrieve jobs or continue the Plan
+
+To retrieve existing jobs without starting later settings, call `refresh_submissions(run=run)` from `nwqlib.execution`. The return value contains only observations newly saved in this call. To retrieve a previously saved measurement, use its attempt identifier from `run.trace.events` with `run.completed_observation(attempt)`.
+
+Until the original Result is ready, `run.resume()` checks outstanding jobs and then lets the Method proceed. That step can submit work the Plan still needs. It never replaces a known job or an uncertain submission. `run.wait(timeout=..., poll_interval=...)` repeats this process. A timeout leaves the same Run available for continuation.
+
+### Recover from a retrieval error
+
+If a job cannot be read, for example because a download fails, the Run still reads the other pending jobs. Within a job, each result that passes the Run's checks is saved even if another fails. The failed result keeps its position for a later read.
+
+After trying every job, `resume` raises the first error with a note listing the other failed jobs, the number of results saved and the Run folder. That pass submits nothing new. Earlier passes of `wait` may already have submitted jobs. The Run keeps the job locators and every saved result. Once the error is resolved, retry retrieval or continuation on the same Run.
 
 A failed write to the Run's folder, such as a full disk, stops the pass at once, because later results could not be recorded consistently. The open Run then refuses further work, and `load_run` reopens it from the folder with every job and result saved before the failure.
 
-Several orders are recorded, and none of them is the order in which the device executed the circuits. The `Plan` fixes the order of its settings. The run log records the order of submission and each circuit's position in its job, and the `started` time of an attempt is the local time of its submission, shared by every circuit of one job. The `finished` time is the local time at which the Run saved the result or recorded the job's end, so a job submitted later can have the earlier `finished` time. `run.observations` lists the data in the order in which the Method collected them. For a `Plan` with fixed settings, `resume` and `wait` collect in the `Plan`'s order, even when a later job's results were saved first. Where an adapter saves the provider's own metadata with a result, as the IBM Estimator does, its timing fields keep the provider's meaning.
+### Match results to settings
+
+Use the attempt identifier and position within the job to match measurements. Submission and retrieval times cannot tell you when the device ran a circuit.
+
+| Record | Meaning |
+| --- | --- |
+| Plan settings | Order requested by the Method |
+| Job and position in the run log | Submission order and the circuit's position within its job |
+| `started` | Local submission time shared by all circuits in a job |
+| `finished` | Local time when the Run saved the result or recorded the job's end. A later submission can finish first. |
+| `run.observations` | Collection order. For fixed settings, `resume` and `wait` collect in Plan order even when results were saved out of order. |
+| Provider timing metadata, when saved | Times as defined by the provider, for example the IBM Estimator |
 
 ## Settings submitted directly {#settings-submitted-directly}
 
@@ -141,7 +162,7 @@ If you need a confidence bound for a fixed sampling plan, choose the measurement
 
 Before the Run has fixed settings or stages on record, `run.data` and `run.observations` include your hand-collected data for direct analysis. Once the Run has recorded those settings, the view includes each setting's assigned measurement, or, for a setting without one, its only direct measurement once you collect it, and the measurements of saved iteration steps. A further measurement of an assigned setting counts against the [Run limits](prepared_execution.md#limits-on-circuits-shots-and-data) and remains readable by attempt identifier. Collecting it leaves the original analysis unchanged. A failed or cancelled extra job does not prevent a fixed Plan from completing.
 
-A direct measurement cannot replace a scheduled pilot or main measurement. [RWPE](algorithms/qpe.md#continuation-and-saved-evidence) and [ADAPT](algorithms/gcim.md#continue-and-reanalyze) use their own steps to decide what to measure next. If you also measure a query yourself, both measurements count towards the limits. A circuit that the Method prepared for its pending step is refused before anything is counted when you submit it without that step's `checkpoint_sequence`. `run.wait()` measures it, and `prepare_experiment(point, run=run)` prepares a separate measurement. For a separate analysis of QSCI data, see [Analyze counts measured elsewhere](algorithms/qsci.md#analyze-counts-measured-elsewhere).
+A direct measurement cannot replace a scheduled pilot or main measurement. [RWPE](algorithms/qpe_guide.md#continuation-and-saved-evidence) and [ADAPT](algorithms/gcim_adapt.md#continue-and-reanalyze) use their own steps to decide what to measure next. If you also measure a query yourself, both measurements count towards the limits. A circuit that the Method prepared for its pending step is refused before anything is counted when you submit it without that step's `checkpoint_sequence`. `run.wait()` measures it, and `prepare_experiment(point, run=run)` prepares a separate measurement. For a separate analysis of QSCI data, see [Analyze counts measured elsewhere](algorithms/qsci_guide.md#analyze-counts-measured-elsewhere).
 
 ## Measure a setting again and analyze selected counts {#additional-measurements}
 
@@ -166,7 +187,7 @@ To repeat this example from scratch, use new names for the Run and Result folder
 | Original measurement | Additional request |
 | --- | --- |
 | Fixed counts setting of `ExpectationMethod`, FixedGCIM, QFD, Lanczos, QCELS, SPE or RFE | Repeat the setting's requested shots. For SPE and RFE this includes the multiplicity of the sampled power. |
-| Main setting of [Lanczos with `SensitivitySampling`](algorithms/lanczos.md#allocate-shots-by-sensitivity), [FixedGCIM or QFD with `PencilSampling`](algorithms/gcim.md#pilot-and-main-shot-allocation) | Repeat the request or give another size within the Plan and backend limits, for example `run.measure_extra(source, shots=100)`. The pilot measurements and allocation stay fixed. |
+| Main setting of [Lanczos with `SensitivitySampling`](algorithms/lanczos_guide.md#allocate-shots-by-sensitivity), [FixedGCIM or QFD with `PencilSampling`](algorithms/gcim_measurements.md#pilot-and-main-shot-allocation) | Repeat the request or give another size within the Plan and backend limits, for example `run.measure_extra(source, shots=100)`. The pilot measurements and allocation stay fixed. |
 
 For example, in a two-stage FixedGCIM calculation with one setting, 300 pilot shots and 900 main shots, a further 100 main shots bring the Run total to 1,300. If all shots return and you select that measurement, the main estimate uses 1,000 shots. The Method weights each table by the number of shots returned. Choosing which data to include after looking at the outcomes can invalidate uncertainty estimates that assume a fixed sample size or a choice independent of those outcomes.
 
@@ -215,7 +236,7 @@ A preparation is counted before its circuit is built, so one that fails or is in
 
 In tests on Aer, a rebuilt Run and an uninterrupted Run of the same `Plan` gave the same value. On a provider device, calibration can change the compilation and sampling is random, so the same seed does not promise the same bits.
 
-For Methods that choose later settings from earlier results, this option rebuilds the setting whose preparation stopped. It covers pilot and main settings of Lanczos with `SensitivitySampling`, `FixedGCIM` and quantum filter diagonalization (QFD) with `PencilSampling`, and the final stages of ADAPT-GCiM (`ADAPT`). It also covers a step of random-walk phase estimation (RWPE) and a growth query of ADAPT. The setting is prepared again with its saved shots, feedback angle or parameters and seed, earlier results and decisions are not computed again, and the random draws of later steps stay the same. The Run checks the remaining measurements of the pilot and main stages together. RWPE checks its next step. [ADAPT](algorithms/gcim.md#continue-and-reanalyze) checks each matrix, set of extension rows, gradient screen or energy evaluation when it starts. The final stages depend on the basis selected at the end of growth.
+For Methods that choose later settings from earlier results, this option rebuilds the setting whose preparation stopped. It covers pilot and main settings of Lanczos with `SensitivitySampling`, `FixedGCIM` and quantum filter diagonalization (QFD) with `PencilSampling`, and the final stages of ADAPT-GCiM (`ADAPT`). It also covers a step of random-walk phase estimation (RWPE) and a growth query of ADAPT. The setting is prepared again with its saved shots, feedback angle or parameters and seed, earlier results and decisions are not computed again, and the random draws of later steps stay the same. The Run checks the remaining measurements of the pilot and main stages together. RWPE checks its next step. [ADAPT](algorithms/gcim_adapt.md#continue-and-reanalyze) checks each matrix, set of extension rows, gradient screen or energy evaluation when it starts. The final stages depend on the basis selected at the end of growth.
 
 The following interruptions require separate handling.
 
@@ -229,7 +250,7 @@ RWPE and ADAPT continue their iterations on this same Run. Lanczos with `Sensiti
 
 ## QHD constrained and refinement runs
 
-Each unrefined quantum Hamiltonian descent (QHD) augmented-Lagrangian round and each box-refinement level executes its `Plan` in its own Run, its inner Run. Automatic inequality selection (`inequality_form="auto"`) can plan additional inner Plans for comparison before that execution. The constrained run saves the round's resolved inequality representation before its first inner Run and reuses it on resume. With `directory=...`, both `solve_augmented_lagrangian` and `refine_box` create these Runs on disk under one directory and keep an outer record of the completed rounds and levels. `resume_augmented_lagrangian` and `resume_box_refinement` continue an unfinished round's or level's Run with `load_run` under the rules of this page and never give it a second Run ([QHD guide](algorithms/qhd.md#constrained-problems)).
+Each unrefined quantum Hamiltonian descent (QHD) augmented-Lagrangian round and each box-refinement level executes its `Plan` in its own Run, its inner Run. Automatic inequality selection (`inequality_form="auto"`) can plan additional inner Plans for comparison before that execution. The constrained run saves the round's resolved inequality representation before its first inner Run and reuses it on resume. With `directory=...`, both `solve_augmented_lagrangian` and `refine_box` create these Runs on disk under one directory and keep an outer record of the completed rounds and levels. `resume_augmented_lagrangian` and `resume_box_refinement` continue an unfinished round's or level's Run with `load_run` under the rules of this page and never give it a second Run ([QHD guide](algorithms/qhd_constrained.md#constrained-problems)).
 
 Resume reopens the recorded inner Run with its recorded `Plan` and run log. Completed work stays in the outer record and is counted once. A recoverable Run can continue, including a remote result that becomes available after interruption. An interrupted local measurement or classical evolution cannot be completed from the saved Run. An interrupted local preparation stops resume too, because resume makes no new preparation. To prepare it again, open the Run of that round or level under the directory with `load_run`, call `run.resume(rebuild_preparations=True)` ([rebuild an interrupted preparation](#rebuild-an-interrupted-preparation)) and resume again.
 
@@ -261,7 +282,7 @@ Saving writes the data each Method chose and the caches it has already computed.
 
 Empty or unavailable caches stay empty or unavailable. Saving does not run a phase search, eigensolver, tensor-train singular value decomposition (TT-SVD), objective-grid evaluation or backend compilation to recreate missing data. Shared array and circuit objects are written once per save, by Python object identity.
 
-The QSP phases of a quantum QLS Run are data of its circuits rather than a cache. The Run writes them in the same step as the record of the first preparation that uses them. The record of each circuit names them, and analysis reads the residual of the named phases. A Run or Result whose data no longer hold them reports that residual as unknown and computes no new phases ([Phase synthesis in a Run](algorithms/qls.md#phase-synthesis-in-a-run)).
+The QSP phases of a quantum QLS Run are data of its circuits rather than a cache. The Run writes them in the same step as the record of the first preparation that uses them. The record of each circuit names them, and analysis reads the residual of the named phases. A Run or Result whose data no longer hold them reports that residual as unknown and computes no new phases ([Phase synthesis in a Run](algorithms/qls_guide.md#phase-synthesis-in-a-run)).
 
 An Aer noise model is saved with its basis gates, quantum channel widths including idle wires, and the gates and qubits to which each error applies. `load_run` restores error probabilities and gate parameters, and uses the saved generators and rates for a `PauliLindbladError`. Reopening makes no measurement.
 
@@ -275,7 +296,7 @@ Load saved `.qpy` circuit entries through NWQLib's loaders (`load_run`, `load_re
 
 ## Storage and folder contents {#files-arrays-and-recovery-limits}
 
-<a id="saved-folders-are-read-only"></a>Treat a saved Run folder as read-only, as for a saved Result. [Saved folders are read-only](saved_evidence.md#saved-folders-are-read-only) lists the loading checks.
+<a id="saved-folders-are-read-only"></a>Leave the files in a Run folder under NWQLib’s control. The folder must be writable when you reopen it because the Run locks and updates its log. [Saved folders are read-only](saved_evidence.md#saved-folders-are-read-only) lists the loading checks.
 
 ### Limits on saved data
 
@@ -285,7 +306,7 @@ When set, `ExecutionLimits.max_data_bytes` limits the saved data and file bytes 
 
 ### Files, arrays and formats
 
-A Run folder holds `run.json`, the selection file (normally `selection.json`), the run log `run.sqlite` with its adjacent `.lock` file, and the files these reference. They form one Run, and `run.json` alone is not sufficient for continuation. A folder with `run.sqlite` and no `run.json` comes from a Run whose creation stopped before any preparation or measurement, and `load_run` adds a note saying so. [Saved formats](development/execution.md#saved-formats) describes the files.
+A Run folder holds `run.json`, the selection file (normally `selection.json`), the run log `run.sqlite` with its adjacent `.lock` file, and the files these reference. They form one Run, and `run.json` alone is not sufficient for continuation. A folder with `run.sqlite` and no `run.json` comes from a Run whose creation stopped before any preparation or measurement, and `load_run` adds a note saying so. [Saved formats](development/archives.md#saved-formats) describes the files.
 
 A relative `directory` is resolved once, when the Run is created or reopened, so changing the current working directory, as `%cd` does in a notebook, does not affect the open Run. The folder can be moved between sessions, because `load_run` finds its files from the path it is given.
 
@@ -293,4 +314,4 @@ Keep the whole folder available while using a restored `Plan` or Result. Numeric
 
 `run.save(path)` copies the current data, the caches computed so far and a consistent copy of the run log at that point. It does not move the open Run or reset the counted work. Unchanged arrays and backend circuits can be reused after reopening. Superseded working cache files are removed only after their replacements are saved. An output array can also be present in the run log's binary storage, so file usage can include both copies.
 
-The `.nwqlib-cache-` filename prefix is reserved for cache files that reopening can remove ([files in a Run folder](prepared_execution.md#files-in-a-run-folder)). Loaders support one current Run format and one current Result format. A folder of another format raises an error that names both formats, and the folder is neither converted nor overwritten. To read its Result or collect the jobs that its Run still waits for, open it with the NWQLib release that wrote it. A new Plan and Run in this version repeat the work and its cost. Changing an input, preparation, readout or scientific setting requires a new Problem or Method and a new `Plan`.
+The `.nwqlib-cache-` filename prefix is reserved for cache files that reopening can remove ([files in a Run folder](prepared_execution.md#files-in-a-run-folder)). Loaders support one current Run format and one current Result format. A folder of another format raises an error that names both formats, and the folder is neither converted nor overwritten. To read its Result or collect the jobs that its Run still waits for, open it with the NWQLib release that wrote it. A new Plan and Run in this version repeat the work and its cost. Changing an input, preparation or readout requires a new `Plan`. To change only the [analysis settings](saved_evidence.md#settings-that-analyze-accepts), reuse the saved observations.

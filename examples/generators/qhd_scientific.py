@@ -1013,7 +1013,7 @@ print(f"point {my_result.candidate}, objective {my_result.objective:.3g}, "
 #
 # A binary register of $\log_2K$ qubits per variable holds the $K^2$ grid amplitudes, and a quantum Fourier transform diagonalizes $T$. A binary circuit therefore implements the same product, with additional angle-formation and circuit-construction errors (Section 6).
 #
-# `circuit_resources(plan)` reports the available allowances and missing components of these errors in its error sources ([QHD guide](../docs/algorithms/qhd.md#fault-tolerant-resources)).
+# `circuit_resources(plan)` reports the available allowances and missing components of these errors in its error sources ([QHD guide](../docs/algorithms/qhd_resources.md#fault-tolerant-resources)).
 #
 # ### The constrained problem
 #
@@ -1029,7 +1029,7 @@ print(f"point {my_result.candidate}, objective {my_result.objective:.3g}, "
 #
 # The method stops when the violation $\max_j\max(0,g_j)$ and the complementarity $\max_j\lvert\min(-g_j,\mu_{k+1,j})\rvert$ are both at most $10^{-9}$ ([Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), Eqs. (10.7)–(10.8)). The stop tests residuals at the returned grid point. The projected stationarity of their Eq. (10.6) is recorded but is not a stopping condition, so the stop does not assess optimality.
 #
-# The [QHD guide](../docs/algorithms/qhd.md#constrained-problems) gives each formula with its source.
+# The [QHD guide](../docs/algorithms/qhd_constrained.md#constrained-problems) gives each formula with its source.
 #
 # ### The settings of both problems
 #
@@ -1089,7 +1089,7 @@ show_table([
 #
 # **Schedule.** With the quadratic schedule, doubling 2,048 steps moved no level's distribution by more than $10^{-3}$ (Appendix E).
 #
-# **Start of each level.** In the comparisons of the [QHD guide](../docs/algorithms/qhd.md#initial-state-of-each-level), the Gaussian start lowered the error on a one-variable quadratic with `max_no_improve=6`, stopped after three levels there with the default `max_no_improve=2` and raised the error on a two-variable double well. In those comparisons, the kinetic ground state at every level gave the smallest error in all six two-variable cases.
+# **Start of each level.** In the comparisons of the [QHD guide](../docs/algorithms/qhd_refinement.md#initial-state-of-each-level), the Gaussian start lowered the error on a one-variable quadratic with `max_no_improve=6`, stopped after three levels there with the default `max_no_improve=2` and raised the error on a two-variable double well. In those comparisons, the kinetic ground state at every level gave the smallest error in all six two-variable cases.
 
 # %% [markdown]
 # ## Appendix

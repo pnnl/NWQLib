@@ -2,7 +2,7 @@
 
 Enumerate the fermionic excitation pools that [ADAPT-GCiM](../../algorithms/gcim.md) selects from, apply their anti-Hermitian generators to state vectors without forming matrices, build exact circuits of their exponentials, and read XACC fermionic Hamiltonians into Qiskit Pauli operators.
 
-Import from `nwqlib.subroutines.fermionic_pool`, `nwqlib.subroutines.fermionic_circuits` and `nwqlib.subroutines.xacc`. The [GCiM guide](../../algorithms/gcim.md) describes how ADAPT uses the pools.
+Import from `nwqlib.subroutines.fermionic_pool`, `nwqlib.subroutines.fermionic_circuits` and `nwqlib.subroutines.xacc`. The [GCiM guide](../../algorithms/gcim_guide.md) describes how ADAPT uses the pools.
 
 ```python
 import numpy as np

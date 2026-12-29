@@ -2852,7 +2852,7 @@ def resolve_lchs_coefficient_plan(problem_or_plan, *, lchs_kernel=None, k_quadra
 
     Call `decompose_mps` on the result
     to study the MPS compression of the coefficient state, as in the
-    [coefficient MPS analysis](../../algorithms/lchs.md#coefficient-mps-analysis)
+    [coefficient MPS analysis](../../algorithms/lchs_guide.md#coefficient-mps-analysis)
     of the LCHS guide.
 
     Args:

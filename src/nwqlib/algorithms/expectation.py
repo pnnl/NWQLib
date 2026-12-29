@@ -14,7 +14,7 @@ The shots chosen for an absolute sampling tolerance follow Hoeffding
 parity, with a union bound over the measured labels and a triangle
 inequality (ExpectationMethod.sampling_shots). docs/mathematics.md,
 Proposition 1, derives that shot count. The binary inference is described
-in evidence/binary.py and docs/algorithms/expectation.md.
+in evidence/binary.py and docs/algorithms/expectation_guide.md.
 Sampling, binary inference and provider uncertainty remain
 separate from the accuracy of the state preparation, of the backend's
 simulation and of the physical model.
@@ -408,7 +408,7 @@ class ExpectationAnalysis(Result):
     `print(result)` shows the value and its scope, and
     `result.analyze(inference=...)` applies other `BinaryInferenceOptions` to
     the same counts without new measurement.
-    [Reading the Result](../../algorithms/expectation.md#reading-the-result)
+    [Reading the Result](../../algorithms/expectation_guide.md#reading-the-result)
     gives the meaning and scaling of each field, including the `BinaryEstimate` records inside `statistics`.
 
     `value`. In the sum `c_0 + sum_j c_j*estimate_j`, `estimate_j` is one
@@ -2224,7 +2224,7 @@ class ExpectationMethod(Method):
     inequality (Hoeffding (1963), Theorem 2) with a union bound over the
     measured terms. That bound covers sampling only, under its assumptions.
     [Proposition 1](../../mathematics.md#r1) derives the count, and the
-    [Expectation guide](../../algorithms/expectation.md) states the
+    [Expectation guide](../../algorithms/expectation_guide.md) states the
     statistical quantities and their assumptions.
 
     `max_products`. Planning checks the action of the observable O, or the

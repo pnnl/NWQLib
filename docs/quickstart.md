@@ -63,7 +63,7 @@ The result is the physical solution vector $u(0.1)$, including its scale and pha
 
 LCHS, the linear combination of Hamiltonian simulation ([An et al. (2026)](https://arxiv.org/abs/2312.03916v2), Eq. (6)), writes $\exp(-tA)$ for a matrix $A$ with positive semidefinite Hermitian part as an integral over a kernel variable $k$ of unitary evolutions. It approximates the integral by a quadrature sum. NWQLib shifts an $A$ whose Hermitian part is not positive semidefinite and restores the resulting growth.
 
-Each quadrature node is one branch of that sum. SELECT is the circuit block that applies the branch whose index an address register holds ([An et al. (2026)](https://arxiv.org/abs/2312.03916v2), Appendix A.3, Lemma 24, Eq. (178)). The default Aer circuit uses one system qubit and eight coefficient ancillas, which hold the address. The address slots are the basis states of the eight-qubit address register. The 204 branches of this circuit are padded to 256 address slots, because the number of slots is the branch count rounded up to a power of two. The [LCHS guide](algorithms/lchs.md) describes the construction.
+Each quadrature node is one branch of that sum. SELECT is the circuit block that applies the branch whose index an address register holds ([An et al. (2026)](https://arxiv.org/abs/2312.03916v2), Appendix A.3, Lemma 24, Eq. (178)). The default Aer circuit uses one system qubit and eight coefficient ancillas, which hold the address. The address slots are the basis states of the eight-qubit address register. The 204 branches of this circuit are padded to 256 address slots, because the number of slots is the branch count rounded up to a power of two. The [LCHS guide](algorithms/lchs_guide.md) describes the construction.
 
 ## Check the answer
 
@@ -86,7 +86,7 @@ print(np.linalg.norm(result.solution - reference))
 
 The printed absolute L2 discrepancy, about 0.000821472, is that of the default finite LCHS approximation in this example. LCHS assigns half of `LCHS.approx_tol`, 0.01 by default, to the tail of the $k$ integral that the cutoff drops and half to the $k$ quadrature. Here the tail bound is 0.005 and the quadrature bound is about 0.00431140. For this input of unit norm without a shift, they equal the bounds recorded as `kernel_approximation` and `k_quadrature` in `result.plan.facts` ([LCHS frames](conventions.md#lchs-frames)). `facts` holds the [error evidence](glossary.md#error-evidence) attached to the Plan.
 
-These two bounds cover only the cutoff and the quadrature. They do not bound the total error of the physical output, which also depends on the preparation, evolution and numerical approximations. The [LCHS guide](algorithms/lchs.md#selection-and-accuracy) describes these bounds, and [Check accuracy and verify a result](verification.md) describes NWQLib's own checks.
+These two bounds cover only the cutoff and the quadrature. They do not bound the total error of the physical output, which also depends on the preparation, evolution and numerical approximations. The [LCHS guide](algorithms/lchs_accuracy.md#selection-and-accuracy) describes these bounds, and [Check accuracy and verify a result](verification.md) describes NWQLib's own checks.
 
 ## Change the approximation
 

@@ -754,7 +754,7 @@ def step_blocks(plan, step):
     """Return the blocks of one step of a one-hot QHD Plan, in the order the circuit applies them.
 
     The blocks of a one-hot [Plan](../../glossary.md#plan) follow from its
-    [support tables](../../algorithms/qhd.md#terms) and step weights. This
+    [support tables](../../algorithms/qhd_guide.md#terms) and step weights. This
     function forms those of step ``step`` with the arithmetic of the circuit
     construction, so their angles, supports, constructions and CX counts are
     those of the gates the circuit applies in that step.
@@ -762,7 +762,7 @@ def step_blocks(plan, step):
     Blocks that ``rotation_threshold`` removes, or whose angle or phase
     would lie below the normal binary64 range, are not in the circuit and
     are not returned. The guide's
-    [scientific model](../../algorithms/qhd.md#scientific-model-and-ordering)
+    [scientific model](../../algorithms/qhd_model.md#scientific-model-and-ordering)
     section describes the step structure.
 
     Args:

@@ -157,7 +157,7 @@ A composite block describes many calls of a few child blocks without listing eac
 
 Resource estimates and the size and memory checks of circuit building add up the children's costs at these numbers. The circuit contains the children's calls in the order the composite's constructor gives. A child parameter that the record leaves free, such as a rotation angle, gets its value call by call when the circuit is built, so only a cost rule that does not depend on that value applies. Circuit building refuses calls that differ from the record's fixed arguments or numbers.
 
-The quantum singular value transformation (QSVT) sequence of the quantum linear system solver ([QLS](algorithms/qls.md#actual-construction-and-resource-meaning)) is such a block. `SelectedBlock.bind(record, calls=..., constructor=...)` binds a new one.
+The quantum singular value transformation (QSVT) sequence of the quantum linear system solver ([QLS](algorithms/qls_resources.md#actual-construction-and-resource-meaning)) is such a block. `SelectedBlock.bind(record, calls=..., constructor=...)` binds a new one.
 
 The exact gate list of a recipe, the CX slot bound, the construction size formula of a block and the physical hardware cost are different quantities. The CX slot bound is an upper bound on the number of CX gates of the chosen construction, as NWQLib builds it, before gate cancellation, counted over its gate positions ([slots](glossary.md#slot)). Control includes single-qubit operations and phase and projector work.
 

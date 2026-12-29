@@ -6,7 +6,7 @@ Run from the repository root after ``python -m pip install -e ".[notebook]"``::
     python docs/scripts/error_budget_figures.py
 
 The script writes ``docs/assets/lchs_error_budget.svg`` and prints every
-value of the error-budget section of ``docs/algorithms/lchs.md``, followed
+value of the error-budget section of ``docs/algorithms/lchs_accuracy.md``, followed
 by the numerical environment. ``--preview PATH`` saves the same plot as PNG.
 
 LCHS: heat flow ``du/dt = -L u`` with ``L = (2I - S - S†)/4`` on a ring of

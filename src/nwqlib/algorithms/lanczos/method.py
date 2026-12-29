@@ -158,7 +158,7 @@ class SensitivitySampling(_ConstructorDisplay, Record):
 
     The weights `abs(g_k)*sqrt(v_k)`, the pilot floor and the fallback rules
     are NWQLib's choices, described in the
-    [Lanczos guide](../../algorithms/lanczos.md). Here g_k is the local
+    [Lanczos guide](../../algorithms/lanczos_guide.md). Here g_k is the local
     energy derivative and v_k the per-shot variance of moment k. The
     allocation is an empirical rule, not a proven optimum.
 
@@ -784,7 +784,7 @@ class Lanczos(Method):
     The options `overlap_cutoff`, `cutoff_policy`, `noise_multiplier` and
     `overlap_fail_prob` can be changed after the run with
     `result.analyze(...)`, which reuses the same moments. The
-    [Lanczos guide](../../algorithms/lanczos.md) describes the construction,
+    [Lanczos guide](../../algorithms/lanczos_guide.md) describes the construction,
     the cutoff analysis and sensitivity sampling.
 
     Attributes:

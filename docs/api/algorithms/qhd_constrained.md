@@ -6,9 +6,9 @@ Import every name on this page from `nwqlib.algorithms.qhd`, for example `from n
 
 The QHD guide explains the methods behind these entries:
 
-- [Constrained problems](../../algorithms/qhd.md#constrained-problems): the effective objective, the multiplier and penalty updates and the stopping test. Their sources are [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Eqs. (6)–(8), [Rockafellar (1973)](https://doi.org/10.1007/BF01580138), and [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), Algorithm 4.1 and Eqs. (4.7)–(4.9) and (10.6)–(10.8).
-- [Slack variables for inequality constraints](../../algorithms/qhd.md#slack-variables-for-inequality-constraints): `inequality_form`, the augmented inner problem, projected readout and the cap and error scope.
-- [Box refinement](../../algorithms/qhd.md#box-refinement): how each level keeps its marginal intervals and forms the next box, what the search model solves and why its gain has no universal value, when the optional stall split applies and what it gives up, and the order of the stops.
+- [Constrained problems](../../algorithms/qhd_constrained.md#constrained-problems): the effective objective, the multiplier and penalty updates and the stopping test. Their sources are [Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1), Eqs. (6)–(8), [Rockafellar (1973)](https://doi.org/10.1007/BF01580138), and [Birgin and Martínez (2014)](https://doi.org/10.1137/1.9781611973365), Algorithm 4.1 and Eqs. (4.7)–(4.9) and (10.6)–(10.8).
+- [Slack variables for inequality constraints](../../algorithms/qhd_constrained.md#slack-variables-for-inequality-constraints): `inequality_form`, the augmented inner problem, projected readout and the cap and error scope.
+- [Box refinement](../../algorithms/qhd_refinement.md#box-refinement): how each level keeps its marginal intervals and forms the next box, what the search model solves and why its gain has no universal value, when the optional stall split applies and what it gives up, and the order of the stops.
 
 The [QHD](qhd.md) page documents the `QHD` configuration that every round and level uses. `solve_augmented_lagrangian` and `refine_box` each have a complete example below.
 
@@ -22,7 +22,7 @@ The [QHD](qhd.md) page documents the `QHD` configuration that every round and le
 | Refine the box of an unconstrained problem | [`refine_box`][nwqlib.algorithms.qhd.refinement.refine_box] with [`BoxRefinement`][nwqlib.algorithms.qhd.refinement_records.BoxRefinement] options |
 | Continue or reopen a refinement | [`resume_box_refinement`][nwqlib.algorithms.qhd.refinement.resume_box_refinement], [`load_box_refinement`][nwqlib.algorithms.qhd.refinement.load_box_refinement] |
 | Read the levels of a refinement | [`BoxRefinementResult`][nwqlib.algorithms.qhd.refinement_records.BoxRefinementResult], [`RefinementLevel`][nwqlib.algorithms.qhd.refinement_records.RefinementLevel] |
-| Read lower bounds on the mass of each level's selected region from counts | `print(result)` or `result.report()` on either result type, with [simultaneous coverage](../../algorithms/qhd.md#box-refinement) over the configured run |
+| Read lower bounds on the mass of each level's selected region from counts | `print(result)` or `result.report()` on either result type, with [simultaneous coverage](../../algorithms/qhd_refinement.md#box-refinement) over the configured run |
 
 A level's selected region is the box formed by the marginal intervals that the level keeps, or the chosen side of a stall split.
 

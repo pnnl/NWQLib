@@ -517,7 +517,7 @@ class QPESample(Record):
     `(zeros - ones)/(zeros + ones)`. ``raw_mean`` keeps an exact non-count mean
     whose magnitude exceeded one within its roundoff window, and ``mean`` is
     then the corresponding endpoint. The guide section [Read the
-    result](../../algorithms/qpe.md#meaning-of-the-result) states this
+    result](../../algorithms/qpe_guide.md#meaning-of-the-result) states this
     convention.
 
     Attributes:

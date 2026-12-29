@@ -8,14 +8,14 @@ Each page below gives the paper, equation or section behind the implemented step
 
 | Topic | Source map |
 | --- | --- |
-| Finite Pauli expectation and binary inference | [Expectation guide](algorithms/expectation.md#source-and-code-map) |
-| Chebyshev Lanczos | [Lanczos guide](algorithms/lanczos.md#source-and-code-map) |
-| Linear combination of Hamiltonian simulation (LCHS) | [LCHS guide](algorithms/lchs.md#source-map) |
-| Estimators of quantum phase estimation (QPE), product-formula powers and coherent QPE | [QPE guide](algorithms/qpe.md#implementation-map), [Trotterization](api/subroutines/trotterization.md), [Coherent QPE](api/subroutines/qpe.md#source-map) |
-| Quantum linear system solver (QLS), quantum signal processing (QSP) phases and quantum singular value transformation (QSVT) evolution | [QLS guide](algorithms/qls.md#sources-and-code-map), [QSP and QSVT](api/subroutines/qsp.md) |
-| Generator-coordinate-inspired method (GCiM) and ADAPT-GCiM | [GCiM guide](algorithms/gcim.md#source-and-code-map), [Fermionic pools](api/subroutines/fermionic_pool.md#compact-generator-circuits) |
-| Quantum-selected configuration interaction (QSCI), its selection, configuration recovery and preparations | [QSCI guide](algorithms/qsci.md#sources-and-code-map) |
-| Quantum Hamiltonian descent (QHD), its augmented-Lagrangian layer and box refinement | [QHD guide](algorithms/qhd.md#source-map) |
+| Finite Pauli expectation and binary inference | [Expectation guide](algorithms/expectation_guide.md#source-and-code-map) |
+| Chebyshev Lanczos | [Lanczos guide](algorithms/lanczos_guide.md#source-and-code-map) |
+| Linear combination of Hamiltonian simulation (LCHS) | [LCHS guide](algorithms/lchs_guide.md#source-map) |
+| Estimators of quantum phase estimation (QPE), product-formula powers and coherent QPE | [QPE guide](algorithms/qpe_guide.md#implementation-map), [Trotterization](api/subroutines/trotterization.md), [Coherent QPE](api/subroutines/qpe.md#source-map) |
+| Quantum linear system solver (QLS), quantum signal processing (QSP) phases and quantum singular value transformation (QSVT) evolution | [QLS guide](algorithms/qls_guide.md#sources-and-code-map), [QSP and QSVT](api/subroutines/qsp.md) |
+| Generator-coordinate-inspired method (GCiM) and ADAPT-GCiM | [GCiM guide](algorithms/gcim_guide.md#source-and-code-map), [Fermionic pools](api/subroutines/fermionic_pool.md#compact-generator-circuits) |
+| Quantum-selected configuration interaction (QSCI), its selection, configuration recovery and preparations | [QSCI guide](algorithms/qsci_guide.md#sources-and-code-map) |
+| Quantum Hamiltonian descent (QHD), its augmented-Lagrangian layer and box refinement | [QHD guide](algorithms/qhd_guide.md#source-map) |
 | Block encodings, LCU, state preparation, Pauli decomposition and Pauli evolution | [Block encoding](api/subroutines/block_encoding.md#source-map), [LCU](api/subroutines/lcu.md#source-map), [State preparation](api/subroutines/state_preparation.md#source-map), [Pauli decomposition](api/subroutines/pauli_decomposition.md#source-map), [Hamiltonian evolution](api/subroutines/hamiltonian_evolution.md#source-map) |
 | Selected blocks, CX formulas and fault-tolerant resource models | [Compose blocks](blocks.md#source-map), [Exact dense synthesis](development/dense_synthesis.md#source-map), [Estimate resources](resources.md#source-map), [Estimate fault-tolerant resources](fault-tolerant-resources.md#models-and-sources) |
 | Bounds, resource formulas and error budgets, with the proof or source of each | [Mathematics](mathematics.md) |
@@ -37,7 +37,7 @@ The rules for saving, loading, running and backends come from NWQLib's design an
     - Eqs. (4.11) and (4.16), p. 22, in the proof of Theorem 2: the exponential bound behind that count screen. The paper notes that this proof also gives a direct derivation of Eq. (2.3).
     - The Hoeffding bound for the coverage of QHD's selected regions ([Proposition 49](mathematics.md#r49)) applies Theorem 1 and Eqs. (1.4), (2.3) with a union bound over contiguous index intervals and levels, using half the total failure budget.
     - NWQLib's binary inference uses the bounded-variable convention X in [-1,1]. Weighted Pauli sums apply the triangle inequality and a union bound over the predeclared setting family.
-    - Sampling-model assumptions and binary64 evaluation remain explicit, as described in the [expectation guide](algorithms/expectation.md).
+    - Sampling-model assumptions and binary64 evaluation remain explicit, as described in the [expectation guide](algorithms/expectation_guide.md).
 
 - Clopper, C. J., & Pearson, E. S. (1934). The Use of Confidence or Fiducial Limits Illustrated in the Case of the Binomial. Biometrika, 26(4), 404–413. [doi:10.1093/biomet/26.4.404](https://doi.org/10.1093/biomet/26.4.404)
     - The Clopper–Pearson bound for the coverage of QHD's selected regions uses one-sided binomial-test inversion, with a union bound over all candidate joint boxes and levels. It receives the other half of the failure budget in [Proposition 49](mathematics.md#r49).
@@ -103,7 +103,7 @@ Gradient measurement references distinguish generator-spectrum assumptions, comm
 - Nakamura, Y., Yano, Y., & Yoshioka, N. (2024). Adaptive measurement strategy for quantum subspace methods. New Journal of Physics, 26(3), 033028. [arXiv:2311.07893v2](https://arxiv.org/abs/2311.07893v2) [doi:10.1088/1367-2630/ad2c3b](https://doi.org/10.1088/1367-2630/ad2c3b)
     - Cited in [GCiM options for correlation recovery](development/gcim_options.md).
 - Yoshioka, N., Amico, M., Kirby, W., Jurcevic, P., Dutt, A., Fuller, B., Garion, S., Haas, H., Hamamura, I., Ivrii, A., Majumdar, R., Minev, Z., Motta, M., Pokharel, B., Rivero, P., Sharma, K., Wood, C. J., Javadi-Abhari, A., & Mezzacapo, A. (2025). Diagonalization of large many-body Hamiltonians on a quantum processor. Nature Communications, 16(1), 5014. [arXiv:2407.14431v3](https://arxiv.org/abs/2407.14431v3) [doi:10.1038/s41467-025-59716-z](https://doi.org/10.1038/s41467-025-59716-z)
-    - Cited in the [GCiM guide](algorithms/gcim.md), [GCiM options for correlation recovery](development/gcim_options.md) and the [Glossary](glossary.md).
+    - Cited in the [GCiM guide](algorithms/gcim_guide.md), [GCiM options for correlation recovery](development/gcim_options.md) and the [Glossary](glossary.md).
 
 ## Linear Combination of Hamiltonian Simulation (LCHS)
 
@@ -131,23 +131,23 @@ The algorithm guide states the scope of NWQLib's finite quadrature and error inf
 - Higham, N. J. (2008). Functions of Matrices: Theory and Computation. SIAM. [doi:10.1137/1.9780898717778](https://doi.org/10.1137/1.9780898717778)
     - Eq. (10.42), as `_eq_10_42` in SciPy's `scipy/sparse/linalg/_matfuncs.py` cites it, evaluates the first superdiagonal of Code Fragment 2.1 of [Al-Mohy and Higham (2009)](https://doi.org/10.1137/09074721X) without cancellation.
 - Anderson, E., Bai, Z., Bischof, C., Blackford, L. S., Demmel, J., Dongarra, J., Du Croz, J., Greenbaum, A., Hammarling, S., McKenney, A., & Sorensen, D. (1999). LAPACK Users' Guide (3rd ed.). Society for Industrial and Applied Mathematics. [doi:10.1137/1.9780898719604](https://doi.org/10.1137/1.9780898719604)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [Engineering constants](ENGINEERING_CONSTANTS.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [Engineering constants](ENGINEERING_CONSTANTS.md).
 - Apel, H., & Berntson, B. K. (2026). Optimal kernel functions for linear combination of Hamiltonian simulation. [arXiv:2610.03669v1](https://arxiv.org/abs/2610.03669v1)
-    - Cited in the [LCHS guide](algorithms/lchs.md), [LCHS derivations](algorithms/lchs_derivations.md) and the [LCHS API](api/algorithms/lchs.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md), [LCHS derivations](algorithms/lchs_derivations.md) and the [LCHS API](api/algorithms/lchs.md).
 - Bark, C. B., Lee, S., Ahn, K. J., Cheon, S., Park, M. J., & Kim, Y. (2026). Constant-Depth Multi-Product Formula for Trotter Error Mitigation in Near-Term Digital Quantum Simulation. [arXiv:2607.12225v1](https://arxiv.org/abs/2607.12225v1)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [LCHS derivations](algorithms/lchs_derivations.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [LCHS derivations](algorithms/lchs_derivations.md).
 - Brassard, G., Høyer, P., Mosca, M., & Tapp, A. (2002). Quantum Amplitude Amplification and Estimation. In S. J. Lomonaco, Jr. (Ed.), Quantum Computation and Quantum Information, Contemporary Mathematics, 305, 53–74. [arXiv:quant-ph/0005055v1](https://arxiv.org/abs/quant-ph/0005055v1) [doi:10.1090/conm/305/05215](https://doi.org/10.1090/conm/305/05215)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [LCHS derivations](algorithms/lchs_derivations.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [LCHS derivations](algorithms/lchs_derivations.md).
 - Chakraborty, S. (2024). Implementing any Linear Combination of Unitaries on Intermediate-term Quantum Computers. Quantum, 8, 1496. [arXiv:2302.13555v4](https://arxiv.org/abs/2302.13555v4) [doi:10.22331/q-2024-10-10-1496](https://doi.org/10.22331/q-2024-10-10-1496)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [LCHS derivations](algorithms/lchs_derivations.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [LCHS derivations](algorithms/lchs_derivations.md).
 - Ni, H., & Ying, L. (2026). Quantum Eigenvalue Transformation via Linear Combination of Hamiltonian Simulation: A Weyl Calculus Approach. [arXiv:2606.29848v1](https://arxiv.org/abs/2606.29848v1)
     - Cited in the source files `src/nwqlib/algorithms/lchs/coefficient_artifact.py` and `src/nwqlib/algorithms/lchs/providers.py`.
 - Trefethen, L. N. (2019). Approximation Theory and Approximation Practice, Extended Edition. Society for Industrial and Applied Mathematics. [doi:10.1137/1.9781611975949](https://doi.org/10.1137/1.9781611975949)
     - Cited in [LCHS derivations](algorithms/lchs_derivations.md).
 - Watson, J. D., & Watkins, J. (2024). Exponentially Reduced Circuit Depths Using Trotter Error Mitigation. [arXiv:2408.14385v2](https://arxiv.org/abs/2408.14385v2)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [LCHS derivations](algorithms/lchs_derivations.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [LCHS derivations](algorithms/lchs_derivations.md).
 - Zeng, P., Sun, J., Jiang, L., & Zhao, Q. (2025). Simple and high-precision Hamiltonian simulation by compensating Trotter error with linear combination of unitary operations. PRX Quantum, 6(1), 010359. [arXiv:2212.04566v2](https://arxiv.org/abs/2212.04566v2) [doi:10.1103/PRXQuantum.6.010359](https://doi.org/10.1103/PRXQuantum.6.010359)
-    - Cited in the [LCHS guide](algorithms/lchs.md) and [LCHS derivations](algorithms/lchs_derivations.md).
+    - Cited in the [LCHS guide](algorithms/lchs_guide.md) and [LCHS derivations](algorithms/lchs_derivations.md).
 
 ### Related differential-equation algorithms and simulation constructions
 
@@ -171,7 +171,7 @@ The algorithm guide states the scope of NWQLib's finite quadrature and error inf
     - Section 2, Eqs. (1) and (4): the shift and rescaling.
     - Eqs. (14)–(15): the assembly of the projected matrices from moments.
     - Eqs. (16)–(18): reading the moments from walk powers.
-    - Section 3.3.2, Eqs. (59)–(60), motivates sensitivity allocation. NWQLib's pilot-dependent allocation and independent main samples have the conditional variance argument described in the [Lanczos guide](algorithms/lanczos.md).
+    - Section 3.3.2, Eqs. (59)–(60), motivates sensitivity allocation. NWQLib's pilot-dependent allocation and independent main samples have the conditional variance argument described in the [Lanczos guide](algorithms/lanczos_guide.md).
     - Appendix A.3: a real-THC construction, distinct from the signed-Pauli encoding used here.
 
 ### Lanczos sources listed in other sections
@@ -253,7 +253,7 @@ The algorithm guide states the scope of NWQLib's finite quadrature and error inf
     - Satz 2, Eqs. (12)–(14), pp. 42–43, on Chebyshev-zero nodes: the norming factor used by NWQLib. A scan of the journal pages is at [gdz.sub.uni-goettingen.de](https://gdz.sub.uni-goettingen.de/dms/resolveppn/?PPN=GDZPPN002394847).
 - Dalzell, A. M. (2024). A shortcut to an optimal quantum linear system solver. [arXiv:2406.12086v2](https://arxiv.org/abs/2406.12086v2)
     - The Dalzell kernel shortcut.
-    - The [QLS guide](algorithms/qls.md#sources-and-code-map) records two errata in the paper, the elimination direction of Sec. 5.2 and the absolute value in Lemma 3, item 2.
+    - The [QLS guide](algorithms/qls_guide.md#sources-and-code-map) records two errata in the paper, the elimination direction of Sec. 5.2 and the absolute value in Lemma 3, item 2.
 - Costa, P. C. S., Dalzell, A. M., An, D., & Berry, D. W. (2026). Constant factor analysis of optimal quantum linear solvers in practice. [arXiv:2604.22185v2](https://arxiv.org/abs/2604.22185v2)
     - The paper examines the practical constants of the Dalzell kernel shortcut.
 - Harrow, A. W., Hassidim, A., & Lloyd, S. (2009). Quantum algorithm for linear systems of equations. Physical Review Letters, 103(15), 150502. [arXiv:0811.3171v3](https://arxiv.org/abs/0811.3171v3) [doi:10.1103/PhysRevLett.103.150502](https://doi.org/10.1103/PhysRevLett.103.150502)
@@ -266,7 +266,7 @@ The algorithm guide states the scope of NWQLib's finite quadrature and error inf
 
 ## Quantum Phase Estimation (QPE)
 
-The [QPE guide](algorithms/qpe.md#implementation-map) gives the exact versions, the code that computes each step and the feedback-sign derivation of random-walk phase estimation (RWPE).
+The [QPE guide](algorithms/qpe_guide.md#implementation-map) gives the exact versions, the code that computes each step and the feedback-sign derivation of random-walk phase estimation (RWPE).
 
 - Ding, Z., & Lin, L. (2023). Even Shorter Quantum Circuit for Phase Estimation on Early Fault-Tolerant Quantum Computers with Applications to Ground-State Energy Estimation. PRX Quantum, 4(2), 020331. [arXiv:2211.11973v2](https://arxiv.org/abs/2211.11973v2) [doi:10.1103/PRXQuantum.4.020331](https://doi.org/10.1103/PRXQuantum.4.020331)
     - Eq. (2), numbered as in the arXiv version: the quantum complex exponential least-squares (QCELS) objective.
@@ -305,7 +305,7 @@ The [QPE guide](algorithms/qpe.md#implementation-map) gives the exact versions, 
 - Schriber, J. B., & Evangelista, F. A. (2016). An adaptive configuration interaction approach for strongly correlated electrons with tunable accuracy. [arXiv:1603.08063v1](https://arxiv.org/abs/1603.08063v1)
     - Eqs. 4–5: the two-state energy estimate of a candidate determinant, which QSCI uses to rank measured candidates up to each cap.
 - Robledo-Moreno, J., Motta, M., Haas, H., Javadi-Abhari, A., Jurcevic, P., Kirby, W., Martiel, S., Sharma, K., Sharma, S., Shirakawa, T., Sitdikov, I., Sun, R.-Y., Sung, K. J., Takita, M., Tran, M. C., Yunoki, S., & Mezzacapo, A. (2024). Chemistry Beyond the Scale of Exact Diagonalization on a Quantum-Centric Supercomputer. [arXiv:2405.05068v3](https://arxiv.org/abs/2405.05068v3)
-    - Materials and Methods, Eq. (18): the weights with which the configuration recovery of `SpinStrings(halves="recovered")` fills and empties orbitals. The filling of one spin and the breakpoint for emptying are NWQLib's conventions ([QSCI guide](algorithms/qsci.md#configuration-recovery)).
+    - Materials and Methods, Eq. (18): the weights with which the configuration recovery of `SpinStrings(halves="recovered")` fills and empties orbitals. The filling of one spin and the breakpoint for emptying are NWQLib's conventions ([QSCI guide](algorithms/qsci_selection.md#configuration-recovery)).
 - Kool, W., van Hoof, H., & Welling, M. (2019). Stochastic Beams and Where to Find Them: The Gumbel-Top-k Trick for Sampling Sequences Without Replacement. ICML 2019. [arXiv:1903.06059v2](https://arxiv.org/abs/1903.06059v2)
     - Sec. 2.4, Theorem 1: adding independent Gumbel noise to the logarithms of the weights and keeping the k largest perturbed values selects k items with the same probabilities as drawing them one at a time, each with probability proportional to its weight among those left. The configuration recovery of QSCI draws its orbitals this way.
 
@@ -359,7 +359,7 @@ Equation and figure numbers follow the listed arXiv versions. The exact synthesi
 - Fowler, A. G., Mariantoni, M., Martinis, J. M., & Cleland, A. N. (2012). Surface codes: Towards practical large-scale quantum computation. Physical Review A, 86, 032324. [arXiv:1208.0928v2](https://arxiv.org/abs/1208.0928v2)
     - Eqs. (10) and (11): the empirical logical error rate whose 0.03 prefactor and exponent the QDK model uses.
 - da Silva, A. J., & Park, D. K. (2022). Linear-depth quantum circuits for multiqubit controlled gates. Physical Review A, 106(4), 042602. [doi:10.1103/PhysRevA.106.042602](https://doi.org/10.1103/PhysRevA.106.042602)
-    - Cited in the [QHD guide](algorithms/qhd.md), the [QLS guide](algorithms/qls.md), [Engineering constants](ENGINEERING_CONSTANTS.md), [Dependency issues](dependency_issues.md) and the [Release notes](release_notes.md).
+    - Cited in the [QHD guide](algorithms/qhd_guide.md), the [QLS guide](algorithms/qls_guide.md), [Engineering constants](ENGINEERING_CONSTANTS.md), [Dependency issues](dependency_issues.md) and the [Release notes](release_notes.md).
 - Huang, K., & Palsberg, J. (2024). Compiling Conditional Quantum Gates without Using Helper Qubits. Proceedings of the ACM on Programming Languages, 8(PLDI), 1463–1484. [doi:10.1145/3656436](https://doi.org/10.1145/3656436)
     - Cited in [Dependency issues](dependency_issues.md).
 
@@ -393,11 +393,11 @@ Equation and figure numbers follow the listed arXiv versions. The exact synthesi
 - Motlagh, D., & Wiebe, N. (2024). Generalized Quantum Signal Processing. PRX Quantum, 5(2), 020368. [arXiv:2308.01501v2](https://arxiv.org/abs/2308.01501v2) [doi:10.1103/PRXQuantum.5.020368](https://doi.org/10.1103/PRXQuantum.5.020368)
     - Background for the planned LCHS construction in the [Limitations and open work page](ROADMAP.md#scalable-lchs-select).
 - Alexis, M., Lin, L., Mnatsakanyan, G., Thiele, C., & Wang, J. (2026). Infinite quantum signal processing for arbitrary Szegő functions. Communications on Pure and Applied Mathematics, 79(1), 123–174. [arXiv:2407.05634v3](https://arxiv.org/abs/2407.05634v3) [doi:10.1002/cpa.70007](https://doi.org/10.1002/cpa.70007)
-    - Cited in the [QLS guide](algorithms/qls.md) and [Canonical phase synthesis](algorithms/qsp_phase_derivation.md).
+    - Cited in the [QLS guide](algorithms/qls_guide.md) and [Canonical phase synthesis](algorithms/qsp_phase_derivation.md).
 - Cuccaro, S. A., Draper, T. G., Kutin, S. A., & Moulton, D. P. (2004). A new quantum ripple-carry addition circuit. [arXiv:quant-ph/0410184v1](https://arxiv.org/abs/quant-ph/0410184v1)
     - Cited in the source file `src/nwqlib/subroutines/block_encoding/nodes.py`.
 - Laneve, L. (2025). Generalized Quantum Signal Processing and Non-Linear Fourier Transform are equivalent. [arXiv:2503.03026v2](https://arxiv.org/abs/2503.03026v2)
-    - Cited in the [QLS guide](algorithms/qls.md) and [Canonical phase synthesis](algorithms/qsp_phase_derivation.md).
+    - Cited in the [QLS guide](algorithms/qls_guide.md) and [Canonical phase synthesis](algorithms/qsp_phase_derivation.md).
 - Martyn, J. M., Liu, Y., Chin, Z. E., & Chuang, I. L. (2023). Efficient Fully-Coherent Quantum Signal Processing Algorithms for Real-Time Dynamics Simulation. The Journal of Chemical Physics, 158(2), 024106. [arXiv:2110.11327v6](https://arxiv.org/abs/2110.11327v6) [doi:10.1063/5.0124385](https://doi.org/10.1063/5.0124385)
     - Cited in the source file `src/nwqlib/subroutines/qsp/imaginary_time.py`.
 - Ni, H., Sarkar, R., Ying, L., & Lin, L. (2025). Inverse nonlinear fast Fourier transform on SU(2) with applications to quantum signal processing. [arXiv:2505.12615v1](https://arxiv.org/abs/2505.12615v1)
@@ -439,6 +439,6 @@ The three scientific notebooks develop problems from [Schleich et al. (2025)](ht
 - Jordan, P., & Wigner, E. (1928). Über das Paulische Äquivalenzverbot. Zeitschrift für Physik, 47(9–10), 631–651. [doi:10.1007/BF01331938](https://doi.org/10.1007/BF01331938)
     - Cited in the source file `src/nwqlib/algorithms/qfd/construction.py`.
 - Leal-Sánchez, E., Vain, F., Ha, J.-K., & MacDonell, R. J. (2026). Symmetry conservation with Trotterization and Quantum Phase Estimation. [arXiv:2607.01560v1](https://arxiv.org/abs/2607.01560v1)
-    - Cited in the [QFD guide](algorithms/qfd.md).
+    - Cited in the [QFD guide](algorithms/qfd_guide.md).
 - Parrish, R. M., & McMahon, P. L. (2019). Quantum Filter Diagonalization: Quantum Eigendecomposition without Full Quantum Phase Estimation. [arXiv:1909.08925v1](https://arxiv.org/abs/1909.08925v1)
-    - Cited in the [QFD guide](algorithms/qfd.md), the [QFD API](api/algorithms/qfd.md) and the [Release notes](release_notes.md).
+    - Cited in the [QFD guide](algorithms/qfd_guide.md), the [QFD API](api/algorithms/qfd.md) and the [Release notes](release_notes.md).

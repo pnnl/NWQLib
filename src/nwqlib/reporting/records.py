@@ -12,7 +12,7 @@ class ReportSection(FieldSerializedRecord):
 
     Build it with keyword arguments, for example
     `ReportSection(title="Reference", lines=("E_ref = -1.0",), data={"E_ref": -1.0})`.
-    `title` is required. In the [GCiM guide](../algorithms/gcim.md),
+    `title` is required. In the [GCiM guide](../algorithms/gcim_guide.md),
     `chemistry_reference_report_section` returns one to show the saved panel
     of chemistry reference energies next to a computed energy. `Result.report()`
     does not include such a section, so print or save it beside the report.

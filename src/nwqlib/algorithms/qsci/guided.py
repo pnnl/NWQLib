@@ -1,7 +1,7 @@
 """Occupation measurements from double excitations and Hamiltonian-guided single substitutions.
 
 The NWQLib measurement rule and its derivation are in
-docs/algorithms/qsci.md#guided-ground-state. The Slater–Condon element below
+docs/algorithms/qsci_guide.md#guided-ground-state. The Slater–Condon element below
 supplies the weights for an exchange matching chosen separately for each spin.
 """
 

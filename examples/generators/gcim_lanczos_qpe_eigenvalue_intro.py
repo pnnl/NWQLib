@@ -481,7 +481,7 @@ show_table([
 # - **Active space.** When the active space leaves orbitals out, complete-active-space configuration interaction (CASCI) is exact only within it, while MP2 and coupled-cluster singles and doubles (CCSD) use all orbitals.
 # - **Hamiltonian.** The Hamiltonian is a Qiskit `SparsePauliOp`, in which qubit 0 is the rightmost character of each label. The 15 coefficients are the Jordan–Wigner coefficients rounded to eight decimals, in the spin-orbital order of `build_gcim_chemistry_problem`. A dense or sparse matrix works for exact evaluation ([Supply inputs](../docs/inputs.md)).
 # - **Initial state.** `ingest_occupation("1100", num_qubits=4)` prepares the basis state with qubits 0 and 1 occupied, listing qubit 0 first. A product state, a vector or a Qiskit circuit also works.
-# - **Pool.** `pool="spin_adapted_sd"` with `n_spatial_orbitals=2` assumes the interleaved order of the chemistry helper, with the two spins of orbital $p$ on qubits $2p$ and $2p+1$. For a Hamiltonian that is not molecular, start with Lanczos or QCELS, or pass your own generators ([GCiM guide](../docs/algorithms/gcim.md)).
+# - **Pool.** `pool="spin_adapted_sd"` with `n_spatial_orbitals=2` assumes the interleaved order of the chemistry helper, with the two spins of orbital $p$ on qubits $2p$ and $2p+1$. For a Hamiltonian that is not molecular, start with Lanczos or QCELS, or pass your own generators ([GCiM guide](../docs/algorithms/gcim_guide.md)).
 # - **Size limits.** Both solves run as circuits on the Aer simulator. Lanczos adds qubits that address the Pauli terms, and each ADAPT pair circuit adds one ancilla. Aer sets no circuit limit by default. On a backend that may charge, the default limit of 512 circuits allows 15 ADAPT iterations with exact readout.
 # - **Output.** The outputs are `my_lanczos.eigenvalue` and `my_adapt.eigenvalue`, in hartree here. With exact matrix elements each lies at or above the ground-state energy but does not certify it.
 
@@ -572,7 +572,7 @@ for fourier in (RFE(initial_state=my_initial_state, num_samples=8, num_frequenci
 # - **Planning beyond simulation.** `plan` and `estimate` work at sizes no simulator holds ([Planning at scale](resource_estimation_at_scale.ipynb)).
 # - **The formula behind every number.** The circuit counts follow the pair rule of Appendix A, which Go deeper B checks against executed circuits. [Mathematics](../docs/mathematics.md) gives the resource formulas, and [Planning at scale](resource_estimation_at_scale.ipynb) compares them with compiled circuits at small sizes.
 # - **One argument switches the method.** `method=Lanczos(...)`, `method=QCELS(...)` or `method=QFD(...)` in the same `solve` call replaces ADAPT-GCiM (Go deeper D).
-# - **Measurement and basis options.** `acquisition=PencilAcquisition(...)` changes only how the matrix elements are measured, and `basis_growth=BoundedRitzGrowth(...)` grows a basis of short generator products. The [GCiM guide](../docs/algorithms/gcim.md#choose-the-measurement-and-the-basis) says which to choose for common inputs, and the [shallow-circuit notebook](gcim_qfd_shallow_workflows.ipynb) compares them on H₂ and this chain.
+# - **Measurement and basis options.** `acquisition=PencilAcquisition(...)` changes only how the matrix elements are measured, and `basis_growth=BoundedRitzGrowth(...)` grows a basis of short generator products. The [GCiM guide](../docs/algorithms/gcim_guide.md#choose-the-measurement-and-the-basis) says which to choose for common inputs, and the [shallow-circuit notebook](gcim_qfd_shallow_workflows.ipynb) compares them on H₂ and this chain.
 # - **Reanalysis without new evaluation.** The result keeps every matrix element, so `result.analyze` solves again with another overlap cutoff (Go deeper C).
 # - **Saved and reloaded.** A saved result reloads with its matrix elements, and its numbers can be recomputed (Appendix B).
 #
@@ -618,7 +618,7 @@ show_table([
 #
 # The selection rule is steps 5–7 of ADAPT-VQE ([Grimsley et al. (2019)](https://arxiv.org/abs/1812.11173v2), Sec. II.B). The fixed angle and the basis growth follow the METHODS section of [Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3), p. 9. $Hc=ESc$ is the discretized Hill–Wheeler equation, Eq. (13) of [Zheng et al. (2023)](https://arxiv.org/abs/2212.09205v1).
 #
-# The [GCiM guide](../docs/algorithms/gcim.md) links each step to its code.
+# The [GCiM guide](../docs/algorithms/gcim_guide.md) links each step to its code.
 #
 # The iterations depend on the signs of the molecular orbitals. Every generating function uses the same fixed angle, and replacing $A_k$ by $-A_k$ changes the states $e^{\theta A_k}\cdots|\phi_0\rangle$ that the basis spans.
 #
@@ -626,7 +626,7 @@ show_table([
 #
 # `MAX_ITERATIONS` limits the run. [Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3) stop a run once the energy has changed by less than $10^{-6}$ Ha in ten consecutive iterations, their setting for H₄, or in fewer iterations when 20% of the unselected pool members, rounded up, is smaller.
 #
-# NWQLib applies this rule within the limit set by `MAX_ITERATIONS`, with the tolerance set to $10^{-6}$ of the operator's [energy scale](../docs/algorithms/gcim.md#energy-thresholds-and-units).
+# NWQLib applies this rule within the limit set by `MAX_ITERATIONS`, with the tolerance set to $10^{-6}$ of the operator's [energy scale](../docs/algorithms/gcim_adapt.md#energy-thresholds-and-units).
 #
 # </details>
 #
@@ -646,7 +646,7 @@ show_table([
 #
 # With finite shots the default `PencilAcquisition()` measures the same joint state in several settings. Each setting measures one group of qubit-wise commuting Pauli terms of $H$ in their common eigenbasis, together with the ancilla in the X basis. The counts give the real parts of $\langle\psi_i|P_k|\psi_j\rangle$ for every term $P_k$ of the group and of the overlap.
 #
-# The molecular Hamiltonian, the Hartree–Fock state and the spin-adapted generators are real, so the projected Hamiltonian $H$ and overlap $S$ have real entries for the ideal preparations. NWQLib recognizes this structure and omits the ancilla Y settings for their imaginary parts ([GCiM guide](../docs/algorithms/gcim.md#how-matrix-elements-are-obtained)).
+# The molecular Hamiltonian, the Hartree–Fock state and the spin-adapted generators are real, so the projected Hamiltonian $H$ and overlap $S$ have real entries for the ideal preparations. NWQLib recognizes this structure and omits the ancilla Y settings for their imaginary parts ([GCiM guide](../docs/algorithms/gcim_measurements.md#how-matrix-elements-are-obtained)).
 #
 # `PencilAcquisition(matrix_measurement="termwise", pair_preparation="controlled")` instead measures one Hadamard test per Pauli term, whose ancilla outcome probabilities are $\tfrac12\pm\tfrac12\,\mathrm{Re}\langle\psi_i|P_k|\psi_j\rangle$ ([Zheng et al. (2024)](https://arxiv.org/abs/2312.07691v3), Appendix G, Eqs. (G4)–(G5)).
 #
@@ -773,7 +773,7 @@ show_table(rows, headers=("Overlap cutoff", "Kept directions", "Overlap conditio
 #
 # **QCELS** ([Ding and Lin (2023)](https://arxiv.org/abs/2211.11973v2)) measures the signal $\langle\phi_0|e^{-iHt}|\phi_0\rangle$ at times up to `max_time` and fits one complex exponential to it, whose frequency is the energy estimate.
 #
-# **QFD**, quantum filter diagonalization ([Parrish and McMahon (2019)](https://arxiv.org/abs/1909.08925v1), Sec. II.C), projects $H$ onto the states $V^p|\phi_0\rangle$ for a few integer powers $p$ of one fixed product-formula step $V$, here built from the number-conserving fermionic blocks of the same integrals ([QFD guide](../docs/algorithms/qfd.md)). It runs as circuits only.
+# **QFD**, quantum filter diagonalization ([Parrish and McMahon (2019)](https://arxiv.org/abs/1909.08925v1), Sec. II.C), projects $H$ onto the states $V^p|\phi_0\rangle$ for a few integer powers $p$ of one fixed product-formula step $V$, here built from the number-conserving fermionic blocks of the same integrals ([QFD guide](../docs/algorithms/qfd_guide.md)). It runs as circuits only.
 #
 # Two quantities decide how well QCELS works. The squared overlap $p_0$ of the initial state with the ground state sets how strongly the ground-state frequency dominates the signal. `max_time` sets the longest coherent evolution, and with it the circuit depth.
 #

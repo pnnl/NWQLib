@@ -284,7 +284,7 @@ show_card(measured, spin_strings, E_exact, E_reference, len(labels), card_cost)
 #   The operator must be Hermitian within `hermitian_tol` and keep the electrons of each spin.
 # - **Preparations.** Preparations are Qiskit circuits without measurements, or `LogicalPreparation` gate lists such as the excitation groups and windows here. Both preparation formats use one qubit per mode. Qubit $k$ represents mode $k$, with $|1\rangle$ occupied and $|0\rangle$ empty. QSCI adds the measurement of every qubit.
 # - **Output.** For these six-site nested calculations, `result.eigenvalue` is the lowest eigenvalue of $H$ in the selected determinants. The default enrichment instead varies the coefficient of the whole measured-space state together with the coefficients of the added determinants. In both cases `result.determinants` and `result.coefficients` give the expansion in the measurement orbitals and the energy is in the Problem's unit.
-# - **Caps.** Each cap is one selection round. The round adds, up to the cap, the candidates of highest [two-state energy gain](../docs/algorithms/qsci.md#selection) among those coupled by $H$ to the current basis, and then diagonalizes. The default schedule is 32, 64, 128, 256 and 512.
+# - **Caps.** Each cap is one selection round. The round adds, up to the cap, the candidates of highest [two-state energy gain](../docs/algorithms/qsci_selection.md#selection) among those coupled by $H$ to the current basis, and then diagonalizes. The default schedule is 32, 64, 128, 256 and 512.
 #
 #   A candidate coupled only to determinants added in the same round waits for the next cap, so a schedule of several caps can reach more determinants than a single cap of the same size.
 #

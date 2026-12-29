@@ -66,7 +66,7 @@ The solve fails in these cases:
 
 - `build_qsp_evolution_encoding` builds a block encoding of $\exp(-itA)$ from one of a Hermitian $A$.
 - `jacobi_anger_expansion` computes the polynomial of this evolution without Qiskit, for finite real `tau>0` and `0<epsilon<1`.
-- `prepare_qsp_evolution` prepares the two real parity targets of the shared QSVT construction under one common scale. `residual_tolerance` limits each parity's coefficient residual, relative to the normalized target. [Phase targets of the shared routes](../../algorithms/lchs.md#shared-route-phase-target) gives the choice from a known total allowance, which differs with and without amplitude amplification.
+- `prepare_qsp_evolution` prepares the two real parity targets of the shared QSVT construction under one common scale. `residual_tolerance` limits each parity's coefficient residual, relative to the normalized target. [Phase targets of the shared routes](../../algorithms/lchs_evolution.md#shared-route-phase-target) gives the choice from a known total allowance, which differs with and without amplitude amplification.
 - `qsp_evolution_error_terms` gives the error terms without a circuit.
 
 `jacobi_anger_expansion` first finds the smallest analysis terminal `T` whose analytic Bessel remainders beyond `T` meet `epsilon`. It then returns the smallest degree whose complete tail, the omitted finite orders through `T` plus those remainders, meets `epsilon` ([Proposition 24](../../mathematics.md#r24)). The Bessel values are computed once through order `T`, and their `96*(T+2)` bytes of arrays are checked against `max_bytes` before allocation. The bounds are evaluated in ordinary binary64 arithmetic. A positive bound below the binary64 range is reported as `None` with its logarithm kept.
@@ -135,7 +135,7 @@ The [assumptions and limits](#assumptions-and-limits-of-the-evolution-builders) 
 
 ## Source map
 
-The evolution steps follow [Gilyén et al. (2019)](https://arxiv.org/abs/1806.01838v1). The [QLS source map](../../algorithms/qls.md#sources-and-code-map) collects the phase-convention, phase-solving, inverse-polynomial and kernel-reflection rows. [Canonical phase synthesis](../../algorithms/qsp_phase_derivation.md) derives the inverse nonlinear Fourier transform of the Wx and Laurent solvers. The engineering constants record the solver sweeps of the [evolution targets](../../ENGINEERING_CONSTANTS.md#qsp-phase-synthesis-and-evolution-targets) and the [QLS targets](../../ENGINEERING_CONSTANTS.md#qls-1x-polynomial-and-phase-pipeline).
+The evolution steps follow [Gilyén et al. (2019)](https://arxiv.org/abs/1806.01838v1). The [QLS source map](../../algorithms/qls_guide.md#sources-and-code-map) collects the phase-convention, phase-solving, inverse-polynomial and kernel-reflection rows. [Canonical phase synthesis](../../algorithms/qsp_phase_derivation.md) derives the inverse nonlinear Fourier transform of the Wx and Laurent solvers. The engineering constants record the solver sweeps of the [evolution targets](../../ENGINEERING_CONSTANTS.md#qsp-phase-synthesis-and-evolution-targets) and the [QLS targets](../../ENGINEERING_CONSTANTS.md#qls-1x-polynomial-and-phase-pipeline).
 
 | Step | Source | Location | Code |
 | --- | --- | --- | --- |

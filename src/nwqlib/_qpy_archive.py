@@ -17,7 +17,7 @@ and saving the definition cache of a Run would build a tree of about 1 KiB
 per amplitude that the execution never needed, whereas the state takes 16
 bytes per amplitude. A tree that a backend executed is saved with that
 backend's own translation.
-``docs/development/execution.md`` (Circuit entries and Qiskit UCGate
+``docs/development/archives.md`` (Circuit entries and Qiskit UCGate
 compatibility) describes this storage, including when it may change.
 
 The container prefix selects this codec, and ordinary raw QPY is never

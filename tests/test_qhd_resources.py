@@ -265,7 +265,7 @@ def test_t_estimate_of_a_small_circuit():
     # (x - 1/5)**2 on three interior points from the uniform start, one first-order step, time-independent
     # schedule: four chain rotations (two exact T at the last link), four hopping and two potential
     # rotations. With E = 1e-4 and no replacement the estimate is 2 + 8 * 3 log2(8/1e-4). NWQEC 0.1.2
-    # compiled this circuit at the same total budget to 348 T (docs/algorithms/qhd.md, "Fault-tolerant resources").
+    # compiled this circuit at the same total budget to 348 T (docs/algorithms/qhd_resources.md).
     problem = Optimization(objective=(x - sp.Rational(1, 5)) ** 2, variables=(x,), bounds=((-1.0, 1.0),))
     selected = _plan(problem, QHD(num_grid_points=3, num_steps=1, total_time=0.17, trotter_order=1,
                                   schedule=QuadraticSchedule(gamma=0.0), initial_state=UniformState()), shots=8)

@@ -126,7 +126,7 @@ def test_supplied_premise_needs_no_planning_spectrum_and_is_refused_where_factor
     nwqlib.plan(problem, method=QLS(alpha=1.2, kappa=1.4), execution="quantum")
     result = nwqlib.solve(plans[1.4])
     assert "supplied spectral premise was not independently checked" in str(result)
-    # A^-1 b = (25/28, 5/28) in closed form (docs/algorithms/qls.md). Under the premise, with
+    # A^-1 b = (25/28, 5/28) in closed form (docs/algorithms/qls_guide.md). Under the premise, with
     # |k z P(z) - 1| <= epsilon_inv on the domain, ||x - A^-1 b|| <= epsilon_inv ||A^-1 b||. The classical
     # model has no phase term, and its rounding is far below the gap to epsilon_inv at this small input.
     exact = np.array([25 / 28, 5 / 28])

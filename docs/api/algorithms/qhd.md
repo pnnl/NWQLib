@@ -4,7 +4,7 @@
 
 Import every name on this page from `nwqlib.algorithms.qhd`, for example `from nwqlib.algorithms.qhd import QHD, circuit_resources`. `QHDBlock` is the exception and imports from `nwqlib.algorithms.qhd.records`.
 
-The [QHD guide](../../algorithms/qhd.md) explains the model, the readout and the measured evidence, and its [source map](../../algorithms/qhd.md#source-map) gives the paper, version and equation behind each step. The `QHD` entry below has a complete example.
+The [QHD guide](../../algorithms/qhd_guide.md) explains the model, the readout and the measured evidence, and its [source map](../../algorithms/qhd_guide.md#source-map) gives the paper, version and equation behind each step. The `QHD` entry below has a complete example.
 
 <a id="constrained-problems"></a><a id="box-refinement"></a>The augmented-Lagrangian layer for constrained problems and box refinement are on [QHD constrained problems and box refinement](qhd_constrained.md).
 
@@ -33,7 +33,7 @@ The [QHD guide](../../algorithms/qhd.md) explains the model, the readout and the
 
 ## Schedules
 
-The guide's [schedules](../../algorithms/qhd.md#schedules-and-coefficient-rule) section compares the three schedules. `QHD.coefficient_rule` selects whether a step uses the point values at its midpoint or the step averages of the interval integrals. [Mathematics](../../mathematics.md#qhd-schedule-arithmetic) derives the point values, step integrals and derivative bounds that planning and `evolution_bound` use, with their rounding.
+The guide's [schedules](../../algorithms/qhd_model.md#schedules-and-coefficient-rule) section compares the three schedules. `QHD.coefficient_rule` selects whether a step uses the point values at its midpoint or the step averages of the interval integrals. [Mathematics](../../mathematics.md#qhd-schedule-arithmetic) derives the point values, step integrals and derivative bounds that planning and `evolution_bound` use, with their rounding.
 
 ::: nwqlib.algorithms.qhd.schedules.QuadraticSchedule
     options:
@@ -55,7 +55,7 @@ The guide's [schedules](../../algorithms/qhd.md#schedules-and-coefficient-rule) 
 
 ## Initial states
 
-Each initial state is a product of nonnegative per-variable amplitude vectors, and `QHD.init_prep` selects how quantum execution prepares it. The guide's [initial states](../../algorithms/qhd.md#initial-states-and-preparation) section compares them. [Mathematics](../../mathematics.md#qhd-initial-state-vectors) gives the construction error of each vector.
+Each initial state is a product of nonnegative per-variable amplitude vectors, and `QHD.init_prep` selects how quantum execution prepares it. The guide's [initial states](../../algorithms/qhd_model.md#initial-states-and-preparation) section compares them. [Mathematics](../../mathematics.md#qhd-initial-state-vectors) gives the construction error of each vector.
 
 ::: nwqlib.algorithms.qhd.initial_state.KineticGroundState
     options:
@@ -91,7 +91,7 @@ Each initial state is a product of nonnegative per-variable amplitude vectors, a
 
 ## Estimate fault-tolerant resources {#fault-tolerant-resources}
 
-`circuit_resources(plan, synthesis_epsilon=E)` reads a quantum QHD [`Plan`](../../glossary.md#plan) and builds no circuit. The guide's [fault-tolerant resources](../../algorithms/qhd.md#fault-tolerant-resources) section states what the rotation count includes, how the synthesis budget is split and which error sources are bounded.
+`circuit_resources(plan, synthesis_epsilon=E)` reads a quantum QHD [`Plan`](../../glossary.md#plan) and builds no circuit. The guide's [fault-tolerant resources](../../algorithms/qhd_resources.md#fault-tolerant-resources) section states what the rotation count includes, how the synthesis budget is split and which error sources are bounded.
 
 ::: nwqlib.algorithms.qhd.resources.circuit_resources
     options:

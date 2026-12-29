@@ -76,9 +76,11 @@ The [mathematics page](https://pnnl.github.io/NWQLib/mathematics/) states the bo
 | Compare methods and inspect results | [Plan, compare and solve](https://pnnl.github.io/NWQLib/scientist/) |
 | Supply operators and states | [Supply inputs](https://pnnl.github.io/NWQLib/inputs/) |
 | Estimate qubits, gate counts, shots and memory | [Estimate resources](https://pnnl.github.io/NWQLib/resources/) |
+| Estimate an energy from existing counts | [Fermionic occupations](https://pnnl.github.io/NWQLib/algorithms/qsci_guide/#analyze-counts-measured-elsewhere), [bitstrings for a Pauli Hamiltonian](https://pnnl.github.io/NWQLib/algorithms/qsci_pauli/) |
 | Check a result against a reference or tolerance | [Check accuracy and verify a result](https://pnnl.github.io/NWQLib/verification/) |
 | Run locally or submit to a provider | [Run on a backend](https://pnnl.github.io/NWQLib/prepared_execution/), [Choose a backend](https://pnnl.github.io/NWQLib/backends/) |
 | Save results or continue an interrupted run | [Save, load and reanalyze results](https://pnnl.github.io/NWQLib/saved_evidence/), [Continue an interrupted run](https://pnnl.github.io/NWQLib/run_archives/) |
+| Retrieve jobs without submitting more circuits | [Retrieve jobs or continue the Plan](https://pnnl.github.io/NWQLib/run_archives/#retrieve-jobs-or-continue-the-plan) |
 | Run your own circuit or compare your own method | [Run your own circuit](https://pnnl.github.io/NWQLib/own_circuit/), [Add a method](https://pnnl.github.io/NWQLib/algorithm_protocol/) |
 | List methods or use the command line | [Use the command line](https://pnnl.github.io/NWQLib/cli/) |
 | Look up a signature | [API reference](https://pnnl.github.io/NWQLib/api/) |
@@ -100,7 +102,7 @@ Each method's tests are in `tests/`, in files named after the method, such as `t
 | Time-independent linear dynamics | [LCHS](https://pnnl.github.io/NWQLib/algorithms/lchs/) ([An et al. (2026)](https://arxiv.org/abs/2312.03916v2)) |
 | Linear systems | [QLS: QSVT (quantum singular value transformation) inverse polynomial (`qsvt_inverse`, the default) and the Dalzell kernel shortcut (`shortcut_native_svp`, `shortcut_dilation`)](https://pnnl.github.io/NWQLib/algorithms/qls/) (QSVT: [Gilyén et al. (2019)](https://arxiv.org/abs/1806.01838v1), Dalzell kernel shortcut: [Dalzell (2024)](https://arxiv.org/abs/2406.12086v2)) |
 | Box-constrained optimization | [QHD](https://pnnl.github.io/NWQLib/algorithms/qhd/) ([Leng et al. (2023)](https://arxiv.org/abs/2303.01471v1)) |
-| Optimization over a box with equality or inequality constraints | [QHD augmented Lagrangian](https://pnnl.github.io/NWQLib/algorithms/qhd/#constrained-problems) ([Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1)) |
+| Optimization over a box with equality or inequality constraints | [QHD augmented Lagrangian](https://pnnl.github.io/NWQLib/algorithms/qhd_constrained/#constrained-problems) ([Wu et al. (2026)](https://arxiv.org/abs/2605.12066v1)) |
 
 Each method reports the quantity it obtained and any accuracy conditions that remain unresolved. A projected energy, a local statistical interval or a completed simulation does not by itself establish the full requested scientific claim.
 

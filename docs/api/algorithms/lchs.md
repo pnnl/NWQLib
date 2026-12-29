@@ -50,7 +50,7 @@ from nwqlib.algorithms.lchs import (PTSC, Coherent, DenseExact, MPSCircuit, QSPB
 | `estimator` | [`Coherent`][nwqlib.algorithms.lchs.route_options.Coherent], [`SampledPairs`][nwqlib.algorithms.lchs.route_options.SampledPairs] |
 | `SampledPairs.product_formula` | [`Richardson`][nwqlib.algorithms.lchs.route_options.Richardson], [`PTSC`][nwqlib.algorithms.lchs.route_options.PTSC] |
 
-`"auto"`, `"direct"`, `"analytic"`, `"plain"` and `"mpf"` have no options and are given by name only. The [LCHS guide](../../algorithms/lchs.md#route-options) lists the names each field accepts.
+`"auto"`, `"direct"`, `"analytic"`, `"plain"` and `"mpf"` have no options and are given by name only. The [LCHS guide](../../algorithms/lchs_evolution.md#route-options) lists the names each field accepts.
 
 ::: nwqlib.algorithms.lchs.route_options.DenseExact
     options:
@@ -132,7 +132,7 @@ from nwqlib.algorithms.lchs import (PTSC, Coherent, DenseExact, MPSCircuit, QSPB
 
 ## Precision with fixed shots
 
-With fixed `shots`, `plan.reconstruction.fixed_shot_precision` says what the chosen coherent [route](../../algorithms/lchs.md#native-methods-and-physical-coordinates) gives up in precision.
+With fixed `shots`, `plan.reconstruction.fixed_shot_precision` says what the chosen coherent [route](../../algorithms/lchs_evolution.md#native-methods-and-physical-coordinates) gives up in precision.
 
 ::: nwqlib.algorithms.lchs.primary_records.LCHSFixedShotPrecision
     options:
@@ -217,13 +217,13 @@ With `estimator="sampled_pairs"`, `result.pair_estimate` holds the raw estimates
 
 - $A$ and the source are constant in time. General time-dependent $A$ or source is not implemented.
 - The Hermitian part L of $A$ must be positive semidefinite, or the default `make_l_psd=True` shifts L and restores the growth factor.
-- `approx_tol` is a requested tolerance. Check the selected pair's kernel-integral and k-quadrature error bounds for the guarantees available on that grid. The total physical-output error also depends on other stages, including floating-point, backend and model errors. The fixed-step `trotter_pruning` values and the phase values of the shared routes that `print(result)` shows are also components ([Pauli pruning](../../algorithms/lchs.md#pauli-pruning), [phase targets](../../algorithms/lchs.md#shared-route-phase-target)).
-- For a dense $A$, the default backend `"auto"` chooses `dense_exact`. This backend computes its branch matrices classically. With quantum execution, it accepts at most 4096 [address slots](../../algorithms/lchs.md#solve-a-linear-ode) by default (`DenseExact.max_select_slots`), subject to separate work and byte checks.
+- `approx_tol` is a requested tolerance. Check the selected pair's kernel-integral and k-quadrature error bounds for the guarantees available on that grid. The total physical-output error also depends on other stages, including floating-point, backend and model errors. The fixed-step `trotter_pruning` values and the phase values of the shared routes that `print(result)` shows are also components ([Pauli pruning](../../algorithms/lchs_limits.md#pauli-pruning), [phase targets](../../algorithms/lchs_evolution.md#shared-route-phase-target)).
+- For a dense $A$, the default backend `"auto"` chooses `dense_exact`. This backend computes its branch matrices classically. With quantum execution, it accepts at most 4096 [address slots](../../algorithms/lchs_guide.md#solve-a-linear-ode) by default (`DenseExact.max_select_slots`), subject to separate work and byte checks.
 - For an $A$ given as a Pauli sum, Cartesian parts, a band operator or a supplied block encoding, the default backend `"auto"` chooses `qsp_block_encoding`, which needs quantum execution and fits its phases at planning.
 - `estimator="sampled_pairs"` estimates only `NormSquared`, `QuadraticForm` and `NormalizedExpectation`, with quantum execution and finite shots or a sampling `accuracy` request. Its covering radii hold for the complete planned set of rows.
 - Reference checks need a dense $A$ and a physical solution vector.
 
-[Limitations and open work](../../ROADMAP.md#lchs) lists the open items. The [LCHS source map](../../algorithms/lchs.md#source-map) gives the paper, equation and implementing function of each step. To add a method of your own, see [Extending NWQLib](../extending.md).
+[Limitations and open work](../../ROADMAP.md#lchs) lists the open items. The [LCHS source map](../../algorithms/lchs_guide.md#source-map) gives the paper, equation and implementing function of each step. To add a method of your own, see [Extending NWQLib](../extending.md).
 
 ## References
 

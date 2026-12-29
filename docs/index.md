@@ -6,10 +6,11 @@ NWQLib applies quantum algorithms to scientific problems. You state the problem 
 | --- | --- |
 | Linear dynamics, `du/dt = -A u` | [LCHS](algorithms/lchs.md) (linear combination of Hamiltonian simulation), [first result](quickstart.md) |
 | Eigenvalues or phases of an operator | [Lanczos](algorithms/lanczos.md), [GCiM, the generator coordinate inspired method, and ADAPT-GCiM](algorithms/gcim.md), [QFD](algorithms/qfd.md) (quantum filter diagonalization), [QPE](algorithms/qpe.md) (quantum phase estimation) |
-| Ground-state energy estimate of a molecule | [GCiM and ADAPT chemistry inputs](algorithms/gcim.md#chemistry-inputs-and-reference-energies), [QFD with fermionic blocks](algorithms/qfd.md#evolve-with-fermionic-blocks-from-chemistry-integrals), [QSCI from measured occupations](algorithms/qsci.md) (quantum-selected configuration interaction) |
+| Ground-state energy estimate of a molecule | [GCiM and ADAPT chemistry inputs](algorithms/gcim_guide.md#chemistry-inputs-and-reference-energies), [QFD with fermionic blocks](algorithms/qfd_guide.md#evolve-with-fermionic-blocks-from-chemistry-integrals), [QSCI from measured occupations](algorithms/qsci.md) (quantum-selected configuration interaction) |
+| Energy from existing counts | [Fermionic occupation counts](algorithms/qsci_guide.md#analyze-counts-measured-elsewhere) or [bitstrings for a Pauli Hamiltonian](algorithms/qsci_pauli.md) |
 | A linear system, `Ax=b` | [QLS](algorithms/qls.md) (quantum linear system solver) |
-| Optimization over a box | [QHD](algorithms/qhd.md) (quantum Hamiltonian descent) |
-| Optimization over a box with equality or inequality constraints | [QHD augmented Lagrangian](algorithms/qhd.md#constrained-problems) |
+| Optimization over a box | [QHD](algorithms/qhd.md) (quantum Hamiltonian descent), [refine a box](algorithms/qhd_refinement.md) |
+| Optimization over a box with equality or inequality constraints | [QHD augmented Lagrangian](algorithms/qhd_constrained.md#constrained-problems) |
 | The expectation of an observable | [Expectation](algorithms/expectation.md) |
 
 NWQLib requires Python 3.12 or later. Install it with the local Aer simulator:
@@ -52,7 +53,7 @@ Replace A, the initial state and the time to use your own input. [Install and fi
 | Estimate qubits, gates, shots and memory | [Estimate resources](resources.md) |
 | Estimate what an algorithm would cost at 80 to 100 system qubits | [Resource estimation notebook](examples.md#resource-estimation-at-scale) |
 | Check a result against a reference or tolerance | [Check accuracy and verify a result](verification.md) |
-| Run on a backend or continue an interrupted run | [Run on a backend](prepared_execution.md), [Continue an interrupted run](run_archives.md) |
+| Run on a backend or continue an interrupted run | [Run on a backend](prepared_execution.md), [retrieve jobs or continue the Plan](run_archives.md#retrieve-jobs-or-continue-the-plan) |
 | Save results and reanalyze observations | [Save, load and reanalyze results](saved_evidence.md) |
 | Run your own circuit or compare your own method | [Run your own circuit](own_circuit.md) |
 | Use the command line or look up parameters | [Use the command line](cli.md), [API reference](api/index.md) |

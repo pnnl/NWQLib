@@ -110,7 +110,7 @@ class UniformState(_ConstructorDisplay, Record):
     On the Dirichlet grids it has a component outside the kinetic ground state
     ([`KineticGroundState`][nwqlib.algorithms.qhd.initial_state.KineticGroundState]),
     which the guide's
-    [initial states](../../algorithms/qhd.md#initial-states-and-preparation) section
+    [initial states](../../algorithms/qhd_model.md#initial-states-and-preparation) section
     discusses.
 
     Attributes:
@@ -330,7 +330,7 @@ class GaussianState(_ConstructorDisplay, Record):
     may lie outside the box.
 
     Box refinement plans each level's own problem with the QHD configuration's state.
-    Its default [search model](../../algorithms/qhd.md#terms) solves in the unit
+    Its default [search model](../../algorithms/qhd_guide.md#terms) solves in the unit
     coordinates `u = (x - a)/L` of each level box `[a, a + L]`, so there c and sigma
     are unit coordinates.
 
@@ -344,7 +344,7 @@ class GaussianState(_ConstructorDisplay, Record):
     `sigma_j/sqrt(2)` along variable j. A Gaussian contains several momentum components
     of the kinetic operator, so it does not avoid the time-discretization dependence
     that the kinetic ground state avoids
-    ([initial states](../../algorithms/qhd.md#initial-states-and-preparation)).
+    ([initial states](../../algorithms/qhd_model.md#initial-states-and-preparation)).
 
     On the periodic grid the distance is the chart difference `|x_ji - c_j|` of the
     coordinates in `[lower, upper)`, not the distance on the circle, so the amplitudes

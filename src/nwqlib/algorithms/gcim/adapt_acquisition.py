@@ -3278,7 +3278,7 @@ def drive_adapt(plan, *, run, prepare_only=False):
             # absolute gradient. Pool order resolves only equal binary64 absolute values.
             # Gradients equal in exact arithmetic, for example by symmetry,
             # usually differ by roundoff, and the summation order then decides
-            # (docs/algorithms/gcim.md, "Adaptive generator coordinates").
+            # (docs/algorithms/gcim_adapt.md, "Adaptive generator coordinates").
             elif state["phase"] == "screen":
                 remaining = tuple(
                     i for i in range(len(reconstruction.pool)) if i not in state["selected"]

@@ -76,7 +76,7 @@ class SpinStrings(_ConstructorDisplay, Record):
     Eq. (18). NWQLib places its breakpoint at the spin's electron filling
     (its number of electrons over its number of orbitals) for additions and
     its hole filling (one minus the electron filling) for removals. The
-    [QSCI guide](../../algorithms/qsci.md#configuration-recovery) gives the
+    [QSCI guide](../../algorithms/qsci_selection.md#configuration-recovery) gives the
     weights.
 
     Attributes:

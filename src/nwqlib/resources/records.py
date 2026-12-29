@@ -96,7 +96,7 @@ Interpretation = Literal["exact", "lower_bound", "upper_bound", "estimate", "con
 # bases are never converted into or added to each other.
 MetricBasis = Literal["selected_logical", "cx", "clifford_t", "toffoli"]
 # The stored conventional angles that name a one-qubit phase or single-axis
-# rotation (docs/development/execution.md, "Resource estimate bookkeeping"). A phase or
+# rotation (docs/development/resource_estimates.md, "Resource estimate bookkeeping"). A phase or
 # Z rotation whose angle equals one of CLIFFORD_ANGLES is the identity, S, Z or
 # S-inverse up to global phase, and one whose angle equals one of T_ANGLES is
 # T or T-inverse. A rotation about another Pauli axis is a Clifford conjugate

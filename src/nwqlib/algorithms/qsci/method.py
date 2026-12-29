@@ -95,7 +95,7 @@ class QSCI(Method):
     alpha and beta strings in a final Ritz solve. The same analysis applies
     to user-supplied circuits from `QSCI.from_preparations` and to supplied
     occupation counts in `method.analyze_counts`. The
-    [QSCI guide](../../algorithms/qsci.md) derives the energy ranking and
+    [QSCI guide](../../algorithms/qsci_selection.md) derives the energy ranking and
     the correction. A guided Plan keeps the original Problem and exposes
     the Hamiltonian in the measurement orbitals as
     `plan.reconstruction.measurement_problem` for reanalysis.
@@ -164,7 +164,7 @@ class QSCI(Method):
             Choose `"residue"` to group determinants by removing one or two
             occupied modes. This requires at most 64 modes and creation-first
             one- and two-body terms, with an optional scalar. The nested solver
-            skips this step. See [Measured-space assembly](../../algorithms/qsci.md#measured-space-assembly).
+            skips this step. See [Measured-space assembly](../../algorithms/qsci_selection.md#measured-space-assembly).
         max_bytes: Default `None`, the physical memory of this computer.
             Limit on the workspaces checked for the Hamiltonian action,
             projection, adaptive configuration interaction (ACI) selection
@@ -481,24 +481,27 @@ class QSCI(Method):
     def analyze_counts(self, problem, *, acquisition, output=None, seed=None, limits=None):
         """Analyze measured occupation counts on this computer and return the Result, without new measurements.
 
-        Pass the same counts to [Methods](../../glossary.md#method) with
-        other candidate rules to compare them on identical data. The
-        Method's `preparations` are not read here, because the counts carry
-        their own settings.
+        To compare candidate rules on identical data, use the counts
+        and Hamiltonian from the same measurement. Guided preparation
+        can rotate the orbitals. For a saved or live QSCI Result, pass
+        `result.plan.reconstruction.measurement_problem` as `problem` and
+        `result.acquisition` as `acquisition`. See the
+        [reanalysis example](../../algorithms/qsci_guide.md#reuse-a-measurement-with-different-caps).
 
-        The analysis is planned as a classical computation whose input is
-        `acquisition`, and it runs as a [Run](../../glossary.md#run) with one
-        computation on this computer and no shots. A Method that lists
-        preparations gives the same [Result](../../glossary.md#result) under
-        another [Plan](../../glossary.md#plan) id, so
-        `method.revise(preparations=None)` keeps one Plan for the same
-        analysis.
+        The counts carry their own settings, so the analysis ignores
+        the configured `preparations`.
+
+        Each call creates a classical [Run](../../glossary.md#run) with
+        one local computation and no shots. Listing preparations changes
+        the [Plan](../../glossary.md#plan) ID even though those circuits
+        do not affect the computed energy.
+        To omit the unused circuits, use `method.revise(preparations=None)`.
 
         Args:
-            problem (ActiveSpaceProblem): The Problem. Its `orbital_basis`
-                must equal that of the counts.
-            acquisition (OccupationCounts): The counts, from
-                `occupation_counts` or an earlier Result's `acquisition`.
+            problem (ActiveSpaceProblem): Hamiltonian in the measurement
+                orbitals, with the same `orbital_basis` as the counts.
+            acquisition (OccupationCounts): Counts from `occupation_counts`,
+                `run_counts` or an earlier Result's `acquisition`.
             output (Eigenvalue | None): Default `None`, `Eigenvalue()`.
             seed (int | None): Seed of the Plan's random streams. QSCI draws
                 none of them. The recovery of `SpinStrings` uses its own seed.
@@ -535,7 +538,9 @@ class QSCI(Method):
         reduction.
         A Plan of supplied counts reads the reduction that its classical
         computation recorded. QSCI has no settings that can change
-        after the measurement, so `result.analyze(...)` accepts none.
+        within the original Plan, so `result.analyze()` takes no options.
+        To change the selection or solver, pass the same measurements to
+        `QSCI.analyze_counts` with a newly configured Method.
         """
         from nwqlib._validation import reanalysis_settings
         from nwqlib.core.analysis import capture_analysis_origin
@@ -690,6 +695,9 @@ def _measurement_shares(preparations, repetitions, *, combine, limit):
         for i, shots in enumerate(repetitions):
             yield ((i, shots),)
         return
+    # The limit applies to each request after grouping. Requiring every
+    # original allocation to fit ensures that combining k allocations
+    # takes at most k requests, even if one crosses a request boundary.
     if limit is not None and limit < max(repetitions):
         raise ValueError(f"max_guided_shots={limit} cannot fit the largest guided allocation "
                          f"of {max(repetitions)} shots. Reduce the total shots or raise the limit.")
@@ -962,6 +970,9 @@ def reduce(plan, acquisition, *, canonical=None):
     from .selection import reduce_counts
 
     method, rec = plan.method, plan.reconstruction
+    # A bit labels an occupation in the orbitals that were measured.
+    # After a rotation the same bits in plan.problem describe a different
+    # determinant. Decode the counts and build the action in one basis.
     problem = rec.measurement_problem
     if canonical is None:
         canonical = canonical_counts(problem, acquisition)

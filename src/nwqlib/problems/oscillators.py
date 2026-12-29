@@ -111,7 +111,7 @@ padding: the initial state and source are zero there, and every energy
 output is zero there, including the total energy, so padding never adds
 energy. LCHS plans such a compact A on its `qsp_block_encoding` backend by
 default, and its sampled branch-pair estimator also takes it. The
-[LCHS guide](../algorithms/lchs.md) describes both routes and their limits.
+[LCHS guide](../algorithms/lchs_guide.md) describes both routes and their limits.
 `OscillatorNetwork.dynamics` says which LCHS options suit each
 representation.
 
